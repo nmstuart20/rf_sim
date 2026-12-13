@@ -24,6 +24,9 @@
 //! (receive and emit forms), and [`Lookback`], the C2 extrapolation before a
 //! trajectory's start that light time needs.
 //!
+//! Since prompt 10: [`Mounted`], the trajectory of an antenna phase centre at a
+//! lever arm on a platform body (contracts §15.4).
+//!
 //! All arithmetic is f64 with transcendentals from `libm`, so results are the same
 //! bits on every machine.
 //!
@@ -55,7 +58,7 @@ pub use geoid::{Geoid, GeoidGrid, GeoidGridMetadata};
 pub use gillham::GillhamCode;
 pub use ned::LocalNed;
 pub use quat::Quat;
-pub use trajectory::{Flight, Lookback, MAX_LOOKBACK, Span, State, Static, Trajectory};
+pub use trajectory::{Flight, Lookback, MAX_LOOKBACK, Mounted, Span, State, Static, Trajectory};
 pub use vec::{Mat3, Vec3};
 
 /// A geometry, geoid or altitude-chain failure.

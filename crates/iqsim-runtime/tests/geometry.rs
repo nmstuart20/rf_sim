@@ -21,6 +21,7 @@ use iqsim_geo::light_time;
 use iqsim_geo::trajectory::{AttitudeMode, FlatGround, Heights, Limits, Primitive, Start};
 use iqsim_geo::{AltitudeModel, Ecef, Flight, Geodetic, Quat, Static, Trajectory};
 use iqsim_render::{Backend, CpuBackend};
+use iqsim_runtime::antenna::MountPlan;
 use iqsim_runtime::geometry::{
     AMPLITUDE_BUDGET_REL, DELAY_BUDGET_SAMPLES, PHASE_BUDGET_RAD, SplitReason,
 };
@@ -61,6 +62,7 @@ fn receiver() -> Arc<dyn Trajectory> {
 
 fn emitter(t: Arc<dyn Trajectory>, carrier_uhz: i64, waveform: StaticWaveform) -> SceneEmitter {
     SceneEmitter {
+        mount: MountPlan::origin(),
         trajectory: t,
         carrier_uhz,
         power_w: 10.0,
@@ -104,6 +106,7 @@ fn moving_cw_emitter_matches_the_analytic_phase_and_frequency() {
     let len = 20_000; // 10 ms blocks
     let scene = Scene {
         receiver: receiver(),
+        receiver_mount: MountPlan::origin(),
         emitters: vec![emitter(Arc::new(motion), carrier_uhz, StaticWaveform::Cw)],
     };
     let tgt = target(center, rate, 800e3);
@@ -192,6 +195,7 @@ fn a_leo_pass_forces_refinement_and_meets_every_bound() {
     };
     let scene = Scene {
         receiver: receiver(),
+        receiver_mount: MountPlan::origin(),
         emitters: vec![
             emitter(Arc::new(motion), carrier_uhz, StaticWaveform::Cw),
             emitter(Arc::new(motion), carrier_uhz, pulses),
@@ -323,6 +327,7 @@ fn transmitter_knots_split_at_their_receive_time_and_output_is_thread_independen
             Geodetic::from_degrees(0.0, 0.0, 10.0),
             Quat::IDENTITY,
         )),
+        receiver_mount: MountPlan::origin(),
         emitters: vec![emitter(Arc::clone(&tx), carrier_uhz, StaticWaveform::Cw)],
     };
     let tgt = target(carrier_uhz - mhz(0.5), rate, 1.6e6);
@@ -412,6 +417,7 @@ fn a_doppler_sweep_through_a_sharp_edge_is_resolved() {
     let len = 1000;
     let scene = Scene {
         receiver: receiver(),
+        receiver_mount: MountPlan::origin(),
         emitters: vec![emitter(Arc::new(motion), carrier_uhz, StaticWaveform::Cw)],
     };
     let tgt = target(carrier_uhz, rate, 100.0);
@@ -464,6 +470,7 @@ fn cw_group_delay_follows_the_delayed_trajectory() {
     tgt.response.group_delay_ps = 1_000_000_000;
     let scene = Scene {
         receiver: receiver(),
+        receiver_mount: MountPlan::origin(),
         emitters: vec![emitter(Arc::new(motion), carrier_uhz, StaticWaveform::Cw)],
     };
     let b = SceneBuilder::new(&scene, &tgt, &clock, BlockSpec::new(len).unwrap()).unwrap();
@@ -523,6 +530,7 @@ fn pulses_are_filtered_at_their_doppler_shifted_offset() {
     };
     let scene = Scene {
         receiver: receiver(),
+        receiver_mount: MountPlan::origin(),
         emitters: vec![emitter(Arc::new(motion), mhz(31_000.0), pulses)],
     };
     let tgt = target(center, rate, 400e3);

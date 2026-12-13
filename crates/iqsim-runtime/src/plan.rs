@@ -9,8 +9,12 @@
 //!   warning). A flight level is a pressure altitude: it goes through the inverse ISA
 //!   chain with `[world] pressure_offset`, then the geoid (contracts §12.6). AGL
 //!   heights are still taken as heights above the ellipsoid, because there is no
-//!   terrain model yet (phase 8). Mounts are ignored: antennas are isotropic at the
-//!   platform origin.
+//!   terrain model yet (phase 8).
+//! - Antennas, mounts and airframes (prompt 10, [`crate::antenna`]): `[[antennas]]`
+//!   resolve with SI parameters (a pattern grid is read and hashed), each platform
+//!   records its mounts and airframe, and emitters and streams name their mount. An
+//!   emitter or stream without a mount is an isotropic antenna at the platform
+//!   origin (still subject to the platform's airframe).
 //! - A geoid grid is read once here; its file SHA-256, length and header values go
 //!   into the resolved scenario (so a changed grid changes the resolved hash) and the
 //!   manifest registers it as a `geoid_grid` asset.
@@ -56,6 +60,10 @@ use iqsim_waveform::{EndPolicy, SourceTimeline};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::antenna::{
+    Grids, ResolvedAirframe, ResolvedAntenna, ResolvedMount, mount_plan, resolve_airframe,
+    resolve_antennas, resolve_mounts,
+};
 use crate::scene::{
     ContinuousSpec, Scene, SceneEmitter, SharedSource, StaticTarget, StaticWaveform,
 };
@@ -189,6 +197,8 @@ pub struct ResolvedEmitter {
     pub carrier_uhz: i64,
     /// Power, W.
     pub power_w: f64,
+    /// The mount it radiates from (absent: the platform origin, isotropic).
+    pub mount: Option<String>,
     /// Built-in waveform: `cw` or `iq_file`.
     pub waveform: String,
     /// The recording of an `iq_file` emitter.
@@ -360,6 +370,8 @@ pub struct ResolvedStream {
     pub channel_index: u16,
     /// Platform name (its trajectory carries the antenna).
     pub platform: String,
+    /// The mount of the antenna (absent: the platform origin, isotropic).
+    pub mount: Option<String>,
     /// ECEF position of the platform at truth time 0 (or its trajectory start), m.
     pub position_ecef_m: [f64; 3],
     /// Centre, µHz.
@@ -456,7 +468,10 @@ pub struct ResolvedScenario {
     pub block_ps: i64,
     /// Earth model.
     pub world: ResolvedWorld,
-    /// Platforms, in file order, with their trajectory fingerprints.
+    /// Antenna definitions, in file order.
+    pub antennas: Vec<ResolvedAntenna>,
+    /// Platforms, in file order, with their trajectory fingerprints, mounts and
+    /// airframes.
     pub platforms: Vec<ResolvedPlatform>,
     /// Emitters, in file order.
     pub emitters: Vec<ResolvedEmitter>,
@@ -467,6 +482,9 @@ pub struct ResolvedScenario {
     /// identifies each one in the canonical form.
     #[serde(skip)]
     pub trajectories: Trajectories,
+    /// The loaded pattern grids. Not serialized: the antennas' file identities are.
+    #[serde(skip)]
+    pub grids: Grids,
 }
 
 /// The run's trajectories by platform name. Equality compares the names only; the
@@ -496,6 +514,10 @@ pub struct ResolvedPlatform {
     /// SHA-256 over the states at the evaluated start, every knot and the run end
     /// (module docs).
     pub trajectory_sha256: String,
+    /// Antenna mounts.
+    pub mounts: Vec<ResolvedMount>,
+    /// Airframe blockage primitives.
+    pub airframe: Option<ResolvedAirframe>,
 }
 
 /// Lookback before a trajectory start that light time may evaluate (prompt 9).
@@ -565,6 +587,8 @@ fn resolved_platform(
         span_end_ps: span.end.map(TruthTime::as_ps),
         knots: knots.len() as u64,
         trajectory_sha256: hex::encode(h.finalize()),
+        mounts: Vec::new(),
+        airframe: None,
     })
 }
 
@@ -676,6 +700,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         return err("render duration and block must be positive");
     }
     let (world, model) = resolve_world(scenario, base)?;
+    let (antennas, grids) = resolve_antennas(scenario, base)?;
     // Every trajectory, built until the last instant the run evaluates (a plan that
     // ends earlier continues straight and level), with a fingerprint of what it
     // evaluates to. The last block is fitted whole and a clock offset moves sampling
@@ -701,7 +726,10 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
     for p in &scenario.platforms {
         let name = p.name.as_str().to_owned();
         let t = crate::trajectory::build_until(p, &model, until)?;
-        platforms.push(resolved_platform(&name, p.trajectory.kind, &*t, until)?);
+        let mut rp = resolved_platform(&name, p.trajectory.kind, &*t, until)?;
+        rp.mounts = resolve_mounts(p);
+        rp.airframe = resolve_airframe(p, base)?;
+        platforms.push(rp);
         trajectories.0.insert(name, t);
     }
     let position_of = |name: &str, owner: &str| -> Result<[f64; 3], ResolveError> {
@@ -744,6 +772,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             position_ecef_m: position_of(e.platform.as_str(), &owner)?,
             carrier_uhz: e.frequency.get_ref().as_micro_hz(),
             power_w: e.power.watts(),
+            mount: e.mount.as_ref().map(|m| m.as_str().to_owned()),
             waveform: waveform.to_owned(),
             source,
         });
@@ -857,6 +886,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
                 id,
                 ci,
                 r.platform.as_str(),
+                r.mount.as_ref().map(|m| m.as_str().to_owned()),
                 position,
                 c.center_frequency.get_ref().as_micro_hz(),
                 rate,
@@ -884,6 +914,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             0,
             0,
             a.platform.as_str(),
+            a.mount.as_ref().map(|m| m.as_str().to_owned()),
             position_of(a.platform.as_str(), &owner)?,
             a.center_frequency.get_ref().as_micro_hz(),
             rate,
@@ -906,16 +937,19 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         duration_ps,
         block_ps,
         world,
+        antennas,
         platforms,
         emitters,
         streams,
         trajectories,
+        grids,
     })
 }
 
 /// Resolution rules version (2 since prompt 7: the Earth model; 3 since prompt 9:
-/// platforms and their trajectories).
-pub const RESOLVER_VERSION: u32 = 3;
+/// platforms and their trajectories; 4 since prompt 10: antennas, mounts and
+/// airframes).
+pub const RESOLVER_VERSION: u32 = 4;
 
 /// Reads the geoid grid (if any) and builds the altitude model.
 fn resolve_world(
@@ -976,6 +1010,7 @@ fn stream(
     entity_id: u32,
     channel_index: usize,
     platform: &str,
+    mount: Option<String>,
     position_ecef_m: [f64; 3],
     center_uhz: i64,
     rate: SampleRate,
@@ -1008,6 +1043,7 @@ fn stream(
         channel_index: u16::try_from(channel_index)
             .map_err(|_| ResolveError(format!("{owner}: too many channels")))?,
         platform: platform.to_owned(),
+        mount,
         position_ecef_m,
         center_uhz,
         rate_num: rate.num(),
@@ -1070,8 +1106,17 @@ impl RunPlan {
                 None => StaticWaveform::Cw,
                 Some(src) => StaticWaveform::Continuous(open_source(src, &e.name)?),
             };
+            let owner = format!("emitter \"{}\"", e.name);
             emitters.push(SceneEmitter {
-                trajectory: trajectory(&e.platform, &format!("emitter \"{}\"", e.name))?,
+                trajectory: trajectory(&e.platform, &owner)?,
+                mount: mount_plan(
+                    &resolved.platforms,
+                    &resolved.antennas,
+                    &resolved.grids,
+                    &e.platform,
+                    e.mount.as_deref(),
+                )
+                .map_err(|x| ResolveError(format!("{owner}: {}", x.0)))?,
                 carrier_uhz: e.carrier_uhz,
                 power_w: e.power_w,
                 waveform,
@@ -1115,6 +1160,14 @@ impl RunPlan {
                 resolved: s.clone(),
                 scene: Scene {
                     receiver: trajectory(&s.platform, &owner)?,
+                    receiver_mount: mount_plan(
+                        &resolved.platforms,
+                        &resolved.antennas,
+                        &resolved.grids,
+                        &s.platform,
+                        s.mount.as_deref(),
+                    )
+                    .map_err(|x| ResolveError(format!("{owner}: {}", x.0)))?,
                     emitters: emitters.clone(),
                 },
                 target,

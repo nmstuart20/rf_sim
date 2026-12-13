@@ -24,11 +24,23 @@ pub use diagnostic::{Diagnostic, line_col};
 pub use epoch::Epoch;
 pub use ident::{Ident, LibraryRef};
 pub use model::*;
+pub use validate::BUILTIN_ISOTROPIC;
 pub use validate::validate;
 
 /// Parses scenario TOML. The first syntax, type or unit error stops parsing.
 pub fn parse(source: &str) -> Result<Scenario, Diagnostic> {
     toml::from_str(source).map_err(|e| Diagnostic::from_toml(&e))
+}
+
+/// Parses an airframe file (contracts §15.5): a TOML table with `fuselage`, `plates`
+/// and `shadow_loss`, and no `path`.
+pub fn parse_airframe(source: &str) -> Result<AirframeSpec, Diagnostic> {
+    toml::from_str(source).map_err(|e| Diagnostic::from_toml(&e))
+}
+
+/// Validates a parsed airframe file; returns every diagnostic (spans in that file).
+pub fn validate_airframe_file(airframe: &AirframeSpec) -> Vec<Diagnostic> {
+    validate::airframe_file(airframe)
 }
 
 /// Parses and validates; returns every diagnostic (empty when the scenario is clean).

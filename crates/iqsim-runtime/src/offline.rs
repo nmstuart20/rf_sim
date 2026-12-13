@@ -195,6 +195,8 @@ pub struct PathFitSummary {
     pub residuals: Residuals,
     /// Every split: (block, block-local sample, reason, residuals of a refined interval).
     pub splits: Vec<(u64, u64, &'static str, Option<Residuals>)>,
+    /// Smallest and largest per-block V_ref (contracts §2), volts.
+    pub v_ref_range: Option<(f64, f64)>,
 }
 
 /// Per stream id, one [`PathFitSummary`] per emitter (in emitter order).
@@ -226,6 +228,11 @@ fn render_stream(
             sum.blocks += 1;
             sum.segments += p.fit.segments.len() as u64;
             sum.residuals = sum.residuals.max(p.fit.residuals());
+            let v = p.fit.v_ref;
+            sum.v_ref_range = Some(match sum.v_ref_range {
+                None => (v, v),
+                Some((lo, hi)) => (lo.min(v), hi.max(v)),
+            });
             sum.splits.extend(
                 p.fit
                     .splits
@@ -275,8 +282,9 @@ fn tap_name(plan: &StreamPlan) -> &'static str {
 }
 
 /// Truth record schema (2 since prompt 9: light-time geometry, Doppler and the
-/// geometry-fit log).
-pub const TRUTH_SCHEMA_VERSION: u32 = 2;
+/// geometry-fit log; 3 since prompt 10: antenna gains, polarization, blockage, V_ref
+/// and the angular-step residual).
+pub const TRUTH_SCHEMA_VERSION: u32 = 3;
 
 /// The canonical truth record: per stream its index and time mapping; per stream and
 /// emitter the path at the stream's first sample (light-time range, range rate,
@@ -333,16 +341,35 @@ pub fn truth_record(plan: &RunPlan, geometry: &GeometryLog) -> Result<Value, Run
             .zip(&plan.resolved.emitters)
             .enumerate()
         {
-            // The path at the stream's first sample (light time in ECI, contracts §14).
+            // The path at the stream's first sample (light time in ECI between the phase
+            // centres, contracts §14, §15).
+            let carrier_hz = e.carrier_uhz as f64 * 1e-6;
+            let rm = &s.scene.receiver_mount;
+            let mounted = |t: &Arc<dyn iqsim_geo::Trajectory>, l: iqsim_geo::Vec3| {
+                iqsim_geo::Mounted::new(Arc::clone(t), l).map_err(SceneError::Geo)
+            };
             let path = PathGeometry {
-                rx: Arc::clone(&s.scene.receiver),
+                rx: Arc::new(mounted(&s.scene.receiver, rm.lever_arm_body_m)?),
                 tx: Arc::new(
-                    Lookback::new(Arc::clone(&e.trajectory), iqsim_geo::MAX_LOOKBACK)
-                        .map_err(SceneError::Geo)?,
+                    Lookback::new(
+                        Arc::new(mounted(&e.trajectory, e.mount.lever_arm_body_m)?),
+                        iqsim_geo::MAX_LOOKBACK,
+                    )
+                    .map_err(SceneError::Geo)?,
                 ),
             };
             let lt = path.at(t0).map_err(SceneError::Geo)?;
-            let carrier_hz = e.carrier_uhz as f64 * 1e-6;
+            let antennas = if e.mount.is_origin() && rm.is_origin() {
+                None
+            } else {
+                let fail = |message: String| SceneError::Antenna { index: i, message };
+                Some(iqsim_antenna::link::LinkAntennas {
+                    tx: e.mount.installation(carrier_hz).map_err(fail)?,
+                    rx: rm.installation(carrier_hz).map_err(fail)?,
+                })
+            };
+            let link_gain = antennas.as_ref().map(|a| a.evaluate(&lt));
+            let antenna_power = link_gain.map_or(1.0, |g| g.gain.norm_sqr());
             let lambda = iqsim_geo::SPEED_OF_LIGHT_M_S / carrier_hz;
             let friis = lambda / (4.0 * core::f64::consts::PI * lt.range_m);
             let offset_hz = (e.carrier_uhz - t.center_uhz) as f64 * 1e-6;
@@ -360,9 +387,31 @@ pub fn truth_record(plan: &RunPlan, geometry: &GeometryLog) -> Result<Value, Run
                 "delay_render_samples": delay_s * rate_hz,
                 "carrier_offset_hz": offset_hz,
                 "response_gain": gain,
-                "power_at_target_w": e.power_w * (friis * friis) * (gain * gain),
+                "power_at_target_w": e.power_w * (friis * friis) * (gain * gain) * antenna_power,
             });
             let map = link.as_object_mut().expect("link is an object");
+            let db = |x: f64| 10.0 * libm::log10(x);
+            map.insert(
+                "antennas".to_owned(),
+                match link_gain {
+                    None => json!({
+                        "tx_mount": re.mount,
+                        "rx_mount": s.resolved.mount,
+                        "path_gain_db": 0.0,
+                    }),
+                    Some(g) => json!({
+                        "tx_mount": re.mount,
+                        "rx_mount": s.resolved.mount,
+                        "tx_gain_dbi": db(g.tx_gain),
+                        "rx_gain_dbi": db(g.rx_gain),
+                        "polarization_db": db(g.polarization),
+                        "tx_blocked": g.state.tx_blocked,
+                        "rx_blocked": g.state.rx_blocked,
+                        "path_gain_db": db(g.gain.norm_sqr()),
+                        "path_phase_rad": g.gain.arg(),
+                    }),
+                },
+            );
             if let Some(src) = &re.source {
                 // A wideband source has no single response gain: report the level of
                 // its reference (a full-scale or RMS tone) before band limiting, and
@@ -372,7 +421,7 @@ pub fn truth_record(plan: &RunPlan, geometry: &GeometryLog) -> Result<Value, Run
                 map.remove("power_at_target_w");
                 map.insert(
                     "reference_power_at_target_w".to_owned(),
-                    json!(e.power_w * (friis * friis)),
+                    json!(e.power_w * (friis * friis) * antenna_power),
                 );
                 map.insert(
                     "iq_file".to_owned(),
@@ -393,6 +442,7 @@ pub fn truth_record(plan: &RunPlan, geometry: &GeometryLog) -> Result<Value, Run
                         "phase_rad": r.phase_rad,
                         "coord_samples": r.coord_samples,
                         "amplitude_rel": r.amplitude_rel,
+                        "angular_step": r.angular_step,
                     })
                 };
                 map.insert(
@@ -401,6 +451,7 @@ pub fn truth_record(plan: &RunPlan, geometry: &GeometryLog) -> Result<Value, Run
                         "blocks": f.blocks,
                         "segments": f.segments,
                         "max_residuals": res(&f.residuals),
+                        "v_ref_volts": f.v_ref_range.map(|(lo, hi)| [lo, hi]),
                         "splits": f.splits.iter().map(|(b, at, why, r)| json!({
                             "block": b,
                             "sample": at,
@@ -548,7 +599,51 @@ pub fn asset_registry(resolved: &ResolvedScenario) -> Result<AssetRegistry, RunE
         )
         .map_err(|e| RunError::Io(e.to_string()))?;
     }
+    for a in &resolved.antennas {
+        register_grids(&mut reg, &a.name, &a.model, &sha)?;
+    }
+    for p in &resolved.platforms {
+        if let Some(af) = &p.airframe
+            && let Some(f) = &af.file
+        {
+            reg.register_digest(
+                AssetKind::Airframe,
+                &format!("{}.airframe", p.name),
+                &f.path,
+                f.byte_len,
+                sha(&f.sha256)?,
+                "iqsim-airframe-toml",
+                None,
+            )
+            .map_err(|e| RunError::Io(e.to_string()))?;
+        }
+    }
     Ok(reg)
+}
+
+/// Registers the pattern grid of antenna `name` (or of its array element).
+fn register_grids(
+    reg: &mut AssetRegistry,
+    name: &str,
+    model: &crate::antenna::ResolvedAntennaModel,
+    sha: &dyn Fn(&str) -> Result<[u8; 32], RunError>,
+) -> Result<(), RunError> {
+    use crate::antenna::ResolvedAntennaModel as M;
+    match model {
+        M::Grid { file } => reg
+            .register_digest(
+                AssetKind::AntennaPattern,
+                name,
+                &file.path,
+                file.byte_len,
+                sha(&file.sha256)?,
+                "iqsim-pattern/1",
+                None,
+            )
+            .map_err(|e| RunError::Io(e.to_string())),
+        M::Array { element, .. } => register_grids(reg, &format!("{name}.element"), element, sha),
+        _ => Ok(()),
+    }
 }
 
 /// Length and SHA-256 of a file, read in bounded chunks.

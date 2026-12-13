@@ -39,9 +39,29 @@ use crate::diagnostic::Diagnostic;
 const MAX_PRESSURE_OFFSET_PA: f64 = 20_000.0;
 use crate::ident::Ident;
 use crate::model::{
-    ClockModel, ClockModelSpec, LoModel, LoModelSpec, ManeuverKind, ManeuverSpec, Platform,
-    ResponseDetail, SCENARIO_SCHEMA_VERSION, Scenario, Trajectory, TrajectoryKind,
+    AirframeSpec, AntennaKind, AntennaSpec, BodyVector, ClockModel, ClockModelSpec, LoModel,
+    LoModelSpec, ManeuverKind, ManeuverSpec, Platform, ResponseDetail, SCENARIO_SCHEMA_VERSION,
+    Scenario, Trajectory, TrajectoryKind,
 };
+
+/// The built-in antenna name: isotropic and polarization-agnostic.
+pub const BUILTIN_ISOTROPIC: &str = "isotropic";
+
+/// Largest lever-arm or airframe coordinate magnitude, metres.
+const MAX_BODY_EXTENT_M: f64 = 1000.0;
+
+/// Diagnostics of an airframe file (contracts §15.5).
+pub(crate) fn airframe_file(a: &AirframeSpec) -> Vec<Diagnostic> {
+    let mut v = Validator::default();
+    if let Some(p) = &a.path {
+        v.error(
+            p.span(),
+            "an airframe file cannot name another file (`path`)".to_owned(),
+        );
+    }
+    v.airframe_body(a, 0..0, "the airframe file");
+    v.diagnostics
+}
 
 /// Every problem found, in source order.
 pub fn validate(scenario: &Scenario) -> Vec<Diagnostic> {
@@ -306,6 +326,372 @@ impl Validator {
                 format!("{owner}: LO model \"fixed_offset\" needs an offset"),
             ),
             _ => {}
+        }
+    }
+
+    fn body_vector(&mut self, b: &BodyVector, span: Range<usize>, what: &str) {
+        let m = b.meters();
+        if m.iter().any(|c| c.abs() > MAX_BODY_EXTENT_M) {
+            self.error(
+                span,
+                format!("{what}: each coordinate must be within ±{MAX_BODY_EXTENT_M} m"),
+            );
+        }
+    }
+
+    /// Declares every antenna and checks its fields; returns name → kind.
+    fn antennas<'s>(&mut self, s: &'s Scenario) -> BTreeMap<&'s str, AntennaKind> {
+        let mut names = Names::default();
+        let mut kinds = BTreeMap::new();
+        for a in &s.antennas {
+            if a.name.as_str() == BUILTIN_ISOTROPIC {
+                self.error(
+                    a.name.span(),
+                    format!("\"{BUILTIN_ISOTROPIC}\" is a built-in antenna; choose another name"),
+                );
+                continue;
+            }
+            names.declare(self, &a.name, "antenna", " among the antennas");
+            kinds.entry(a.name.as_str()).or_insert(a.kind);
+        }
+        for a in &s.antennas {
+            self.antenna(a, &kinds);
+        }
+        kinds
+    }
+
+    fn antenna(&mut self, a: &AntennaSpec, kinds: &BTreeMap<&str, AntennaKind>) {
+        use AntennaKind as K;
+        let user = format!("antenna \"{}\"", a.name.as_str());
+        let kind_name = match a.kind {
+            K::Isotropic => "isotropic",
+            K::ShortDipole => "short_dipole",
+            K::HalfWaveDipole => "half_wave_dipole",
+            K::Monopole => "monopole",
+            K::Blade => "blade",
+            K::Ssr => "ssr",
+            K::Dish => "dish",
+            K::Patch => "patch",
+            K::Array => "array",
+            K::Grid => "grid",
+        };
+        let k = a.kind;
+        let name_span = a.name.span();
+        let field =
+            |v: &mut Self, span: Option<Range<usize>>, name: &str, ok: bool, need: bool| match (
+                span, ok,
+            ) {
+                (Some(span), false) => v.error(
+                    span,
+                    format!("{user}: `{name}` does not apply to a {kind_name} antenna"),
+                ),
+                (None, true) if need => v.error(
+                    name_span.clone(),
+                    format!("{user}: a {kind_name} antenna needs `{name}`"),
+                ),
+                _ => {}
+            };
+        let sp = |o: Option<Range<usize>>| o;
+        field(
+            self,
+            sp(a.height.as_ref().map(Spanned::span)),
+            "height",
+            k == K::Monopole,
+            true,
+        );
+        field(
+            self,
+            sp(a.ground_radius.as_ref().map(Spanned::span)),
+            "ground_radius",
+            matches!(k, K::Monopole | K::Blade),
+            false,
+        );
+        let ssr = k == K::Ssr;
+        field(
+            self,
+            sp(a.beamwidth.as_ref().map(Spanned::span)),
+            "beamwidth",
+            ssr,
+            true,
+        );
+        field(
+            self,
+            sp(a.elevation_peak.as_ref().map(Spanned::span)),
+            "elevation_peak",
+            ssr,
+            false,
+        );
+        field(
+            self,
+            sp(a.elevation_cutoff.as_ref().map(Spanned::span)),
+            "elevation_cutoff",
+            ssr,
+            false,
+        );
+        field(
+            self,
+            sp(a.control_fill.as_ref().map(Spanned::span)),
+            "control_fill",
+            ssr,
+            false,
+        );
+        if a.channel.is_some() && !ssr {
+            self.error(
+                name_span.clone(),
+                format!("{user}: `channel` does not apply to a {kind_name} antenna"),
+            );
+        }
+        field(
+            self,
+            sp(a.diameter.as_ref().map(Spanned::span)),
+            "diameter",
+            k == K::Dish,
+            true,
+        );
+        field(
+            self,
+            sp(a.efficiency.as_ref().map(Spanned::span)),
+            "efficiency",
+            k == K::Dish,
+            false,
+        );
+        field(
+            self,
+            sp(a.exponent.as_ref().map(Spanned::span)),
+            "exponent",
+            k == K::Patch,
+            false,
+        );
+        if a.polarization.is_some() && !matches!(k, K::Dish | K::Patch) {
+            self.error(
+                name_span.clone(),
+                format!("{user}: `polarization` does not apply to a {kind_name} antenna"),
+            );
+        }
+        field(
+            self,
+            sp(a.path.as_ref().map(Spanned::span)),
+            "path",
+            k == K::Grid,
+            true,
+        );
+        match (&a.element, k == K::Array) {
+            (Some(e), false) => self.error(
+                e.span(),
+                format!("{user}: `element` does not apply to a {kind_name} antenna"),
+            ),
+            (None, true) => self.error(
+                name_span.clone(),
+                format!("{user}: an array antenna needs `element`"),
+            ),
+            (Some(e), true) => match kinds.get(e.as_str()) {
+                _ if e.as_str() == BUILTIN_ISOTROPIC => {}
+                Some(K::Array) => self.error(
+                    e.span(),
+                    format!(
+                        "{user}: the array element \"{}\" is itself an array",
+                        e.as_str()
+                    ),
+                ),
+                Some(_) => {}
+                None => self.error(
+                    e.span(),
+                    format!("{user} refers to unknown antenna \"{}\"", e.as_str()),
+                ),
+            },
+            (None, false) => {}
+        }
+        if k == K::Array && a.elements.is_empty() {
+            self.error(
+                name_span.clone(),
+                format!("{user}: an array antenna needs at least one of `elements`"),
+            );
+        } else if k != K::Array
+            && let Some(e) = a.elements.first()
+        {
+            self.error(
+                e.span(),
+                format!("{user}: `elements` does not apply to a {kind_name} antenna"),
+            );
+        }
+
+        // Ranges.
+        let positive = |v: &mut Self, value: Option<(f64, Range<usize>)>, what: &str| {
+            if let Some((x, span)) = value
+                && !(x > 0.0 && x <= MAX_BODY_EXTENT_M)
+            {
+                v.error(
+                    span,
+                    format!("{user}: `{what}` must be in (0, {MAX_BODY_EXTENT_M} m]"),
+                );
+            }
+        };
+        let dist = |d: &Option<Spanned<iqsim_units::Distance>>| {
+            d.as_ref().map(|d| (d.get_ref().meters(), d.span()))
+        };
+        positive(self, dist(&a.height), "height");
+        positive(self, dist(&a.ground_radius), "ground_radius");
+        positive(self, dist(&a.diameter), "diameter");
+        if let Some(b) = &a.beamwidth {
+            let deg = b.get_ref().degrees();
+            if !(deg > 0.0 && deg < 90.0) {
+                self.error(
+                    b.span(),
+                    format!("{user}: `beamwidth` must be in (0°, 90°)"),
+                );
+            }
+        }
+        let peak = a
+            .elevation_peak
+            .as_ref()
+            .map_or(3.0, |e| e.get_ref().degrees());
+        let cutoff = a
+            .elevation_cutoff
+            .as_ref()
+            .map_or(-5.0, |e| e.get_ref().degrees());
+        if ssr && !(-30.0 <= cutoff && cutoff < peak && peak < 60.0) {
+            let span = a
+                .elevation_peak
+                .as_ref()
+                .or(a.elevation_cutoff.as_ref())
+                .map_or(name_span.clone(), Spanned::span);
+            self.error(
+                span,
+                format!(
+                    "{user}: need −30° ≤ elevation_cutoff < elevation_peak < 60° (got {cutoff}° and {peak}°)"
+                ),
+            );
+        }
+        if let Some(f) = &a.control_fill {
+            let db = f.get_ref().db();
+            if !(-60.0..=0.0).contains(&db) {
+                self.error(
+                    f.span(),
+                    format!("{user}: `control_fill` must be in [−60 dB, 0 dB]"),
+                );
+            }
+        }
+        if let Some(e) = &a.efficiency {
+            let x = *e.get_ref();
+            if !(x > 0.0 && x <= 1.0) {
+                self.error(e.span(), format!("{user}: `efficiency` must be in (0, 1]"));
+            }
+        }
+        if let Some(e) = &a.exponent {
+            let x = *e.get_ref();
+            if !(x > 0.0 && x <= 100.0) {
+                self.error(e.span(), format!("{user}: `exponent` must be in (0, 100]"));
+            }
+        }
+        if let Some(p) = &a.path
+            && p.get_ref().trim().is_empty()
+        {
+            self.error(p.span(), format!("{user}: `path` is empty"));
+        }
+        for e in &a.elements {
+            let r = e.get_ref();
+            let pos = BodyVector {
+                x: r.x,
+                y: r.y,
+                z: r.z,
+            };
+            self.body_vector(&pos, e.span(), &format!("{user}: an array element"));
+            if let Some(g) = r.gain
+                && !(-200.0..=60.0).contains(&g.db())
+            {
+                self.error(
+                    e.span(),
+                    format!("{user}: an array element's `gain` must be in [−200 dB, 60 dB]"),
+                );
+            }
+        }
+    }
+
+    fn mount_antenna(
+        &mut self,
+        antenna: &crate::ident::LibraryRef,
+        kinds: &BTreeMap<&str, AntennaKind>,
+        user: &str,
+    ) {
+        if antenna.as_str() != BUILTIN_ISOTROPIC && !kinds.contains_key(antenna.as_str()) {
+            self.error(
+                antenna.span(),
+                format!(
+                    "{user} refers to unknown antenna \"{}\" (define it in [[antennas]] or use \"{BUILTIN_ISOTROPIC}\")",
+                    antenna.as_str()
+                ),
+            );
+        }
+    }
+
+    fn airframe(&mut self, a: &Spanned<AirframeSpec>, user: &str) {
+        let spec = a.get_ref();
+        let inline =
+            spec.fuselage.is_some() || !spec.plates.is_empty() || spec.shadow_loss.is_some();
+        match (&spec.path, inline) {
+            (Some(p), true) => self.error(
+                p.span(),
+                format!("{user}: an airframe has either `path` or inline fields, not both"),
+            ),
+            (Some(p), false) => {
+                if p.get_ref().trim().is_empty() {
+                    self.error(p.span(), format!("{user}: the airframe `path` is empty"));
+                }
+            }
+            (None, false) => self.error(
+                a.span(),
+                format!("{user}: an airframe needs `path`, a `fuselage` or `plates`"),
+            ),
+            (None, true) => self.airframe_body(spec, a.span(), user),
+        }
+    }
+
+    /// The inline airframe fields (also the content of an airframe file).
+    fn airframe_body(&mut self, spec: &AirframeSpec, span: Range<usize>, user: &str) {
+        if spec.fuselage.is_none() && spec.plates.is_empty() {
+            self.error(
+                span,
+                format!("{user}: an airframe needs a `fuselage` or `plates`"),
+            );
+        }
+        if let Some(f) = &spec.fuselage {
+            let r = f.get_ref();
+            let radius = r.radius.meters();
+            if !(radius > 0.0 && radius <= MAX_BODY_EXTENT_M) {
+                self.error(
+                    f.span(),
+                    format!("{user}: the fuselage radius must be in (0, {MAX_BODY_EXTENT_M} m]"),
+                );
+            }
+            self.body_vector(&r.front, f.span(), &format!("{user}: the fuselage front"));
+            self.body_vector(&r.back, f.span(), &format!("{user}: the fuselage back"));
+            if r.front.meters() == r.back.meters() {
+                self.error(
+                    f.span(),
+                    format!("{user}: the fuselage front and back are the same point"),
+                );
+            }
+        }
+        for plate in &spec.plates {
+            let corners = &plate.get_ref().corners;
+            if corners.len() < 3 {
+                self.error(
+                    plate.span(),
+                    format!("{user}: a plate needs at least 3 corners"),
+                );
+            }
+            for c in corners {
+                self.body_vector(c, plate.span(), &format!("{user}: a plate corner"));
+            }
+        }
+        if let Some(l) = &spec.shadow_loss {
+            let db = l.get_ref().db();
+            if !(0.0..=200.0).contains(&db) {
+                self.error(
+                    l.span(),
+                    format!("{user}: `shadow_loss` must be in [0 dB, 200 dB]"),
+                );
+            }
         }
     }
 
@@ -798,12 +1184,22 @@ impl Validator {
             self.trajectory(p);
         }
 
+        let antennas = self.antennas(s);
         let mut mounts: BTreeMap<&str, Names<'_>> = BTreeMap::new();
         for p in &s.platforms {
+            let user = format!("platform \"{}\"", p.name.as_str());
             let scope = format!(" among the mounts of platform \"{}\"", p.name.as_str());
             let mut local = Names::default();
             for m in &p.mounts {
                 local.declare(self, &m.name, "mount", &scope);
+                let mount_user = format!("mount \"{}\" of {user}", m.name.as_str());
+                self.mount_antenna(&m.antenna, &antennas, &mount_user);
+                if let Some(l) = &m.lever_arm {
+                    self.body_vector(l.get_ref(), l.span(), &format!("{mount_user}: lever_arm"));
+                }
+            }
+            if let Some(a) = &p.airframe {
+                self.airframe(a, &user);
             }
             // A duplicate platform keeps the first platform's mounts.
             mounts.entry(p.name.as_str()).or_insert(local);

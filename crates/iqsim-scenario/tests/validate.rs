@@ -28,12 +28,12 @@ fn scoped_duplicates_and_empty_channels() {
 [[platforms]]
 name = "p"
 position = { lat = 0, lon = 0, alt = "0 m ellipsoid" }
-mounts = [{ name = "m", antenna = "iso" }, { name = "m", antenna = "dipole" }]
+mounts = [{ name = "m", antenna = "isotropic" }, { name = "m", antenna = "isotropic" }]
 
 [[platforms]]
 name = "q"
 position = { lat = 1, lon = 1, alt = "0 m ellipsoid" }
-mounts = [{ name = "m", antenna = "iso" }]
+mounts = [{ name = "m", antenna = "isotropic" }]
 
 [[receivers]]
 name = "r"
@@ -356,4 +356,127 @@ duration = "5 s"
         assert!(messages.contains(&e), "missing {e:?} in {messages:#?}");
     }
     assert_eq!(messages.len(), expect.len(), "{messages:#?}");
+}
+
+#[test]
+fn antennas_mounts_and_airframes() {
+    let clean = r#"
+[[antennas]]
+name = "blade"
+kind = "blade"
+ground_radius = "1.5 m"
+[[antennas]]
+name = "ssr-sum"
+kind = "ssr"
+beamwidth = "2.4 deg"
+channel = "sum"
+[[antennas]]
+name = "dish"
+kind = "dish"
+diameter = "3 m"
+efficiency = 0.55
+polarization = "rhcp"
+[[antennas]]
+name = "pair"
+kind = "array"
+element = "isotropic"
+elements = [{ y = "-0.07 m" }, { y = "0.07 m", phase = "90 deg", gain = "-1 dB" }]
+[[antennas]]
+name = "measured"
+kind = "grid"
+path = "patterns/blade.pattern"
+[[platforms]]
+name = "ac"
+position = { lat = 0, lon = 0, alt = "3000 m MSL" }
+mounts = [
+  { name = "belly", antenna = "blade", lever_arm = { x = "2 m", z = "2 m" } },
+  { name = "top", antenna = "isotropic", orientation = { roll = "180 deg" } },
+]
+[platforms.airframe]
+fuselage = { radius = "2 m", front = { x = "15 m" }, back = { x = "-15 m" } }
+plates = [{ corners = [{ x = "2 m", y = "1.8 m" }, { x = "-2 m", y = "1.8 m" }, { x = "-3 m", y = "18 m" }, { x = "0 m", y = "18 m" }] }]
+shadow_loss = "25 dB"
+[[platforms]]
+name = "site"
+position = { lat = 0, lon = 0.1, alt = "0 m MSL" }
+mounts = [{ name = "mast", antenna = "ssr-sum", orientation = { pitch = "90 deg" } }]
+airframe = { path = "airframes/ground.toml" }
+"#;
+    let found = errors(clean);
+    assert!(found.is_empty(), "{found:?}");
+
+    let bad = r#"
+[[antennas]]
+name = "isotropic"
+kind = "isotropic"
+[[antennas]]
+name = "m"
+kind = "monopole"
+beamwidth = "3 deg"
+[[antennas]]
+name = "d"
+kind = "dish"
+diameter = "0 m"
+efficiency = 1.5
+[[antennas]]
+name = "a"
+kind = "array"
+element = "a"
+elements = [{ x = "1 m" }]
+[[antennas]]
+name = "s"
+kind = "ssr"
+beamwidth = "3 deg"
+elevation_peak = "-10 deg"
+[[platforms]]
+name = "p"
+position = { lat = 0, lon = 0, alt = "0 m MSL" }
+mounts = [{ name = "x", antenna = "nope", lever_arm = { x = "2 km" } }]
+airframe = { path = "f.toml", shadow_loss = "3 dB" }
+[[platforms]]
+name = "q"
+position = { lat = 0, lon = 0, alt = "0 m MSL" }
+airframe = { plates = [{ corners = [{ x = "1 m" }, { y = "1 m" }] }], shadow_loss = "-1 dB" }
+"#;
+    let m: Vec<String> = errors(bad).into_iter().map(|(_, _, m)| m).collect();
+    let want = [
+        "\"isotropic\" is a built-in antenna; choose another name",
+        "antenna \"m\": a monopole antenna needs `height`",
+        "antenna \"m\": `beamwidth` does not apply to a monopole antenna",
+        "antenna \"d\": `diameter` must be in (0, 1000 m]",
+        "antenna \"d\": `efficiency` must be in (0, 1]",
+        "antenna \"a\": the array element \"a\" is itself an array",
+        "antenna \"s\": need −30° ≤ elevation_cutoff < elevation_peak < 60° (got -5° and -10°)",
+        "mount \"x\" of platform \"p\" refers to unknown antenna \"nope\" (define it in [[antennas]] or use \"isotropic\")",
+        "mount \"x\" of platform \"p\": lever_arm: each coordinate must be within ±1000 m",
+        "platform \"p\": an airframe has either `path` or inline fields, not both",
+        "platform \"q\": a plate needs at least 3 corners",
+        "platform \"q\": `shadow_loss` must be in [0 dB, 200 dB]",
+    ];
+    for w in want {
+        assert!(m.iter().any(|x| x == w), "missing {w:?} in {m:#?}");
+    }
+    assert_eq!(m.len(), want.len(), "{m:#?}");
+}
+
+#[test]
+fn airframe_files() {
+    let a = iqsim_scenario::parse_airframe(
+        "fuselage = { radius = \"2 m\", front = { x = \"15 m\" }, back = { x = \"-15 m\" } }\n",
+    )
+    .unwrap();
+    assert!(iqsim_scenario::validate_airframe_file(&a).is_empty());
+    let a = iqsim_scenario::parse_airframe("path = \"x.toml\"\n").unwrap();
+    let m: Vec<String> = iqsim_scenario::validate_airframe_file(&a)
+        .into_iter()
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(
+        m,
+        [
+            "an airframe file cannot name another file (`path`)",
+            "the airframe file: an airframe needs a `fuselage` or `plates`"
+        ]
+    );
+    assert!(iqsim_scenario::parse_airframe("wings = 2\n").is_err());
 }

@@ -8,10 +8,13 @@
 //! Model, per emitter → receiver path ([`crate::geometry`] has the details):
 //!
 //! - Light time in ECI at every evaluated receive instant, with the transmitter at the
-//!   retarded instant (Earth rotation, Sagnac and both motions included). Platform
-//!   origins stand in for antenna phase centres until prompt 10, and antennas are
-//!   isotropic: the voltage at the target's reference plane is
-//!   `|v| = √(P_t·R₀)·λ/(4π·c·τ)` (Friis with unit gains, 50 Ω RMS).
+//!   retarded instant (Earth rotation, Sagnac and both motions included), between the
+//!   two antennas' phase centres (prompt 10: [`iqsim_geo::Mounted`] at each mount's
+//!   lever arm). The voltage at the target's reference plane is
+//!   `|v| = √(P_t·R₀)·λ/(4π·c·τ)·|c|` (Friis, 50 Ω RMS), with `c` the path's complex
+//!   antenna gain (patterns, polarization, blockage; [`LinkAntennas`]), whose phase
+//!   joins the carrier phase. A path whose mounts are both the isotropic platform
+//!   origin without an airframe is computed exactly as before prompt 10.
 //! - Delay, phase, waveform coordinate and amplitude polynomials are fitted per block
 //!   on Chebyshev–Lobatto nodes and checked against the exact model, split at
 //!   trajectory knots and refined until they meet the budgets ([`fit_path`]). A block
@@ -39,6 +42,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use iqsim_antenna::link::LinkAntennas;
 use iqsim_core::amplitude::rms_volts;
 use iqsim_core::wide::U128;
 use iqsim_core::{
@@ -47,9 +51,11 @@ use iqsim_core::{
     TimeError, TruthDuration, TruthTime,
 };
 use iqsim_geo::trajectory::Lookback;
-use iqsim_geo::{Ecef, Quat, SPEED_OF_LIGHT_M_S, Static, Trajectory};
+use iqsim_geo::{Ecef, Mounted, Quat, SPEED_OF_LIGHT_M_S, Static, Trajectory};
 use iqsim_render::FARROW_LEBESGUE;
 use iqsim_waveform::continuous::source_response;
+
+use crate::antenna::MountPlan;
 use iqsim_waveform::{
     BuiltEdgeTable, ContinuousError, ContinuousSource, EdgeError, EdgeShape, EdgeTableKey,
     EndPolicy, ResampleKernel, ResampleKey, SourceTimeline, build_edge_table,
@@ -62,7 +68,8 @@ use iqsim_worklist::{
 };
 
 use crate::geometry::{
-    CoordModel, FitError, PathFit, PathGeometry, PathModel, Segment, doppler_tolerance_hz, fit_path,
+    Boundary, CoordModel, FitError, PathFit, PathGeometry, PathModel, Segment,
+    doppler_tolerance_hz, fit_path,
 };
 
 /// A continuous source shared by every target and block that reads it. Reads are pure
@@ -169,6 +176,9 @@ pub struct StaticScene {
 pub struct SceneEmitter {
     /// The transmitter's motion (platform origin).
     pub trajectory: Arc<dyn Trajectory>,
+    /// The transmit antenna's mount ([`MountPlan::origin`] for an isotropic antenna at
+    /// the platform origin).
+    pub mount: MountPlan,
     /// Carrier frequency, µHz.
     pub carrier_uhz: i64,
     /// Transmit power (pulse peak or CW), W.
@@ -182,6 +192,8 @@ pub struct SceneEmitter {
 pub struct Scene {
     /// The receiver's motion (platform origin).
     pub receiver: Arc<dyn Trajectory>,
+    /// The receive antenna's mount.
+    pub receiver_mount: MountPlan,
     /// Emitters, in a fixed order.
     pub emitters: Vec<SceneEmitter>,
 }
@@ -194,11 +206,13 @@ impl From<&StaticScene> for Scene {
     fn from(s: &StaticScene) -> Self {
         Self {
             receiver: fixed(s.receiver),
+            receiver_mount: MountPlan::origin(),
             emitters: s
                 .emitters
                 .iter()
                 .map(|e| SceneEmitter {
                     trajectory: fixed(e.position),
+                    mount: MountPlan::origin(),
                     carrier_uhz: e.carrier_uhz,
                     power_w: e.power_w,
                     waveform: e.waveform.clone(),
@@ -265,6 +279,13 @@ pub enum SceneError {
         /// Emitter index.
         index: usize,
     },
+    /// A path's antenna pattern could not be built at its carrier.
+    Antenna {
+        /// Emitter index.
+        index: usize,
+        /// What failed.
+        message: String,
+    },
     /// A continuous source could not be prepared or filtered.
     Continuous(ContinuousError),
     /// A block's stage-1 window would exceed `MAX_WINDOW_LEN` points (use shorter
@@ -304,6 +325,7 @@ impl fmt::Display for SceneError {
                 f.write_str("waveform coordinate outside ±2^30 samples (rebase the source)")
             }
             Self::Emitter { index } => write!(f, "emitter {index} is invalid"),
+            Self::Antenna { index, message } => write!(f, "emitter {index}: {message}"),
             Self::Continuous(e) => e.fmt(f),
             Self::WindowTooLong { index, points } => write!(
                 f,
@@ -363,6 +385,11 @@ enum LinkWave {
 
 struct Link {
     geometry: PathGeometry,
+    /// The antennas; `None` when both ends are the isotropic platform origin without
+    /// an airframe (the gain is exactly 1).
+    antennas: Option<LinkAntennas>,
+    /// Effective parameter changes (none are produced yet).
+    boundaries: Vec<Boundary>,
     carrier_uhz: i64,
     /// Amplitude × range, V·m.
     volts_m: f64,
@@ -554,13 +581,37 @@ impl<'c> SceneBuilder<'c> {
                     }
                 }
             };
-            let tx: Arc<dyn Trajectory> =
-                Arc::new(Lookback::new(Arc::clone(&e.trajectory), LOOKBACK)?);
+            // Phase centres and antennas (prompt 10). Two origin mounts keep the exact
+            // prompt 9 path: no wrapper, no gain.
+            let plain = e.mount.is_origin() && scene.receiver_mount.is_origin();
+            let (rx_traj, tx_inner, antennas): (Arc<dyn Trajectory>, Arc<dyn Trajectory>, _) =
+                if plain {
+                    (Arc::clone(&scene.receiver), Arc::clone(&e.trajectory), None)
+                } else {
+                    let antenna_err = |message: String| SceneError::Antenna { index: i, message };
+                    let link = LinkAntennas {
+                        tx: e.mount.installation(carrier_hz).map_err(antenna_err)?,
+                        rx: scene
+                            .receiver_mount
+                            .installation(carrier_hz)
+                            .map_err(antenna_err)?,
+                    };
+                    let rx: Arc<dyn Trajectory> = Arc::new(Mounted::new(
+                        Arc::clone(&scene.receiver),
+                        scene.receiver_mount.lever_arm_body_m,
+                    )?);
+                    let tx: Arc<dyn Trajectory> = Arc::new(Mounted::new(
+                        Arc::clone(&e.trajectory),
+                        e.mount.lever_arm_body_m,
+                    )?);
+                    let antennas = (!link.is_trivial()).then_some(link);
+                    (rx, tx, antennas)
+                };
+            let tx: Arc<dyn Trajectory> = Arc::new(Lookback::new(tx_inner, LOOKBACK)?);
             links.push(Link {
-                geometry: PathGeometry {
-                    rx: Arc::clone(&scene.receiver),
-                    tx,
-                },
+                geometry: PathGeometry { rx: rx_traj, tx },
+                antennas,
+                boundaries: Vec::new(),
                 carrier_uhz: e.carrier_uhz,
                 volts_m,
                 offset_uhz,
@@ -692,7 +743,25 @@ impl<'c> SceneBuilder<'c> {
             fold: cw.then_some(&self.response),
             filtered: (!cw).then_some((&self.response, self.doppler_tol_hz)),
             volts_m: link.volts_m,
+            antennas: link.antennas.as_ref(),
+            boundaries: &link.boundaries,
         }
+    }
+
+    /// The fit model of emitter `index`'s path (for validation against
+    /// [`PathModel::exact`]).
+    pub fn path_model(&self, index: usize) -> Option<PathModel<'_>> {
+        self.links.get(index).map(|l| self.model(l))
+    }
+
+    /// The ClockMap of this target.
+    pub fn clock(&self) -> &dyn ClockMap {
+        self.clock
+    }
+
+    /// The antennas of emitter `index`'s path (`None`: isotropic platform origins).
+    pub fn link_antennas(&self, index: usize) -> Option<&LinkAntennas> {
+        self.links.get(index).and_then(|l| l.antennas.as_ref())
     }
 
     /// Builds the work list of block `b`: fits every path, culls segments below the

@@ -5,8 +5,8 @@
 //! prompts add variants and fields without changing the surrounding layout.
 
 use iqsim_units::{
-    Acceleration, Altitude, Angle, AngularRate, DataRate, Duration, Frequency, Gain, Jerk,
-    Latitude, Longitude, Position, Power, Pressure, SampleRate, Speed,
+    Acceleration, Altitude, Angle, AngularRate, DataRate, Distance, Duration, Frequency, Gain,
+    Jerk, Latitude, Longitude, Position, Power, Pressure, SampleRate, Speed,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -42,6 +42,9 @@ pub struct Scenario {
     /// Where library items are looked up.
     #[serde(default)]
     pub library: Library,
+    /// Antenna definitions that mounts refer to (`isotropic` is built in).
+    #[serde(default)]
+    pub antennas: Vec<AntennaSpec>,
     /// Platforms: anything with a position that carries emitters or receivers.
     #[serde(default)]
     pub platforms: Vec<Platform>,
@@ -232,6 +235,9 @@ pub struct Platform {
     /// Antenna mounts on the platform body.
     #[serde(default)]
     pub mounts: Vec<Mount>,
+    /// Airframe blockage primitives (default: none, nothing is blocked).
+    #[schemars(with = "Option<AirframeSpec>")]
+    pub airframe: Option<Spanned<AirframeSpec>>,
 }
 
 /// A platform motion model (contracts §13). Which fields apply depends on `kind`;
@@ -449,14 +455,217 @@ pub struct TrackPointSpec {
     pub alt: Altitude,
 }
 
-/// An antenna mount on a platform (placeholder: lever arm and orientation come later).
+/// An antenna mount on a platform (contracts §15.4): an antenna, its phase centre's
+/// lever arm and its orientation in the body frame.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
     /// Name, unique within the platform.
     pub name: Ident,
-    /// Antenna pattern from the library.
+    /// The antenna: the built-in `isotropic` or the name of an `[[antennas]]` entry.
     pub antenna: LibraryRef,
+    /// Phase centre offset from the platform origin, body frame (x forward, y right,
+    /// z down; default 0).
+    #[schemars(with = "Option<BodyVector>")]
+    pub lever_arm: Option<Spanned<BodyVector>>,
+    /// Antenna frame relative to the body (3-2-1 yaw, pitch, roll; default identity).
+    #[schemars(with = "Option<OrientationSpec>")]
+    pub orientation: Option<Spanned<OrientationSpec>>,
+}
+
+/// A vector in a platform's body frame (x forward, y right, z down).
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BodyVector {
+    /// Forward (default 0).
+    pub x: Option<Distance>,
+    /// Right (default 0).
+    pub y: Option<Distance>,
+    /// Down (default 0).
+    pub z: Option<Distance>,
+}
+
+impl BodyVector {
+    /// (x, y, z) in metres, missing components 0.
+    pub fn meters(&self) -> [f64; 3] {
+        [self.x, self.y, self.z].map(|c| c.map_or(0.0, Distance::meters))
+    }
+}
+
+/// An antenna frame's orientation relative to the body: `q_body_ant =
+/// q_z(yaw) ⊗ q_y(pitch) ⊗ q_x(roll)` (contracts §12.4).
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OrientationSpec {
+    /// Rotation about body z (default 0°).
+    pub yaw: Option<Angle>,
+    /// Rotation about the new y (default 0°).
+    pub pitch: Option<Angle>,
+    /// Rotation about the new x (default 0°).
+    pub roll: Option<Angle>,
+}
+
+/// An antenna definition (contracts §15.3). Which fields apply depends on `kind`;
+/// `sim lint` rejects the others. Physical sizes are in length units: the pattern is
+/// built at each link's carrier.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AntennaSpec {
+    /// Name, referenced by mounts and arrays (not `isotropic`, which is built in).
+    pub name: Ident,
+    /// The antenna model.
+    pub kind: AntennaKind,
+    /// Monopole height (monopole: required).
+    #[schemars(with = "Option<Distance>")]
+    pub height: Option<Spanned<Distance>>,
+    /// Ground-plane radius (monopole, blade; default: infinite ground plane).
+    #[schemars(with = "Option<Distance>")]
+    pub ground_radius: Option<Spanned<Distance>>,
+    /// SSR azimuth 3 dB beamwidth (ssr: required).
+    #[schemars(with = "Option<Angle>")]
+    pub beamwidth: Option<Spanned<Angle>>,
+    /// SSR elevation of the beam peak (ssr; default 3°).
+    #[schemars(with = "Option<Angle>")]
+    pub elevation_peak: Option<Spanned<Angle>>,
+    /// SSR lower elevation cutoff (ssr; default −5°).
+    #[schemars(with = "Option<Angle>")]
+    pub elevation_cutoff: Option<Spanned<Angle>>,
+    /// SSR control-pattern level toward boresight relative to its peak (ssr; default
+    /// −15 dB).
+    #[schemars(with = "Option<Gain>")]
+    pub control_fill: Option<Spanned<Gain>>,
+    /// SSR channel (ssr; default `sum`).
+    pub channel: Option<SsrChannelSpec>,
+    /// Dish diameter (dish: required).
+    #[schemars(with = "Option<Distance>")]
+    pub diameter: Option<Spanned<Distance>>,
+    /// Dish aperture efficiency, 0 < η ≤ 1 (dish; default 0.6).
+    #[schemars(with = "Option<f64>")]
+    pub efficiency: Option<Spanned<f64>>,
+    /// Patch power-pattern exponent q in cos^q θ (patch; default 2).
+    #[schemars(with = "Option<f64>")]
+    pub exponent: Option<Spanned<f64>>,
+    /// Polarization (dish, patch; default `vertical`).
+    pub polarization: Option<PolarizationSpec>,
+    /// Array element antenna (array: required; not itself an array).
+    pub element: Option<LibraryRef>,
+    /// Array element positions and weights (array: at least one).
+    #[serde(default)]
+    #[schemars(with = "Vec<ArrayElementSpec>")]
+    pub elements: Vec<Spanned<ArrayElementSpec>>,
+    /// Pattern file in the `iqsim-pattern v1` format, relative to the scenario file
+    /// (grid: required).
+    #[schemars(with = "Option<String>")]
+    pub path: Option<Spanned<String>>,
+}
+
+/// Antenna models (contracts §15.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AntennaKind {
+    /// Isotropic, polarization-agnostic.
+    Isotropic,
+    /// Short (Hertzian) dipole along antenna z.
+    ShortDipole,
+    /// Half-wave dipole along antenna z.
+    HalfWaveDipole,
+    /// Monopole of a given height along antenna z over a ground plane.
+    Monopole,
+    /// Quarter-wave blade (monopole) along antenna z over a ground plane.
+    Blade,
+    /// SSR large-vertical-aperture antenna: boresight antenna z, up antenna x.
+    Ssr,
+    /// Parabolic dish (uniform circular aperture), boresight antenna z.
+    Dish,
+    /// Patch with a cos^q θ power pattern, boresight antenna z.
+    Patch,
+    /// Element pattern × array factor.
+    Array,
+    /// A complex θ/φ pattern grid read from a file.
+    Grid,
+}
+
+/// SSR pattern channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SsrChannelSpec {
+    /// Sum (main beam).
+    Sum,
+    /// Difference (monopulse, zero at boresight).
+    Difference,
+    /// Control (sidelobe suppression, notch at boresight).
+    Control,
+}
+
+/// Antenna polarization (antenna frame).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PolarizationSpec {
+    /// Linear along antenna x.
+    Vertical,
+    /// Linear along antenna y.
+    Horizontal,
+    /// Right-hand circular (IEEE).
+    Rhcp,
+    /// Left-hand circular (IEEE).
+    Lhcp,
+}
+
+/// One array element: position in the antenna frame and complex weight.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArrayElementSpec {
+    /// Position along antenna x (default 0).
+    pub x: Option<Distance>,
+    /// Position along antenna y (default 0).
+    pub y: Option<Distance>,
+    /// Position along antenna z (default 0).
+    pub z: Option<Distance>,
+    /// Weight magnitude (default 0 dB).
+    pub gain: Option<Gain>,
+    /// Weight phase (default 0°).
+    pub phase: Option<Angle>,
+}
+
+/// Airframe blockage primitives (contracts §15.5): inline, or a TOML file with the same
+/// fields (`fuselage`, `plates`, `shadow_loss`).
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AirframeSpec {
+    /// A TOML file with the airframe, relative to the scenario file. Excludes the inline
+    /// fields.
+    #[schemars(with = "Option<String>")]
+    pub path: Option<Spanned<String>>,
+    /// The fuselage cylinder.
+    #[schemars(with = "Option<FuselageSpec>")]
+    pub fuselage: Option<Spanned<FuselageSpec>>,
+    /// Flat convex plates (wings, tail).
+    #[serde(default)]
+    #[schemars(with = "Vec<PlateSpec>")]
+    pub plates: Vec<Spanned<PlateSpec>>,
+    /// Loss of a blocked ray (default 20 dB).
+    #[schemars(with = "Option<Gain>")]
+    pub shadow_loss: Option<Spanned<Gain>>,
+}
+
+/// A solid cylinder between two axis points in the body frame.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FuselageSpec {
+    /// Radius.
+    pub radius: Distance,
+    /// Front axis point (nose).
+    pub front: BodyVector,
+    /// Back axis point (tail).
+    pub back: BodyVector,
+}
+
+/// A flat convex polygon of zero thickness, body frame.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlateSpec {
+    /// Corners in order (at least 3, coplanar, convex).
+    pub corners: Vec<BodyVector>,
 }
 
 /// An RF emitter on a platform.

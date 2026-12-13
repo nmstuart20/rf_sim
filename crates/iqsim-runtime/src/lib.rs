@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod antenna;
 pub mod geometry;
 pub mod offline;
 pub mod plan;

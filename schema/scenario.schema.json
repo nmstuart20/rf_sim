@@ -11,6 +11,13 @@
         "$ref": "#/$defs/AntennaPort"
       }
     },
+    "antennas": {
+      "description": "Antenna definitions that mounts refer to (`isotropic` is built in).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AntennaSpec"
+      }
+    },
     "emitters": {
       "description": "RF emitters.",
       "type": "array",
@@ -151,6 +158,32 @@
       },
       "additionalProperties": false
     },
+    "AirframeSpec": {
+      "description": "Airframe blockage primitives (contracts §15.5): inline, or a TOML file with the same\nfields (`fuselage`, `plates`, `shadow_loss`).",
+      "type": "object",
+      "properties": {
+        "fuselage": {
+          "description": "The fuselage cylinder.",
+          "$ref": "#/$defs/FuselageSpec"
+        },
+        "path": {
+          "description": "A TOML file with the airframe, relative to the scenario file. Excludes the inline\nfields.",
+          "type": "string"
+        },
+        "plates": {
+          "description": "Flat convex plates (wings, tail).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlateSpec"
+          }
+        },
+        "shadow_loss": {
+          "description": "Loss of a blocked ray (default 20 dB).",
+          "$ref": "#/$defs/Gain"
+        }
+      },
+      "additionalProperties": false
+    },
     "Altitude": {
       "description": "A altitude with a unit (m, km, ft, nmi, FL), written as a string, e.g. \"35000 ft MSL\". Units are case-sensitive.",
       "type": "string",
@@ -173,6 +206,61 @@
         "3 deg/s"
       ],
       "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:deg/s|°/s|rad/s)\\s*$"
+    },
+    "AntennaKind": {
+      "description": "Antenna models (contracts §15.3).",
+      "oneOf": [
+        {
+          "description": "Isotropic, polarization-agnostic.",
+          "type": "string",
+          "const": "isotropic"
+        },
+        {
+          "description": "Short (Hertzian) dipole along antenna z.",
+          "type": "string",
+          "const": "short_dipole"
+        },
+        {
+          "description": "Half-wave dipole along antenna z.",
+          "type": "string",
+          "const": "half_wave_dipole"
+        },
+        {
+          "description": "Monopole of a given height along antenna z over a ground plane.",
+          "type": "string",
+          "const": "monopole"
+        },
+        {
+          "description": "Quarter-wave blade (monopole) along antenna z over a ground plane.",
+          "type": "string",
+          "const": "blade"
+        },
+        {
+          "description": "SSR large-vertical-aperture antenna: boresight antenna z, up antenna x.",
+          "type": "string",
+          "const": "ssr"
+        },
+        {
+          "description": "Parabolic dish (uniform circular aperture), boresight antenna z.",
+          "type": "string",
+          "const": "dish"
+        },
+        {
+          "description": "Patch with a cos^q θ power pattern, boresight antenna z.",
+          "type": "string",
+          "const": "patch"
+        },
+        {
+          "description": "Element pattern × array factor.",
+          "type": "string",
+          "const": "array"
+        },
+        {
+          "description": "A complex θ/φ pattern grid read from a file.",
+          "type": "string",
+          "const": "grid"
+        }
+      ]
     },
     "AntennaPort": {
       "description": "An antenna-port output: the field at an antenna, band-limited by B_out, with\nno virtual-receiver effects (contracts §5).",
@@ -227,6 +315,113 @@
         "bandwidth"
       ]
     },
+    "AntennaSpec": {
+      "description": "An antenna definition (contracts §15.3). Which fields apply depends on `kind`;\n`sim lint` rejects the others. Physical sizes are in length units: the pattern is\nbuilt at each link's carrier.",
+      "type": "object",
+      "properties": {
+        "beamwidth": {
+          "description": "SSR azimuth 3 dB beamwidth (ssr: required).",
+          "$ref": "#/$defs/Angle"
+        },
+        "channel": {
+          "description": "SSR channel (ssr; default `sum`).",
+          "$ref": "#/$defs/SsrChannelSpec"
+        },
+        "control_fill": {
+          "description": "SSR control-pattern level toward boresight relative to its peak (ssr; default\n−15 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "diameter": {
+          "description": "Dish diameter (dish: required).",
+          "$ref": "#/$defs/Distance"
+        },
+        "efficiency": {
+          "description": "Dish aperture efficiency, 0 < η ≤ 1 (dish; default 0.6).",
+          "type": "number",
+          "format": "double"
+        },
+        "element": {
+          "description": "Array element antenna (array: required; not itself an array).",
+          "$ref": "#/$defs/LibraryRef"
+        },
+        "elements": {
+          "description": "Array element positions and weights (array: at least one).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArrayElementSpec"
+          }
+        },
+        "elevation_cutoff": {
+          "description": "SSR lower elevation cutoff (ssr; default −5°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "elevation_peak": {
+          "description": "SSR elevation of the beam peak (ssr; default 3°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "exponent": {
+          "description": "Patch power-pattern exponent q in cos^q θ (patch; default 2).",
+          "type": "number",
+          "format": "double"
+        },
+        "ground_radius": {
+          "description": "Ground-plane radius (monopole, blade; default: infinite ground plane).",
+          "$ref": "#/$defs/Distance"
+        },
+        "height": {
+          "description": "Monopole height (monopole: required).",
+          "$ref": "#/$defs/Distance"
+        },
+        "kind": {
+          "description": "The antenna model.",
+          "$ref": "#/$defs/AntennaKind"
+        },
+        "name": {
+          "description": "Name, referenced by mounts and arrays (not `isotropic`, which is built in).",
+          "$ref": "#/$defs/Ident"
+        },
+        "path": {
+          "description": "Pattern file in the `iqsim-pattern v1` format, relative to the scenario file\n(grid: required).",
+          "type": "string"
+        },
+        "polarization": {
+          "description": "Polarization (dish, patch; default `vertical`).",
+          "$ref": "#/$defs/PolarizationSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "ArrayElementSpec": {
+      "description": "One array element: position in the antenna frame and complex weight.",
+      "type": "object",
+      "properties": {
+        "gain": {
+          "description": "Weight magnitude (default 0 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "phase": {
+          "description": "Weight phase (default 0°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "x": {
+          "description": "Position along antenna x (default 0).",
+          "$ref": "#/$defs/Distance"
+        },
+        "y": {
+          "description": "Position along antenna y (default 0).",
+          "$ref": "#/$defs/Distance"
+        },
+        "z": {
+          "description": "Position along antenna z (default 0).",
+          "$ref": "#/$defs/Distance"
+        }
+      },
+      "additionalProperties": false
+    },
     "AttitudeSpec": {
       "description": "A fixed attitude relative to local north-east-down.",
       "type": "object",
@@ -242,6 +437,25 @@
         "roll": {
           "description": "Roll, right wing down positive (default 0°).",
           "$ref": "#/$defs/Angle"
+        }
+      },
+      "additionalProperties": false
+    },
+    "BodyVector": {
+      "description": "A vector in a platform's body frame (x forward, y right, z down).",
+      "type": "object",
+      "properties": {
+        "x": {
+          "description": "Forward (default 0).",
+          "$ref": "#/$defs/Distance"
+        },
+        "y": {
+          "description": "Right (default 0).",
+          "$ref": "#/$defs/Distance"
+        },
+        "z": {
+          "description": "Down (default 0).",
+          "$ref": "#/$defs/Distance"
         }
       },
       "additionalProperties": false
@@ -402,6 +616,14 @@
         }
       ]
     },
+    "Distance": {
+      "description": "A distance with a unit (m, km, ft, nmi), written as a string, e.g. \"20 nmi\". Units are case-sensitive.",
+      "type": "string",
+      "examples": [
+        "20 nmi"
+      ],
+      "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:m|km|ft|nmi)\\s*$"
+    },
     "Duration": {
       "description": "A duration with a unit (s, ms, us, µs, ns, ps), written as a string, e.g. \"20.3 us\". Units are case-sensitive.",
       "type": "string",
@@ -506,6 +728,30 @@
       "additionalProperties": false,
       "required": [
         "gain"
+      ]
+    },
+    "FuselageSpec": {
+      "description": "A solid cylinder between two axis points in the body frame.",
+      "type": "object",
+      "properties": {
+        "back": {
+          "description": "Back axis point (tail).",
+          "$ref": "#/$defs/BodyVector"
+        },
+        "front": {
+          "description": "Front axis point (nose).",
+          "$ref": "#/$defs/BodyVector"
+        },
+        "radius": {
+          "description": "Radius.",
+          "$ref": "#/$defs/Distance"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "radius",
+        "front",
+        "back"
       ]
     },
     "Gain": {
@@ -826,16 +1072,24 @@
       "pattern": "^\\s*[0-9]{1,2}\\s*[C-HJ-NP-Xc-hj-np-x]\\s*[A-HJ-NP-Za-hj-np-z]{2}\\s*(?:[0-9]\\s*){0,10}$"
     },
     "Mount": {
-      "description": "An antenna mount on a platform (placeholder: lever arm and orientation come later).",
+      "description": "An antenna mount on a platform (contracts §15.4): an antenna, its phase centre's\nlever arm and its orientation in the body frame.",
       "type": "object",
       "properties": {
         "antenna": {
-          "description": "Antenna pattern from the library.",
+          "description": "The antenna: the built-in `isotropic` or the name of an `[[antennas]]` entry.",
           "$ref": "#/$defs/LibraryRef"
+        },
+        "lever_arm": {
+          "description": "Phase centre offset from the platform origin, body frame (x forward, y right,\nz down; default 0).",
+          "$ref": "#/$defs/BodyVector"
         },
         "name": {
           "description": "Name, unique within the platform.",
           "$ref": "#/$defs/Ident"
+        },
+        "orientation": {
+          "description": "Antenna frame relative to the body (3-2-1 yaw, pitch, roll; default identity).",
+          "$ref": "#/$defs/OrientationSpec"
         }
       },
       "additionalProperties": false,
@@ -859,10 +1113,50 @@
         }
       ]
     },
+    "OrientationSpec": {
+      "description": "An antenna frame's orientation relative to the body: `q_body_ant =\nq_z(yaw) ⊗ q_y(pitch) ⊗ q_x(roll)` (contracts §12.4).",
+      "type": "object",
+      "properties": {
+        "pitch": {
+          "description": "Rotation about the new y (default 0°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "roll": {
+          "description": "Rotation about the new x (default 0°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "yaw": {
+          "description": "Rotation about body z (default 0°).",
+          "$ref": "#/$defs/Angle"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PlateSpec": {
+      "description": "A flat convex polygon of zero thickness, body frame.",
+      "type": "object",
+      "properties": {
+        "corners": {
+          "description": "Corners in order (at least 3, coplanar, convex).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BodyVector"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "corners"
+      ]
+    },
     "Platform": {
       "description": "A platform: a body with a position, trajectory and antenna mounts.",
       "type": "object",
       "properties": {
+        "airframe": {
+          "description": "Airframe blockage primitives (default: none, nothing is blocked).",
+          "$ref": "#/$defs/AirframeSpec"
+        },
         "mounts": {
           "description": "Antenna mounts on the platform body.",
           "type": "array",
@@ -886,6 +1180,31 @@
       "additionalProperties": false,
       "required": [
         "name"
+      ]
+    },
+    "PolarizationSpec": {
+      "description": "Antenna polarization (antenna frame).",
+      "oneOf": [
+        {
+          "description": "Linear along antenna x.",
+          "type": "string",
+          "const": "vertical"
+        },
+        {
+          "description": "Linear along antenna y.",
+          "type": "string",
+          "const": "horizontal"
+        },
+        {
+          "description": "Right-hand circular (IEEE).",
+          "type": "string",
+          "const": "rhcp"
+        },
+        {
+          "description": "Left-hand circular (IEEE).",
+          "type": "string",
+          "const": "lhcp"
+        }
       ]
     },
     "Position": {
@@ -1197,6 +1516,26 @@
         "250 kt"
       ],
       "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:m/s|km/h|kt|ft/min)\\s*$"
+    },
+    "SsrChannelSpec": {
+      "description": "SSR pattern channel.",
+      "oneOf": [
+        {
+          "description": "Sum (main beam).",
+          "type": "string",
+          "const": "sum"
+        },
+        {
+          "description": "Difference (monopulse, zero at boresight).",
+          "type": "string",
+          "const": "difference"
+        },
+        {
+          "description": "Control (sidelobe suppression, notch at boresight).",
+          "type": "string",
+          "const": "control"
+        }
+      ]
     },
     "TrackPointSpec": {
       "description": "A recorded track position.",

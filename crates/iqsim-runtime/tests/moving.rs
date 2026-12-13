@@ -30,7 +30,7 @@ fn moving_example_renders_doppler_logs_its_splits_and_replays() {
     assert_eq!(m.outputs.len(), 2);
     let truth: serde_json::Value =
         serde_json::from_slice(&fs::read(out.join("run/truth.json")).unwrap()).unwrap();
-    assert_eq!(truth["truth_schema_version"], 2);
+    assert_eq!(truth["truth_schema_version"], 3);
     let link = truth["links"]
         .as_array()
         .unwrap()

@@ -147,6 +147,7 @@ dependencies = [
  "iqsim-core",
  "iqsim-geo",
  "iqsim-units",
+ "libm",
 ]
 
 [[package]]

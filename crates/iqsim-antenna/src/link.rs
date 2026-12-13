@@ -1,0 +1,393 @@
+//! Antenna installations and the complex gain of one propagation path (contracts
+//! §15.4–§15.6).
+//!
+//! An [`Installation`] is an antenna on a platform: its pattern, its orientation
+//! `q_body_ant`, its phase centre's lever arm and the platform's airframe. A
+//! [`LinkAntennas`] pairs a transmit and a receive installation, and
+//! [`LinkAntennas::evaluate`] turns a light-time solution into the path's complex
+//! gain:
+//!
+//! - **Directions.** `k̂` is the unit vector from the transmitter's phase centre (at
+//!   the emission instant) to the receiver's (at the receive instant), in ECI. The
+//!   transmitter sees `k̂` rotated into its antenna frame **at the emission instant**
+//!   (ECI → ECEF with the Earth angle at that instant, then `q_ecef_body*`, then
+//!   `q_body_ant*`); the receiver sees `−k̂` **at the receive instant**. So a TX
+//!   gain is the gain when the signal left, an RX gain the gain when it arrived (plan
+//!   "When gains are evaluated"). Velocity aberration (≤ |v|/c ≈ 2.5·10⁻⁵ rad at LEO
+//!   speeds) is not modelled.
+//! - **Gain and polarization.** Both far fields are rotated into ECI and coupled with
+//!   [`coupling`]: `c = E_tx · E_rx`, so `|c|² = G_tx·G_rx·p` with p the polarization
+//!   efficiency, and arg c is the sum of both pattern phases and the polarization
+//!   phase. An agnostic end (isotropic, or an array of isotropic elements) adapts to
+//!   its partner's polarization and keeps its own complex amplitude `A` (its `e_θ`,
+//!   e.g. an array factor): with one agnostic end, `c = A·|E_other|` (the partner's
+//!   pattern phase and sign are dropped, so a smooth zero of the partner's pattern is
+//!   a kink |a| that the fitter refines around); with both, `c = A_tx·A_rx`. For the
+//!   isotropic antenna A = 1.
+//! - **Blockage.** Each end's ray (from its lever arm along its direction, body frame)
+//!   is tested against its own platform's airframe; a blocked end multiplies `c` by
+//!   that airframe's shadow factor.
+//! - **State.** The regions of both patterns and both blockage flags form a
+//!   [`GainState`]: the gain is smooth while the state is constant, and may step or
+//!   kink where it changes, so the fitter splits there.
+
+use std::sync::Arc;
+
+use iqsim_geo::light_time::LightTime;
+use iqsim_geo::{EarthOrientation, Quat, Vec3};
+
+use crate::airframe::Airframe;
+use crate::complex::C64;
+use crate::jones::{CVec3, coupling, spherical};
+use crate::parametric::Isotropic;
+use crate::pattern::Pattern;
+
+/// An antenna installed on a platform.
+#[derive(Clone, Debug)]
+pub struct Installation {
+    /// The pattern (antenna frame).
+    pub pattern: Arc<dyn Pattern>,
+    /// Antenna frame → body frame.
+    pub q_body_ant: Quat,
+    /// Phase centre offset from the platform origin, body frame, metres. The
+    /// light-time solver uses it through `iqsim_geo::Mounted`; here it is the origin
+    /// of the blockage ray.
+    pub lever_arm_body_m: Vec3,
+    /// The platform's airframe, if it has one.
+    pub airframe: Option<Arc<Airframe>>,
+}
+
+impl Installation {
+    /// An isotropic antenna at the platform origin, without an airframe.
+    pub fn isotropic() -> Self {
+        Self {
+            pattern: Arc::new(Isotropic),
+            q_body_ant: Quat::IDENTITY,
+            lever_arm_body_m: Vec3::ZERO,
+            airframe: None,
+        }
+    }
+
+    /// Whether this installation cannot change a path's gain: an agnostic pattern of
+    /// unit gain and no airframe.
+    pub fn is_trivial(&self) -> bool {
+        self.pattern.polarization_agnostic()
+            && self.pattern.peak_gain() == 1.0
+            && self.airframe.is_none()
+    }
+}
+
+/// Where a path's gain may be discontinuous: it is smooth while this is constant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GainState {
+    /// Transmit pattern region ([`Pattern::region`]).
+    pub tx_region: u32,
+    /// Receive pattern region.
+    pub rx_region: u32,
+    /// The transmit ray is blocked by the transmitter's airframe.
+    pub tx_blocked: bool,
+    /// The receive ray is blocked by the receiver's airframe.
+    pub rx_blocked: bool,
+}
+
+/// The complex gain of one path at one sample.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinkGain {
+    /// Amplitude factor relative to isotropic, matched antennas: `E_tx · E_rx` times
+    /// the shadow factors.
+    pub gain: C64,
+    /// Transmit gain toward the receiver, linear.
+    pub tx_gain: f64,
+    /// Receive gain toward the transmitter, linear.
+    pub rx_gain: f64,
+    /// Polarization efficiency |ρ|² (1 with an agnostic end).
+    pub polarization: f64,
+    /// Regions and blockage.
+    pub state: GainState,
+    /// Unit direction toward the receiver, transmit antenna frame.
+    pub tx_dir_ant: Vec3,
+    /// Unit direction toward the transmitter, receive antenna frame.
+    pub rx_dir_ant: Vec3,
+}
+
+/// The two installations of a path.
+#[derive(Clone, Debug)]
+pub struct LinkAntennas {
+    /// Transmit end.
+    pub tx: Installation,
+    /// Receive end.
+    pub rx: Installation,
+}
+
+/// `v` with each real part mapped by `f` (a rotation).
+fn map(v: CVec3, f: impl Fn(Vec3) -> Vec3) -> CVec3 {
+    let re = f(Vec3::new(v.x.re, v.y.re, v.z.re));
+    let im = f(Vec3::new(v.x.im, v.y.im, v.z.im));
+    CVec3 {
+        x: C64::new(re.x, im.x),
+        y: C64::new(re.y, im.y),
+        z: C64::new(re.z, im.z),
+    }
+}
+
+/// One end's view: antenna-frame direction, body-frame direction, field in ECI.
+struct EndView {
+    dir_ant: Vec3,
+    dir_body: Vec3,
+    field_eci: CVec3,
+    /// The complex amplitude of an agnostic pattern (its θ̂ component).
+    scalar: C64,
+    gain: f64,
+    region: u32,
+    agnostic: bool,
+}
+
+fn view(inst: &Installation, earth: EarthOrientation, q_ecef_body: Quat, dir_eci: Vec3) -> EndView {
+    let dir_body = q_ecef_body.conj().rotate(earth.vector_to_ecef(dir_eci));
+    let dir_ant = inst.q_body_ant.conj().rotate(dir_body).normalized();
+    let f = inst.pattern.field(dir_ant);
+    let s = spherical(dir_ant);
+    let field_ant = f.to_vector(&s);
+    let field_eci = map(field_ant, |v| {
+        earth.vector_to_eci(q_ecef_body.rotate(inst.q_body_ant.rotate(v)))
+    });
+    EndView {
+        dir_ant,
+        dir_body,
+        field_eci,
+        scalar: f.e_theta,
+        gain: f.gain(),
+        region: inst.pattern.region(dir_ant),
+        agnostic: inst.pattern.polarization_agnostic(),
+    }
+}
+
+impl LinkAntennas {
+    /// Isotropic at both platform origins, no airframes: the gain is exactly 1.
+    pub fn isotropic() -> Self {
+        Self {
+            tx: Installation::isotropic(),
+            rx: Installation::isotropic(),
+        }
+    }
+
+    /// Whether the gain is exactly 1 everywhere (both ends trivial).
+    pub fn is_trivial(&self) -> bool {
+        self.tx.is_trivial() && self.rx.is_trivial()
+    }
+
+    /// `√(G_tx,peak · G_rx,peak)`: the amplitude factor of both antennas at peak gain
+    /// with matched polarization and no blockage (contracts §2, V_ref).
+    pub fn reference_gain(&self) -> f64 {
+        libm::sqrt(self.tx.pattern.peak_gain() * self.rx.pattern.peak_gain())
+    }
+
+    /// The path's complex gain for the light-time solution `lt` (module docs). The
+    /// trajectories in `lt` must be the antennas' phase centres.
+    pub fn evaluate(&self, lt: &LightTime) -> LinkGain {
+        let k = (lt.rx.position_eci.vec() - lt.tx.position_eci.vec()).normalized();
+        let tx = view(
+            &self.tx,
+            EarthOrientation::at(lt.tx.instant),
+            lt.tx.state.q_ecef_body,
+            k,
+        );
+        let rx = view(
+            &self.rx,
+            EarthOrientation::at(lt.rx.instant),
+            lt.rx.state.q_ecef_body,
+            -k,
+        );
+        let (mut gain, polarization) = if tx.agnostic && rx.agnostic {
+            (tx.scalar * rx.scalar, 1.0)
+        } else if tx.agnostic {
+            (tx.scalar.scale(libm::sqrt(rx.gain)), 1.0)
+        } else if rx.agnostic {
+            (rx.scalar.scale(libm::sqrt(tx.gain)), 1.0)
+        } else {
+            let c = coupling(tx.field_eci, rx.field_eci);
+            let g = tx.gain * rx.gain;
+            let p = if g > 0.0 { c.norm_sqr() / g } else { 0.0 };
+            (c, p)
+        };
+        let blocked = |inst: &Installation, v: &EndView| {
+            inst.airframe
+                .as_ref()
+                .is_some_and(|a| a.blocked(inst.lever_arm_body_m, v.dir_body))
+        };
+        let tx_blocked = blocked(&self.tx, &tx);
+        let rx_blocked = blocked(&self.rx, &rx);
+        if tx_blocked && let Some(a) = &self.tx.airframe {
+            gain = gain.scale(a.shadow_factor());
+        }
+        if rx_blocked && let Some(a) = &self.rx.airframe {
+            gain = gain.scale(a.shadow_factor());
+        }
+        LinkGain {
+            gain,
+            tx_gain: tx.gain,
+            rx_gain: rx.gain,
+            polarization,
+            state: GainState {
+                tx_region: tx.region,
+                rx_region: rx.region,
+                tx_blocked,
+                rx_blocked,
+            },
+            tx_dir_ant: tx.dir_ant,
+            rx_dir_ant: rx.dir_ant,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::airframe::Cylinder;
+    use crate::parametric::Dipole;
+    use iqsim_core::{AcqInstant, TruthTime};
+    use iqsim_geo::light_time::solve_receive;
+    use iqsim_geo::{Geodetic, Static};
+
+    /// A ground antenna on a level platform (body x north, y east, z down) with
+    /// antenna frame `q_body_ant`.
+    fn dipole(q_body_ant: Quat) -> Installation {
+        Installation {
+            pattern: Arc::new(Dipole::short().unwrap()),
+            q_body_ant,
+            lever_arm_body_m: Vec3::ZERO,
+            airframe: None,
+        }
+    }
+
+    /// Antenna z up (a vertical dipole).
+    fn up() -> Quat {
+        Quat::from_euler_zyx(0.0, 0.0, core::f64::consts::PI)
+    }
+
+    /// Antenna z east (a horizontal dipole across a north-south path).
+    fn east() -> Quat {
+        Quat::from_euler_zyx(0.0, 0.0, -core::f64::consts::FRAC_PI_2)
+    }
+
+    /// Transmitter 10 km north of the receiver, both 10 m up.
+    fn path(link: &LinkAntennas) -> LinkGain {
+        let tx = Static::new(Geodetic::from_degrees(0.09, 0.0, 10.0), Quat::IDENTITY);
+        let rx = Static::new(Geodetic::from_degrees(0.0, 0.0, 10.0), Quat::IDENTITY);
+        let t = AcqInstant::from_truth_time(TruthTime::EPOCH);
+        link.evaluate(&solve_receive(&rx, &tx, t).unwrap())
+    }
+
+    #[test]
+    fn isotropic_ends_have_unit_gain() {
+        let g = path(&LinkAntennas::isotropic());
+        assert_eq!(g.gain, C64::ONE);
+        assert_eq!(g.polarization, 1.0);
+        assert_eq!(g.state, GainState::default());
+        assert!(LinkAntennas::isotropic().is_trivial());
+    }
+
+    #[test]
+    fn co_and_cross_polarized_dipoles() {
+        // Two vertical short dipoles broadside: 1.5 each, matched (the chord tilts
+        // by 10 km / 2R ≈ 8·10⁻⁴ rad from horizontal).
+        let co = LinkAntennas {
+            tx: dipole(up()),
+            rx: dipole(up()),
+        };
+        let g = path(&co);
+        assert!((g.gain.abs() - 1.5).abs() < 1e-5, "{:?}", g.gain);
+        assert!((g.tx_gain - 1.5).abs() < 1e-5 && (g.rx_gain - 1.5).abs() < 1e-5);
+        assert!((g.polarization - 1.0).abs() < 1e-12);
+        assert!((co.reference_gain() - 1.5).abs() < 1e-15);
+        assert!(!co.is_trivial());
+        // A horizontal receive dipole across the path: full gain, cross-polarized.
+        let cross = LinkAntennas {
+            tx: dipole(up()),
+            rx: dipole(east()),
+        };
+        let g = path(&cross);
+        assert!((g.rx_gain - 1.5).abs() < 1e-5);
+        assert!(g.polarization < 1e-12, "{}", g.polarization);
+        assert!(g.gain.abs() < 1e-5);
+        // The same horizontal dipole facing an isotropic (agnostic) end is matched.
+        let agnostic = LinkAntennas {
+            tx: Installation::isotropic(),
+            rx: dipole(east()),
+        };
+        let g = path(&agnostic);
+        assert_eq!(g.polarization, 1.0);
+        assert!((g.gain.re - libm::sqrt(1.5)).abs() < 1e-5 && g.gain.im == 0.0);
+    }
+
+    /// Review regression: an array of isotropic elements is agnostic but keeps its
+    /// array factor's phase (it was dropped: c was √(G_tx·G_rx)).
+    #[test]
+    fn an_agnostic_array_keeps_its_phase() {
+        use crate::parametric::Array;
+        // Two isotropic elements 0.3 λ apart along north (body x = antenna x), weights
+        // 1 and j: the factor toward north has a phase of neither 0 nor π.
+        let array = Array::new(
+            Arc::new(Isotropic),
+            vec![Vec3::ZERO, Vec3::new(0.3, 0.0, 0.0)],
+            vec![C64::ONE, C64::J],
+        )
+        .unwrap();
+        let inst = Installation {
+            pattern: Arc::new(array.clone()),
+            ..Installation::isotropic()
+        };
+        let link = LinkAntennas {
+            tx: Installation::isotropic(),
+            rx: inst,
+        };
+        let g = path(&link);
+        // The receiver sees the transmitter to the north, slightly below the
+        // horizontal (Earth curvature): the array's own field there.
+        let a = array.field(g.rx_dir_ant).e_theta;
+        assert!((g.gain - a).abs() < 1e-15, "{:?} vs {a:?}", g.gain);
+        assert!(g.gain.im.abs() > 0.1, "{:?}", g.gain);
+        // Facing a dipole, the array's phase stays and the dipole adapts.
+        let link = LinkAntennas {
+            tx: dipole(up()),
+            rx: link.rx,
+        };
+        let g = path(&link);
+        let want = a.scale(libm::sqrt(g.tx_gain));
+        assert!((g.gain - want).abs() < 1e-15, "{:?} vs {want:?}", g.gain);
+    }
+
+    #[test]
+    fn a_blocked_end_applies_its_shadow_loss() {
+        // A cylinder 5 m north of the receiver, across the path.
+        let wall = Airframe::new(
+            vec![Cylinder {
+                start: Vec3::new(5.0, -3.0, 0.0),
+                end: Vec3::new(5.0, 3.0, 0.0),
+                radius_m: 1.0,
+            }],
+            Vec::new(),
+            20.0,
+        )
+        .unwrap();
+        let mut rx = dipole(up());
+        rx.airframe = Some(Arc::new(wall));
+        let open = path(&LinkAntennas {
+            tx: dipole(up()),
+            rx: dipole(up()),
+        });
+        let shadowed = path(&LinkAntennas {
+            tx: dipole(up()),
+            rx: rx.clone(),
+        });
+        assert!(shadowed.state.rx_blocked && !shadowed.state.tx_blocked);
+        assert!((shadowed.gain.abs() / open.gain.abs() - 0.1).abs() < 1e-12);
+        // The same wall behind the receiver (south) does not block.
+        rx.lever_arm_body_m = Vec3::new(10.0, 0.0, 0.0);
+        let behind = path(&LinkAntennas {
+            tx: dipole(up()),
+            rx,
+        });
+        assert!(!behind.state.rx_blocked);
+    }
+}

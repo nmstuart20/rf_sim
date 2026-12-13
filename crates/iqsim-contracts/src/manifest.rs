@@ -130,6 +130,8 @@ pub enum AssetKind {
     GeoidGrid,
     /// An antenna pattern file.
     AntennaPattern,
+    /// An airframe geometry file (blockage primitives, prompt 10).
+    Airframe,
     /// An IQ input file.
     IqInput,
     /// A calibration table.
