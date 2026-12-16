@@ -1,6 +1,6 @@
 # Claude Code prompts
 
-Thirty prompts, run in order (0–6, 6a, then 7–28), take the design from an empty repository to phase 12. Prompts 0–25 and 6a contain concrete implementation steps; 26–28 plan first and get refined once earlier phases land.
+Thirty prompts, run in order (0–6, 6a, then 7–28), take the design from an empty repository to phase 12. Prompts 0–25 and 6a contain concrete implementation steps; 26–28 plan first and get refined once earlier phases land. Phase 13 (prompts 29–32) adds external physics validation with GNSS-SDR and KrakenSDR DoA; each of those prompts lists its prerequisites and runs once they have landed.
 
 ## How to run these
 
@@ -11,7 +11,7 @@ Thirty prompts, run in order (0–6, 6a, then 7–28), take the design from an e
 - Each prompt ends by appending to `docs/progress.md`: what was built, deviations from the design, open questions. The next session reads it first.
 - After each prompt: review the diff, run `cargo xtask ci`, commit. Golden hashes change only through `cargo xtask bless`, and only on purpose.
 - `iqsim` is a working name for the workspace and `iqsim` for the binary; rename them before prompt 0 if you like.
-- Prompts 20–21 need an NVIDIA GPU and 24–25 need an SDR. The rest run on any Linux machine.
+- Prompts 20–21 need an NVIDIA GPU and 24–25 need an SDR. The rest run on any Linux machine. The `cargo xtask validate` commands from prompts 30–32 also need GNSS-SDR or krakensdr_doa installed, and skip without them.
 
 ## Setup
 
@@ -482,4 +482,120 @@ Read AGENTS.md, docs/progress.md, project_plan.md and docs/control.schema.json. 
 Build a web scenario editor served by `sim serve`. It works fully offline: a DTED shaded-relief basemap (no tile server); place and edit platforms; draw routes; attach library templates; save TOML that passes `sim lint`; run dry-run and show its report; start a run and show live telemetry. Add an HTTP/JSON and WebSocket adapter over the transport-independent handlers from prompt 16; browser clients reuse command IDs, acknowledgements, commit-boundary admission and status/snapshot semantics. They do not connect to native ZMQ sockets or create a second command implementation. Keep operator truth telemetry separate from consumer-IQ endpoints and label raw spectrum previews as best effort.
 
 Acceptance: the reference scenario can be built and run without editing files by hand.
+```
+
+## Phase 13: External physics validation
+
+These prompts extend the design. Each starts by proposing the project_plan.md changes it needs and waits for approval. They use two open-source receivers as independent physics oracles: GNSS-SDR (a GPS receiver whose pseudoranges, carrier phase, Doppler, clock and position solution test light time, frames, motion, clocks, antennas and the atmosphere) and krakensdr_doa (a coherent five-channel direction finder that tests array geometry, mounts, patterns, polarization and attitude). Both are GPL-3.0. They run only as external processes from `cargo xtask validate …`: never vendored, linked or copied, never part of `cargo xtask ci`, and skipped with a clear message when not installed. Run each prompt once its listed prerequisites have landed.
+
+**Prompt 29: Atmospheric propagation (troposphere and ionosphere)**
+
+```text
+Read AGENTS.md, docs/progress.md, docs/contracts.md §5.6, §12 and §14 (light time and the exact model), and project_plan.md "Antennas and propagation" (Light time, Path set per link) and "Validation strategy". Prerequisite: prompt 23 (its k-factor line of sight must stay consistent with this model). This prompt extends the design: before writing code, propose an "Atmosphere" paragraph for "Antennas and propagation" and the validation rows below, and wait for approval.
+
+Every path gains an excess delay added to its geometric light time. Put the models in iqsim-geo (module `atmosphere`) unless a new crate is justified. Either way, record the dependency-graph impact. The default is no atmosphere, so existing golden hashes do not change.
+
+1. Troposphere. It is non-dispersive, so group delay and phase delay are equal.
+   - General model, used for every link: excess delay 10⁻⁶·∫N ds along the straight ray between the two phase centres. N(h) comes from the ITU-R P.835/P.453 reference atmosphere or from scenario surface met data (pressure, temperature, relative humidity), with documented hydrostatic and wet scale heights. Use fixed-order Gauss–Legendre quadrature with a stated error bound. It must work for ground–ground, air–ground and ground–space links down to the horizon. Ray bending is not modelled (declared); explain how this stays consistent with prompt 23's k-factor line of sight.
+   - A closed-form GNSS model, used for comparison and to match a receiver's own correction: Saastamoinen zenith hydrostatic and wet delays with a mapping function you name (for example Niell, or the simple form GNSS-SDR's PVT uses; confirm which from its source), selectable per scenario.
+2. Ionosphere. It is dispersive: a group delay of +I and a carrier-phase advance of −I, with I = 40.3·TEC/f² at the emitter carrier. The envelope (delay and retarded-coordinate polynomials) uses τ_geo + τ_trop + I. The phase polynomial uses τ_geo + τ_trop − I. This changes contracts §14.3, where phase is −f_e·τ of the same τ: update it deliberately. Dispersion across one channel's bandwidth is not modelled. Declare the bound (the differential group delay across the widest supported channel at the lowest supported carrier).
+   - Models: `none`; Klobuchar (IS-GPS-200 §20.3.3.5.2.5) from the eight α/β coefficients, scaled from L1 by (f_L1/f)²; and IONEX TEC maps, an external asset hashed in the manifest, with a thin-shell mapping at a configurable shell height and documented space and time interpolation.
+   - Klobuchar and IONEX need local time and an absolute epoch. If the scenario has no absolute epoch, add one (GPS time, plus a leap-second offset for UTC) and record how it maps to truth time 0.
+   - With a thin shell, a path whose straight segment does not cross the shell height carries no ionospheric delay. Document the rule. The Mode A/C reference links are then unaffected, because none of them has an end above the shell.
+3. "Truth" and "broadcast" atmospheres are separate. The scenario chooses the physical models that render the paths (for example IONEX, or met-driven troposphere). Independently, it chooses the coefficients that emitters broadcast (prompt 30 puts Klobuchar α/β in the GPS navigation message). Their difference is the residual a receiver sees after correcting.
+4. Fold the excess delays into the geometry engine's exact model. They vary slowly and go through the existing fit and refinement with unchanged budgets. Evaluate them at each node's actual acquisition instant and endpoint states. Light time stays the geometric solution: state whether the emission instant uses the geometric or the total delay, and bound the difference.
+5. Truth log: per path, at the entity-state rate, the geometric delay, tropospheric delay, ionospheric group delay, slant TEC and elevation. Consumer-visible metadata gets none of this.
+6. Scenario TOML: an atmosphere section (model choices, met data, IONEX asset, shell height). Regenerate the JSON Schema. Add lint rules (Klobuchar or IONEX without an absolute epoch; an IONEX file that does not cover the run).
+
+Tests: first write the references as Python scripts under tests/reference, from the published texts and before any Rust: IS-GPS-200 Klobuchar, Saastamoinen with the chosen mapping, and IONEX interpolation with thin-shell mapping. Compare the Rust against them within stated tolerances. The refractivity integral agrees with Saastamoinen plus mapping within a stated tolerance above 15° elevation and stays finite down to the horizon. Zenith tropospheric delay at sea level in the reference atmosphere is about 2.3–2.4 m. A CW link through the ionosphere shows code-minus-carrier divergence of 2·I over a satellite pass (rendered phase against envelope delay). A link entirely below the shell is bit-identical with the ionosphere on or off. Hashes are stable across thread counts. Changed IONEX bytes reject replay. Follow the Definition of Done in AGENTS.md.
+```
+
+**Prompt 30: GPS L1 C/A constellation emitter**
+
+```text
+Read AGENTS.md, docs/progress.md, docs/contracts.md §5.6, §12, §14 and the atmosphere section from prompt 29, and project_plan.md "Emitters, behaviors and waveforms" (Rendering paths, Library roadmap). Prerequisites: prompt 26 step 1 (generated continuous waveforms) and prompt 29. This extends the design: first propose a Library roadmap entry and a "GNSS constellation" paragraph for project_plan.md, and wait for approval.
+
+Cite IS-GPS-200 (revision and section) for every constant and algorithm.
+
+1. Broadcast-ephemeris trajectory in iqsim-geo. Parse GPS navigation files in RINEX 2.11 and 3.x in-house (a documented subset; an external asset hashed in the manifest). Compute satellite position, velocity and acceleration with the IS-GPS-200 user algorithm and its own constants (μ = 3.986005·10¹⁴ m³/s², Ω̇_e = 7.2921151467·10⁻⁵ rad/s, the ICD's value of π). Produce ECEF and hand it to the simulator's frames per §12.1. Bound the effect of §12.1's ω_E differing from Ω̇_e over light time. Select the ephemeris valid at each instant, and make each switch a trajectory knot. Satellite attitude: nadir pointing, with the yaw-steering law documented or simplified (declared). The satellite antenna phase-centre offset is optional (declared).
+2. Satellite clock as a transmitter clock. The emission timeline follows af0 + af1·Δt + af2·Δt², plus the relativistic eccentricity term and T_GD, exactly as the navigation message states. A receiver that applies the broadcast corrections then recovers GPS time. Allow an optional extra clock error, deterministic or Philox-driven, that the message does not describe: a residual no receiver can correct.
+3. Signal: C/A Gold codes for PRN 1–32 (from the G2 delay table), 1.023 Mchip/s, BPSK on 1575.42 MHz, combined modulo-2 with LNAV data at 50 bit/s.
+   - Generate LNAV subframes 1–5 with correct TLM and HOW (TOW count), parity (IS-GPS-200 §20.3.5) and week number.
+   - Encode the ephemeris and clock words from the same RINEX record, quantised exactly as the ICD scales them. The trajectory uses the quantised values, so the receiver and the simulator compute the same orbit.
+   - Subframe 4 page 18 carries the scenario's broadcast Klobuchar α/β and UTC parameters.
+   - Render through the generated continuous-waveform path. The chip sequence is the native source, the code phase is the retarded waveform coordinate, and the chip transitions are band-limited by the source reconstruction response and the target's H_rx. Add no second resampler.
+4. Power: by default, the minimum received power from IS-GPS-200, through a parametric satellite antenna pattern (declared) and RHCP transmit polarization, feeding the existing link chain (receiver patterns, mounts, blockage, polarization mismatch).
+5. Constellation helper: a scenario section that creates every satellite from a RINEX file (or a listed subset). It culls, per block, satellites below each receiver's horizon or elevation mask.
+6. A "gnss-l1" receiver profile: one channel at 1575.42 MHz, a documented sample rate (for example 4.092 MS/s), noise figure, and a TCXO-like ClockMap. Example scenario: examples/gnss_static.toml.
+7. Independent CI checks under tests/tools that import neither iqsim-waveform nor iqsim-geo:
+   - a C/A acquisition (parallel code-phase search) that finds the visible PRNs, with code phase and Doppler matching truth within stated bounds;
+   - an LNAV decoder that checks preamble, parity and TOW and recovers the ephemeris words bit-exactly.
+8. A GNSS-SDR smoke test: `cargo xtask validate gnss --smoke`. Run GNSS-SDR on the example's data file with a checked-in configuration (File_Signal_Source, item_type matching the output format, sampling_frequency). Assert that it acquires and tracks every visible satellite and decodes the ephemeris. Pin and record the GNSS-SDR version tested.
+
+Tests: Gold-code first chips against the ICD table; satellite positions against a Python reference (tests/reference, written from the ICD) within 1 mm; a RINEX navigation fixture checked into examples/gnss, with its provenance and license recorded; hashes stable across thread counts and block splits; replay rejects a changed RINEX file. Record render cost per satellite in docs/progress.md. Follow the Definition of Done in AGENTS.md.
+```
+
+**Prompt 31: GNSS-SDR physics validation campaign**
+
+```text
+Read AGENTS.md, docs/progress.md, docs/contracts.md (clocks, atmosphere and the GNSS sections) and project_plan.md "Validation strategy". Prerequisites: prompts 15 (receiver clocks, raw ZMQ preview), 29 and 30.
+
+Build `cargo xtask validate gnss`, which uses GNSS-SDR as an external physics oracle, and write docs/validation.md describing it. The rules from prompt 30 apply: external process only, pinned version, a clean skip when it is absent, and never part of `cargo xtask ci`.
+
+Harness:
+- Run a scenario, then feed GNSS-SDR from the SigMF data file (File_Signal_Source) or live from the raw ZMQ preview (ZMQ_Signal_Source, item type matching the preview), with a checked-in GNSS-SDR configuration per case. Check every configuration key against the pinned version's documentation, especially the PVT ionosphere and troposphere model options.
+- Collect GNSS-SDR's outputs: RINEX observation and navigation files, and the PVT solution in a machine-readable form (choose one and document it). Score them against the truth export with an independent scorer under tests/tools that imports no iqsim crate. The scorer recomputes the expected pseudoranges, carrier phase and Doppler from truth positions and the RINEX navigation data, using its own IS-GPS-200 implementation.
+- Self-test the harness first, so harness errors are separated from simulator errors: run GNSS-SDR on a gps-sdr-sim capture (an external tool, used if installed) and score it the same way.
+
+Cases. Propose each pass criterion before running, then settle it and record it in docs/progress.md:
+1. Static receiver, no atmosphere in the simulator, GNSS-SDR corrections off. Position error and per-satellite pseudorange residuals (after removing the common clock term) are within the code noise predicted from C/N0. Carrier-phase residuals and Doppler are within stated bounds. No cycle slips over 10 minutes.
+2. Atmosphere.
+   - The simulator renders with the same Klobuchar and Saastamoinen models GNSS-SDR applies, and GNSS-SDR corrections are on: the residuals match case 1.
+   - Corrections off: each satellite's pseudorange excess equals its truth-logged slant delays within a stated bound, and the position bias (mostly vertical) matches a least-squares prediction from those delays.
+   - The truth ionosphere is IONEX and the broadcast model is Klobuchar: each satellite's residual matches IONEX minus Klobuchar.
+   - Carrier minus code drifts at 2·dI/dt for each satellite.
+3. Motion: a car route, and an aircraft route with turns, climbs and a 60° bank. PVT position and velocity track truth within stated bounds, and the tracking loops hold through the manoeuvres.
+4. Clock.
+   - A sampling-oscillator frequency offset and drift (ppm level) appear in GNSS-SDR's receiver clock-drift estimate within a stated bound.
+   - A timestamp-clock offset alone changes nothing in the solution, because GNSS-SDR counts samples. This confirms the clock separation.
+5. Antennas and placement: RHCP patches on top of and under an aircraft.
+   - Banked turns mask low satellites on one side.
+   - Per-satellite C/N0 follows the truth-logged link gain within a stated bound, and lock is lost at the predicted times.
+   - A 10 m lever arm moves the solution to the phase centre, not the platform origin.
+   - Airframe blockage appears as C/N0 steps.
+6. Real time: one hour of the case 3 aircraft streamed through ZMQ to a live GNSS-SDR on the target host. Zero underruns, continuous lock, and the same scores as the offline run. The preview is best effort, so count subscriber-side gaps: any gap fails the run.
+7. Determinism: case 1 output hashes are identical across thread counts, and across CPU and GPU once prompt 20 has landed.
+
+Add these cases to project_plan.md "Validation strategy" (proposed and approved first, unless prompt 29 or 30 already added them). Record measured scores, the GNSS-SDR version and the host in docs/progress.md. Follow the Definition of Done in AGENTS.md.
+```
+
+**Prompt 32: KrakenSDR direction-finding validation**
+
+```text
+Read AGENTS.md, docs/progress.md, docs/contracts.md §3, §5, §7 and §15, and project_plan.md "Receiver model" (Structure, Clock model), "Antennas and propagation" (Pattern representation through When gains are evaluated) and "Interfaces" (IQ outputs). Prerequisites: prompts 10, 14, 15 and 16. This extends the design with a new consumer-visible output. First propose additions to project_plan.md ("Interfaces": a HeIMDALL-compatible sink; "Validation strategy": the cases below), and wait for approval.
+
+Goal: drive the open-source krakensdr_doa DSP with simulated coherent array IQ. The bearings it measures then test antenna placement, array geometry, patterns, polarization, platform attitude and motion. It runs as an external process only, at a pinned version.
+
+1. Array receivers: a receiver whose M coherent channels each take a distinct antenna mount on the same platform. If prompt 10's model already allows this, show how; otherwise extend it.
+   - The channels share the sampling oscillator and the LO (prompt 15). Optional per-channel phase, delay and gain offsets are explicit receiver impairments.
+   - A "krakensdr" receiver profile: 5 channels, the KrakenSDR tuning range, the sample rate and bandwidth after HeIMDALL decimation (confirm these from its source), optional 8-bit ADC quantisation before decimation, and a noise figure.
+2. A HeIMDALL-compatible sink in iqsim-io that emulates the HeIMDALL DAQ Ethernet output: IQ frames on TCP 5000 and control on TCP 5001.
+   - Frame layout: a 1024-byte header (sync word, frame type, channel count, RF and sampling rates, CPI length and index, timestamp, gains, sync and calibration flags, header version), then per-channel cf32 payload. Derive it from the HeIMDALL documentation PDF and source, write the format down in docs/transport.md with citations, and write the code from that description. Do not copy GPL code.
+   - Emit data frames flagged as delay- and IQ-synchronised. The simulator represents an ideally calibrated array unless per-channel impairments are injected. Declare that no calibration frames or noise-source bursts are produced, or implement them if the DSP requires them.
+   - Reported timestamps come from the timestamp clock. There are no truth fields.
+   - Control: answer the subset the DSP sends at startup. Reject retune or gain commands that disagree with the scenario, with a logged error. Open question: should they map onto the control plane?
+   - The real-time pipeline paces the sink. A slow DSP is a deadline failure, as for other required sinks.
+3. Run krakensdr_doa headless against the sink, configured for the scenario's array (type, radius or spacing, element count, frequency) and DoA algorithm. Find the machine-readable bearing output it supports (for example its DoA data file or API) and document it. `cargo xtask validate doa` runs the cases and scores the bearings against truth azimuths, computed from truth positions by an independent scorer under tests/tools that imports no iqsim geometry. Skip cleanly when the DSP is not installed; never part of `cargo xtask ci`.
+4. Emitters: CW, plus narrowband continuous sources (FM, once prompt 26 has landed). Pulsed 1030/1090 MHz sources are a stretch case, using the DSP's squelch mode.
+
+Cases. Propose each pass criterion first, then settle it and record it in docs/progress.md:
+1. A static circular array with the emitter at a known azimuth, swept through 360° by rotating the receiver platform's yaw (this tests body-to-antenna frames and mount lever arms): bearing error within a stated bound for each configured algorithm.
+2. A moving emitter on an aircraft route: the bearing track follows truth over time, in real time.
+3. Placement: perturb one element's lever arm in the scenario but not in the DSP configuration. The bearing bias matches an independently predicted bias. An array-radius mismatch does the same.
+4. Patterns and polarization: vertical dipole elements against a horizontally polarized emitter (SNR drop as predicted); a mast or airframe blockage on some of the elements.
+5. Receiver impairments: a per-channel phase offset biases the bearing as predicted, and removing it restores case 1. Antenna-port output stays unchanged (tap isolation).
+6. Multipath (after prompt 23): a ground reflection produces the predicted bearing error against emitter height.
+7. Real time: 30 minutes at real-time pace with zero underruns.
+
+Record the krakensdr_doa and HeIMDALL versions, the host and the measured scores in docs/progress.md. Follow the Definition of Done in AGENTS.md.
 ```

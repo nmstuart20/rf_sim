@@ -19,13 +19,23 @@
 //!   0 < bandwidth < stopband (≤ the stated sample rate) and 20 to 200 dB. Checks that
 //!   need the recording itself happen when the scenario is resolved.
 //!
+//! - Behaviors (contracts §16.4): `always_on` takes the waveform `cw` or `iq_file`;
+//!   `periodic` and `responder` take `pulse`. A `pulse` table is present exactly when
+//!   `waveform = "pulse"` (width positive, rise 0 to width, fall not negative), a
+//!   `periodic` table exactly when `behavior = "periodic"` (interval positive, start
+//!   not negative) and a `responder` table exactly when `behavior = "responder"` (its
+//!   source names another pulsed emitter, delay not negative). `truth.state_interval`
+//!   is positive. A behavior or waveform that is a library path (containing `/` or
+//!   `.`) is not checked here; resolution rejects it until library items exist.
+//!
 //! - A platform trajectory has the fields its kind needs and no others, each maneuver
 //!   has one rate and one end condition, limits are positive, and track points are in
 //!   strictly increasing time order (contracts §11.4, §13). Plans that need geometry
 //!   (a waypoint inside the turn circle, an unreachable altitude) are checked when the
 //!   scenario is resolved.
 //!
-//! Library references (antennas, waveforms, behaviors) are not resolved yet.
+//! Library references beyond the built-in antennas, waveforms and behaviors are not
+//! resolved yet.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -39,9 +49,9 @@ use crate::diagnostic::Diagnostic;
 const MAX_PRESSURE_OFFSET_PA: f64 = 20_000.0;
 use crate::ident::Ident;
 use crate::model::{
-    AirframeSpec, AntennaKind, AntennaSpec, BodyVector, ClockModel, ClockModelSpec, LoModel,
-    LoModelSpec, ManeuverKind, ManeuverSpec, Platform, ResponseDetail, SCENARIO_SCHEMA_VERSION,
-    Scenario, Trajectory, TrajectoryKind,
+    AirframeSpec, AntennaKind, AntennaSpec, BodyVector, ClockModel, ClockModelSpec,
+    DEFAULT_PULSE_EDGE_PS, LoModel, LoModelSpec, MAX_PULSE_EDGE_PS, ManeuverKind, ManeuverSpec,
+    Platform, ResponseDetail, SCENARIO_SCHEMA_VERSION, Scenario, Trajectory, TrajectoryKind,
 };
 
 /// The built-in antenna name: isotropic and polarization-agnostic.
@@ -295,6 +305,160 @@ impl Validator {
                 a.span(),
                 format!("{user}: iq_file response attenuation must be 20 to 200 dB"),
             );
+        }
+    }
+
+    /// Behavior, waveform and their tables (module docs). `pulsed` maps each emitter
+    /// name to whether its behavior emits pulses.
+    fn behavior(&mut self, e: &crate::model::Emitter, pulsed: &BTreeMap<&str, bool>, user: &str) {
+        let behavior = e.behavior.as_str();
+        let waveform = e.waveform.as_str();
+        let allowed: &[&str] = match behavior {
+            "always_on" => &["cw", "iq_file"],
+            "periodic" | "responder" => &["pulse"],
+            // A library path (with '/' or '.') is resolved later, not here.
+            other if other.contains(['/', '.']) => &[],
+            other => {
+                self.error(
+                    e.behavior.span(),
+                    format!(
+                        "{user}: unknown behavior \"{other}\" (built in: \"always_on\", \"periodic\", \"responder\")"
+                    ),
+                );
+                &[]
+            }
+        };
+        if !allowed.is_empty() && !allowed.contains(&waveform) && !waveform.contains(['/', '.']) {
+            self.error(
+                e.waveform.span(),
+                format!(
+                    "{user}: behavior \"{behavior}\" takes the waveform {}, not \"{waveform}\"",
+                    allowed
+                        .iter()
+                        .map(|w| format!("\"{w}\""))
+                        .collect::<Vec<_>>()
+                        .join(" or ")
+                ),
+            );
+        }
+        let span = e.name.span();
+        let table =
+            |v: &mut Self, present: bool, wanted: bool, table: &str, key: &str, value: &str| {
+                if present && !wanted {
+                    v.error(
+                        span.clone(),
+                        format!("{user}: a {table} table needs {key} = \"{value}\""),
+                    );
+                } else if wanted && !present {
+                    v.error(
+                        span.clone(),
+                        format!("{user}: {key} \"{value}\" needs a {table} table"),
+                    );
+                }
+            };
+        table(
+            self,
+            e.pulse.is_some(),
+            waveform == "pulse",
+            "pulse",
+            "waveform",
+            "pulse",
+        );
+        table(
+            self,
+            e.periodic.is_some(),
+            behavior == "periodic",
+            "periodic",
+            "behavior",
+            "periodic",
+        );
+        table(
+            self,
+            e.responder.is_some(),
+            behavior == "responder",
+            "responder",
+            "behavior",
+            "responder",
+        );
+        if let Some(p) = &e.pulse {
+            let width = p.width.get_ref().get().as_ps();
+            if width <= 0 {
+                self.error(
+                    p.width.span(),
+                    format!("{user}: pulse.width must be positive"),
+                );
+            }
+            // The effective edges, defaults included (review fix: a 20 ns width
+            // with the default 50 ns rise passed lint and failed resolution).
+            match &p.rise {
+                Some(r) => {
+                    let rise = r.get_ref().get().as_ps();
+                    if rise < 0 || rise > width.max(0) || rise > MAX_PULSE_EDGE_PS {
+                        self.error(
+                            r.span(),
+                            format!("{user}: pulse.rise must be 0 to pulse.width and at most 1 ms"),
+                        );
+                    }
+                }
+                None if width > 0 && width < DEFAULT_PULSE_EDGE_PS => self.error(
+                    p.width.span(),
+                    format!(
+                        "{user}: pulse.width is shorter than the default 50 ns rise; give pulse.rise"
+                    ),
+                ),
+                None => {}
+            }
+            if let Some(f) = &p.fall {
+                let fall = f.get_ref().get().as_ps();
+                if !(0..=MAX_PULSE_EDGE_PS).contains(&fall) {
+                    self.error(f.span(), format!("{user}: pulse.fall must be 0 to 1 ms"));
+                }
+            }
+        }
+        if let Some(p) = &e.periodic {
+            if p.interval.get_ref().get().as_ps() <= 0 {
+                self.error(
+                    p.interval.span(),
+                    format!("{user}: periodic.interval must be positive"),
+                );
+            }
+            if let Some(st) = &p.start
+                && st.get_ref().get().as_ps() < 0
+            {
+                self.error(
+                    st.span(),
+                    format!("{user}: periodic.start cannot be negative"),
+                );
+            }
+        }
+        if let Some(r) = &e.responder {
+            if r.delay.get_ref().get().as_ps() < 0 {
+                self.error(
+                    r.delay.span(),
+                    format!("{user}: responder.delay cannot be negative"),
+                );
+            }
+            let source = r.source.as_str();
+            if source == e.name.as_str() {
+                self.error(
+                    r.source.span(),
+                    format!("{user}: a responder cannot answer itself"),
+                );
+            } else {
+                match pulsed.get(source) {
+                    None => self.error(
+                        r.source.span(),
+                        format!("{user}: responder.source \"{source}\" is not an emitter"),
+                    ),
+                    Some(false) => self.error(
+                        r.source.span(),
+                        format!(
+                            "{user}: responder.source \"{source}\" does not emit pulses (behavior \"periodic\" or \"responder\")"
+                        ),
+                    ),
+                    Some(true) => {}
+                }
+            }
         }
     }
 
@@ -1221,11 +1385,23 @@ impl Validator {
             }
         };
 
+        if let Some(i) = &s.truth.state_interval
+            && i.get_ref().get().as_ps() <= 0
+        {
+            self.error(i.span(), "truth.state_interval must be positive".to_owned());
+        }
+        let mut pulsed: BTreeMap<&str, bool> = BTreeMap::new();
+        for e in &s.emitters {
+            pulsed
+                .entry(e.name.as_str())
+                .or_insert(matches!(e.behavior.as_str(), "periodic" | "responder"));
+        }
         for e in &s.emitters {
             let user = format!("emitter \"{}\"", e.name.as_str());
             attachment(self, &e.platform, e.mount.as_ref(), &user);
             self.positive(&e.frequency, "the emitter frequency");
             self.iq_file(e, &user);
+            self.behavior(e, &pulsed, &user);
         }
         for r in &s.receivers {
             let user = format!("receiver \"{}\"", r.name.as_str());

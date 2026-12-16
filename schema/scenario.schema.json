@@ -86,6 +86,10 @@
         "$ref": "#/$defs/Sink"
       }
     },
+    "truth": {
+      "description": "Truth-log settings (privileged output, never consumer-visible).",
+      "$ref": "#/$defs/TruthSpec"
+    },
     "world": {
       "description": "Earth model: geoid grid and local atmosphere (MSL heights, flight levels and\nMode C altitude).",
       "$ref": "#/$defs/World"
@@ -637,7 +641,7 @@
       "type": "object",
       "properties": {
         "behavior": {
-          "description": "Behavior from the library (placeholder reference).",
+          "description": "Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with\n[`Self::periodic`]) or `responder` (with [`Self::responder`]).",
           "$ref": "#/$defs/LibraryRef"
         },
         "frequency": {
@@ -656,6 +660,10 @@
           "description": "Unique entity name.",
           "$ref": "#/$defs/Ident"
         },
+        "periodic": {
+          "description": "Schedule of a `periodic` emitter (required exactly when\n`behavior = \"periodic\"`).",
+          "$ref": "#/$defs/PeriodicSpec"
+        },
         "platform": {
           "description": "The platform carrying the emitter.",
           "$ref": "#/$defs/Ident"
@@ -664,8 +672,16 @@
           "description": "Transmit power at the antenna input.",
           "$ref": "#/$defs/Power"
         },
+        "pulse": {
+          "description": "The pulse a `pulse` waveform transmits per emission (required exactly when\n`waveform = \"pulse\"`).",
+          "$ref": "#/$defs/PulseSpec"
+        },
+        "responder": {
+          "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
+          "$ref": "#/$defs/ResponderSpec"
+        },
         "waveform": {
-          "description": "Waveform: the built-in `cw`, the built-in `iq_file` (with [`Self::iq_file`]), or\na library reference (not resolved yet).",
+          "description": "Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for\n`always_on`, or `pulse` (with [`Self::pulse`]) for the pulsed behaviors.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -1132,6 +1148,24 @@
       },
       "additionalProperties": false
     },
+    "PeriodicSpec": {
+      "description": "A periodic emitter's schedule: an emission at `start` and every `interval` after.",
+      "type": "object",
+      "properties": {
+        "interval": {
+          "description": "Emission interval (positive).",
+          "$ref": "#/$defs/Duration"
+        },
+        "start": {
+          "description": "Truth time of the first emission (default 0 s; not negative).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "interval"
+      ]
+    },
     "PlateSpec": {
       "description": "A flat convex polygon of zero thickness, body frame.",
       "type": "object",
@@ -1281,6 +1315,28 @@
       ],
       "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:Pa|hPa|mbar|inHg)\\s*$"
     },
+    "PulseSpec": {
+      "description": "One rectangular pulse with linear edges: it rises over `rise` from the emission\ntime, starts to fall at `width` and has fallen by `width + fall`.",
+      "type": "object",
+      "properties": {
+        "fall": {
+          "description": "Fall time (default 50 ns; 0 to 1 ms).",
+          "$ref": "#/$defs/Duration"
+        },
+        "rise": {
+          "description": "Rise time (default 50 ns; 0 to `width` and at most 1 ms).",
+          "$ref": "#/$defs/Duration"
+        },
+        "width": {
+          "description": "Rise start to fall start (positive).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "width"
+      ]
+    },
     "Receiver": {
       "description": "A virtual receiver: an antenna on a platform feeding one or more channels.",
       "type": "object",
@@ -1376,6 +1432,30 @@
           "type": "string",
           "const": "pcie"
         }
+      ]
+    },
+    "ResponderSpec": {
+      "description": "A responder's trigger: it answers each emission of `source` that reaches its antenna\n(the emitter's mount) with at least `sensitivity`, `delay` after the arrival.",
+      "type": "object",
+      "properties": {
+        "delay": {
+          "description": "Arrival to reply (not negative).",
+          "$ref": "#/$defs/Duration"
+        },
+        "sensitivity": {
+          "description": "Smallest received power that triggers a reply.",
+          "$ref": "#/$defs/Power"
+        },
+        "source": {
+          "description": "The pulsed emitter it answers (not itself).",
+          "$ref": "#/$defs/Ident"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "delay",
+        "sensitivity"
       ]
     },
     "ResponseDetail": {
@@ -1659,6 +1739,17 @@
           "const": "ground"
         }
       ]
+    },
+    "TruthSpec": {
+      "description": "Truth-log settings.",
+      "type": "object",
+      "properties": {
+        "state_interval": {
+          "description": "Interval of entity-state snapshots (default 100 ms; positive).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
     },
     "WaypointSpec": {
       "description": "A route waypoint.",

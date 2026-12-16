@@ -234,8 +234,105 @@ fn iq_file_emitters() {
 }
 
 #[test]
+fn behaviors_and_their_tables() {
+    let platform =
+        "[[platforms]]\nname = \"p\"\nposition = { lat = 0, lon = 0, alt = \"0 m ellipsoid\" }\n";
+    let emitter = |name: &str, behavior: &str, waveform: &str, tables: &str| {
+        format!(
+            "[[emitters]]\nname = \"{name}\"\nplatform = \"p\"\nfrequency = \"1 GHz\"\npower = \"0 dBm\"\nbehavior = \"{behavior}\"\nwaveform = \"{waveform}\"\n{tables}\n"
+        )
+    };
+    let clean = format!(
+        "{platform}{}{}[truth]\nstate_interval = \"10 ms\"\n",
+        emitter(
+            "radar",
+            "periodic",
+            "pulse",
+            "pulse = { width = \"1 us\", rise = \"50 ns\", fall = \"0 s\" }\nperiodic = { interval = \"2.5 ms\", start = \"1 ms\" }"
+        ),
+        emitter(
+            "echo",
+            "responder",
+            "pulse",
+            "pulse = { width = \"450 ns\" }\nresponder = { source = \"radar\", delay = \"3 us\", sensitivity = \"-74 dBm\" }"
+        ),
+    );
+    assert!(errors(&clean).is_empty(), "{:?}", errors(&clean));
+    let body = format!(
+        "{platform}{}{}{}{}{}{}{}{}{}[truth]\nstate_interval = \"0 s\"\n",
+        emitter("cw", "always_on", "cw", ""),
+        emitter("unknown", "blink", "cw", ""),
+        emitter(
+            "wrong",
+            "always_on",
+            "pulse",
+            "pulse = { width = \"1 us\" }"
+        ),
+        emitter("bare", "periodic", "pulse", ""),
+        emitter(
+            "bad",
+            "periodic",
+            "pulse",
+            "pulse = { width = \"0 s\", rise = \"1 us\", fall = \"-1 ns\" }\nperiodic = { interval = \"0 s\", start = \"-1 s\" }\nresponder = { source = \"cw\", delay = \"1 us\", sensitivity = \"0 dBm\" }"
+        ),
+        emitter(
+            "self",
+            "responder",
+            "pulse",
+            "pulse = { width = \"1 us\" }\nresponder = { source = \"self\", delay = \"-1 us\", sensitivity = \"0 dBm\" }"
+        ),
+        emitter(
+            "deaf",
+            "responder",
+            "pulse",
+            "pulse = { width = \"1 us\" }\nresponder = { source = \"cw\", delay = \"1 us\", sensitivity = \"0 dBm\" }\n[[emitters]]\nname = \"lost\"\nplatform = \"p\"\nfrequency = \"1 GHz\"\npower = \"0 dBm\"\nbehavior = \"responder\"\nwaveform = \"pulse\"\npulse = { width = \"1 us\" }\nresponder = { source = \"nobody\", delay = \"1 us\", sensitivity = \"0 dBm\" }"
+        ),
+        emitter(
+            "short",
+            "periodic",
+            "pulse",
+            "pulse = { width = \"20 ns\" }\nperiodic = { interval = \"1 ms\" }"
+        ),
+        emitter(
+            "slow",
+            "periodic",
+            "pulse",
+            "pulse = { width = \"5 ms\", rise = \"2 ms\", fall = \"2 ms\" }\nperiodic = { interval = \"10 ms\" }"
+        ),
+    );
+    let messages: Vec<String> = errors(&body).into_iter().map(|(_, _, m)| m).collect();
+    for needle in [
+        "emitter \"unknown\": unknown behavior \"blink\"",
+        "emitter \"wrong\": behavior \"always_on\" takes the waveform \"cw\" or \"iq_file\", not \"pulse\"",
+        "emitter \"bare\": waveform \"pulse\" needs a pulse table",
+        "emitter \"bare\": behavior \"periodic\" needs a periodic table",
+        "emitter \"bad\": a responder table needs behavior = \"responder\"",
+        "emitter \"bad\": pulse.width must be positive",
+        "emitter \"bad\": pulse.rise must be 0 to pulse.width and at most 1 ms",
+        "emitter \"bad\": pulse.fall must be 0 to 1 ms",
+        "emitter \"short\": pulse.width is shorter than the default 50 ns rise",
+        "emitter \"slow\": pulse.rise must be 0 to pulse.width and at most 1 ms",
+        "emitter \"slow\": pulse.fall must be 0 to 1 ms",
+        "emitter \"bad\": periodic.interval must be positive",
+        "emitter \"bad\": periodic.start cannot be negative",
+        "emitter \"bad\": responder.source \"cw\" does not emit pulses",
+        "emitter \"self\": responder.delay cannot be negative",
+        "emitter \"self\": a responder cannot answer itself",
+        "emitter \"deaf\": responder.source \"cw\" does not emit pulses",
+        "emitter \"lost\": responder.source \"nobody\" is not an emitter",
+        "truth.state_interval must be positive",
+    ] {
+        assert!(
+            messages.iter().any(|m| m.contains(needle)),
+            "missing {needle:?} in {messages:?}"
+        );
+    }
+    assert_eq!(messages.len(), 19, "{messages:#?}");
+}
+
+#[test]
 fn examples_lint_clean() {
-    for name in ["minimal.toml", "iq_file.toml"] {
+    for name in ["minimal.toml", "iq_file.toml", "behavior.toml"] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")
             .join(name);

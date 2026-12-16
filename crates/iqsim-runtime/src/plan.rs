@@ -51,8 +51,8 @@ use iqsim_receiver::{
     NoiseConfig, OutputFormat, PhaseNoise,
 };
 use iqsim_scenario::{
-    ClockModel, EndPolicySpec, IqFileSpec, LoModel, NormalizationSpec, ResponseDetail,
-    SampleFormatSpec, Scenario, SinkKind, TrajectoryKind,
+    ClockModel, EndPolicySpec, IqFileSpec, LoModel, MAX_PULSE_EDGE_PS, NormalizationSpec,
+    ResponseDetail, SampleFormatSpec, Scenario, SinkKind, TrajectoryKind,
 };
 use iqsim_units::Frequency;
 use iqsim_waveform::continuous::source_response;
@@ -199,11 +199,62 @@ pub struct ResolvedEmitter {
     pub power_w: f64,
     /// The mount it radiates from (absent: the platform origin, isotropic).
     pub mount: Option<String>,
-    /// Built-in waveform: `cw` or `iq_file`.
+    /// Built-in waveform: `cw`, `iq_file` or `pulse`.
     pub waveform: String,
     /// The recording of an `iq_file` emitter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<ResolvedIqSource>,
+    /// Built-in behavior: `always_on`, `periodic` or `responder`.
+    pub behavior: String,
+    /// Behavior entity id ([`entity_id`] of the name; orders events and keys Philox).
+    pub entity_id: u32,
+    /// The pulse of a `pulse` waveform.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pulse: Option<ResolvedPulse>,
+    /// The schedule of a `periodic` emitter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub periodic: Option<ResolvedPeriodic>,
+    /// The trigger of a `responder` emitter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub responder: Option<ResolvedResponder>,
+}
+
+impl ResolvedEmitter {
+    /// Whether the behavior engine schedules this emitter's emissions.
+    pub fn is_scheduled(&self) -> bool {
+        self.pulse.is_some()
+    }
+}
+
+/// A resolved pulse (contracts §16.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ResolvedPulse {
+    /// Rise start to fall start, ps.
+    pub width_ps: i64,
+    /// Rise, ps.
+    pub rise_ps: i64,
+    /// Fall, ps.
+    pub fall_ps: i64,
+}
+
+/// A resolved periodic schedule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ResolvedPeriodic {
+    /// Interval, ps.
+    pub interval_ps: i64,
+    /// First emission, ps.
+    pub start_ps: i64,
+}
+
+/// A resolved responder trigger.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ResolvedResponder {
+    /// The source emitter's name.
+    pub source: String,
+    /// Arrival to reply, ps.
+    pub delay_ps: i64,
+    /// Sensitivity, W.
+    pub sensitivity_w: f64,
 }
 
 /// A resolved IQ-file source.
@@ -477,6 +528,8 @@ pub struct ResolvedScenario {
     pub emitters: Vec<ResolvedEmitter>,
     /// Streams: receiver channels in file order, then antenna ports.
     pub streams: Vec<ResolvedStream>,
+    /// Entity-state snapshot interval of the truth log, ps.
+    pub truth_state_interval_ps: i64,
     /// The built trajectories by platform name. Not serialized: they are derived from
     /// the scenario and the Earth model, and [`ResolvedPlatform::trajectory_sha256`]
     /// identifies each one in the canonical form.
@@ -714,11 +767,36 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         .filter(|c| c.clock.model == ClockModel::FixedOffset)
         .filter_map(|c| c.clock.offset.as_ref().map(|o| o.get_ref().get().as_ps()))
         .fold(0_i64, i64::max);
+    // Behavior's link queries look further (review fix): an emission made before the
+    // final behavior horizon (last block end plus a filter lead) is queried at the end
+    // of its last pulse plus the light time. With scheduled emitters the trajectories
+    // also cover the longest pulse plus BEHAVIOR_SPAN_MARGIN_PS.
+    let behavior_margin = scenario
+        .emitters
+        .iter()
+        .filter_map(|e| e.pulse.as_ref())
+        .map(|p| {
+            p.width
+                .get_ref()
+                .get()
+                .as_ps()
+                .max(0)
+                .saturating_add(
+                    p.fall
+                        .as_ref()
+                        .map_or(DEFAULT_EDGE_PS, |f| f.get_ref().get().as_ps())
+                        .max(0),
+                )
+                .saturating_add(BEHAVIOR_SPAN_MARGIN_PS)
+        })
+        .max()
+        .unwrap_or(0);
     let until = TruthTime::from_ps(
         duration_ps
             .checked_add(block_ps)
             .and_then(|t| t.checked_add(clock_margin))
             .and_then(|t| t.checked_add(1_000_000_000))
+            .and_then(|t| t.checked_add(behavior_margin))
             .ok_or_else(|| ResolveError("the run end overflows truth time".to_owned()))?,
     );
     let mut platforms = Vec::new();
@@ -752,20 +830,112 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
     for e in &scenario.emitters {
         let owner = format!("emitter \"{}\"", e.name.as_str());
         let waveform = e.waveform.as_str();
-        if !matches!(waveform, "cw" | "iq_file") || e.behavior.as_str() != "always_on" {
+        let behavior = e.behavior.as_str();
+        let pulsed = matches!(behavior, "periodic" | "responder");
+        let known = match behavior {
+            "always_on" => matches!(waveform, "cw" | "iq_file"),
+            "periodic" | "responder" => waveform == "pulse",
+            _ => false,
+        };
+        if !known {
             return err(format!(
-                "{owner}: only the built-in waveforms \"cw\" and \"iq_file\" with behavior \"always_on\" are available so far"
+                "{owner}: behavior \"{behavior}\" with waveform \"{waveform}\" is not available (built in: \"always_on\" with \"cw\" or \"iq_file\"; \"periodic\" or \"responder\" with \"pulse\")"
             ));
         }
         let source = match (&e.iq_file, waveform) {
             (Some(q), "iq_file") => Some(resolve_iq(q, base, &owner)?),
-            (None, "cw") => None,
+            (None, "cw" | "pulse") => None,
             _ => {
                 return err(format!(
                     "{owner}: iq_file must be given exactly for waveform \"iq_file\""
                 ));
             }
         };
+        let ps = |d: &iqsim_units::Duration| d.get().as_ps();
+        let pulse = match (&e.pulse, pulsed) {
+            (Some(p), true) => {
+                let width_ps = ps(p.width.get_ref());
+                let rise_ps = p.rise.as_ref().map_or(DEFAULT_EDGE_PS, |d| ps(d.get_ref()));
+                let fall_ps = p.fall.as_ref().map_or(DEFAULT_EDGE_PS, |d| ps(d.get_ref()));
+                if width_ps <= 0
+                    || !(0..=width_ps.min(MAX_PULSE_EDGE_PS)).contains(&rise_ps)
+                    || !(0..=MAX_PULSE_EDGE_PS).contains(&fall_ps)
+                {
+                    return err(format!(
+                        "{owner}: pulse width must be positive, rise 0 to width and edges 0 to 1 ms"
+                    ));
+                }
+                Some(ResolvedPulse {
+                    width_ps,
+                    rise_ps,
+                    fall_ps,
+                })
+            }
+            (None, false) => None,
+            _ => {
+                return err(format!(
+                    "{owner}: a pulse table goes exactly with waveform \"pulse\""
+                ));
+            }
+        };
+        let periodic = match (&e.periodic, behavior) {
+            (Some(p), "periodic") => {
+                let interval_ps = ps(p.interval.get_ref());
+                let start_ps = p.start.as_ref().map_or(0, |d| ps(d.get_ref()));
+                if interval_ps <= 0 || start_ps < 0 {
+                    return err(format!(
+                        "{owner}: periodic interval must be positive and start not negative"
+                    ));
+                }
+                Some(ResolvedPeriodic {
+                    interval_ps,
+                    start_ps,
+                })
+            }
+            (None, b) if b != "periodic" => None,
+            _ => {
+                return err(format!(
+                    "{owner}: a periodic table goes exactly with behavior \"periodic\""
+                ));
+            }
+        };
+        let responder = match (&e.responder, behavior) {
+            (Some(r), "responder") => {
+                let source = r.source.as_str();
+                let pulsed_source = scenario.emitters.iter().any(|x| {
+                    x.name.as_str() == source
+                        && source != e.name.as_str()
+                        && matches!(x.behavior.as_str(), "periodic" | "responder")
+                });
+                if !pulsed_source || ps(r.delay.get_ref()) < 0 {
+                    return err(format!(
+                        "{owner}: responder.source must name another pulsed emitter and the delay cannot be negative"
+                    ));
+                }
+                Some(ResolvedResponder {
+                    source: source.to_owned(),
+                    delay_ps: ps(r.delay.get_ref()),
+                    sensitivity_w: r.sensitivity.watts(),
+                })
+            }
+            (None, b) if b != "responder" => None,
+            _ => {
+                return err(format!(
+                    "{owner}: a responder table goes exactly with behavior \"responder\""
+                ));
+            }
+        };
+        let entity = entity_id(e.name.as_str());
+        if let Some(other) = emitters
+            .iter()
+            .find(|x: &&ResolvedEmitter| x.entity_id == entity)
+        {
+            return err(format!(
+                "emitters \"{}\" and \"{}\" hash to the same entity id; rename one",
+                other.name,
+                e.name.as_str()
+            ));
+        }
         emitters.push(ResolvedEmitter {
             name: e.name.as_str().to_owned(),
             platform: e.platform.as_str().to_owned(),
@@ -775,6 +945,11 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             mount: e.mount.as_ref().map(|m| m.as_str().to_owned()),
             waveform: waveform.to_owned(),
             source,
+            behavior: behavior.to_owned(),
+            entity_id: entity,
+            pulse,
+            periodic,
+            responder,
         });
     }
 
@@ -941,6 +1116,11 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         platforms,
         emitters,
         streams,
+        truth_state_interval_ps: scenario
+            .truth
+            .state_interval
+            .as_ref()
+            .map_or(DEFAULT_STATE_INTERVAL_PS, |d| d.get_ref().get().as_ps()),
         trajectories,
         grids,
     })
@@ -948,8 +1128,22 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
 
 /// Resolution rules version (2 since prompt 7: the Earth model; 3 since prompt 9:
 /// platforms and their trajectories; 4 since prompt 10: antennas, mounts and
-/// airframes).
-pub const RESOLVER_VERSION: u32 = 4;
+/// airframes; 5 since prompt 11: behaviors, pulses, entity ids and the truth-state
+/// interval).
+pub const RESOLVER_VERSION: u32 = 5;
+
+/// Default pulse rise and fall, ps (50 ns; the scenario's default).
+pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;
+
+/// How far past the render end (beyond one block, the clock offsets, 1 ms and the
+/// longest pulse) trajectories are built when the scenario has scheduled emitters, ps
+/// (2 s): it covers the final filter lead and the light time of behavior's link
+/// queries (contracts §16.3). A longer reach is an out-of-span error, never a silent
+/// extrapolation.
+pub const BEHAVIOR_SPAN_MARGIN_PS: i64 = 2_000_000_000_000;
+
+/// Default truth-state snapshot interval, ps (100 ms).
+pub const DEFAULT_STATE_INTERVAL_PS: i64 = 100_000_000_000;
 
 /// Reads the geoid grid (if any) and builds the altitude model.
 fn resolve_world(
@@ -1090,6 +1284,9 @@ pub struct RunPlan {
     pub resolved: ResolvedScenario,
     /// One plan per stream.
     pub streams: Vec<StreamPlan>,
+    /// Every emitter on its trajectory and mount, in resolved order (the scene of
+    /// every stream holds the same list).
+    pub emitters: Vec<SceneEmitter>,
 }
 
 impl RunPlan {
@@ -1103,6 +1300,9 @@ impl RunPlan {
         let mut emitters: Vec<SceneEmitter> = Vec::new();
         for e in &resolved.emitters {
             let waveform = match &e.source {
+                None if e.is_scheduled() => StaticWaveform::Scheduled {
+                    entity: e.entity_id,
+                },
                 None => StaticWaveform::Cw,
                 Some(src) => StaticWaveform::Continuous(open_source(src, &e.name)?),
             };
@@ -1176,7 +1376,11 @@ impl RunPlan {
                 format,
             });
         }
-        Ok(Self { resolved, streams })
+        Ok(Self {
+            resolved,
+            streams,
+            emitters,
+        })
     }
 }
 

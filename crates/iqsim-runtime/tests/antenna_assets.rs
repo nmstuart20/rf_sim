@@ -97,7 +97,7 @@ fn pattern_and_airframe_files_are_assets_that_replay_verifies() {
         "{kinds:?}"
     );
     let r = &m.scenario.resolved;
-    assert_eq!(r["resolver_version"], 4);
+    assert_eq!(r["resolver_version"], iqsim_runtime::plan::RESOLVER_VERSION);
     assert_eq!(r["antennas"][0]["model"]["kind"], "grid");
     let site = r["platforms"]
         .as_array()
@@ -116,7 +116,10 @@ fn pattern_and_airframe_files_are_assets_that_replay_verifies() {
     let truth: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(out.join("run/truth.json")).unwrap()).unwrap();
     let link = &truth["links"][0];
-    assert_eq!(truth["truth_schema_version"], 3);
+    assert_eq!(
+        truth["truth_schema_version"],
+        iqsim_runtime::TRUTH_SCHEMA_VERSION
+    );
     assert_eq!(link["antennas"]["rx_mount"], "mast");
     assert!(link["antennas"]["rx_gain_dbi"].is_number(), "{link}");
     assert_eq!(link["antennas"]["rx_blocked"], false);

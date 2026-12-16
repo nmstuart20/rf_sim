@@ -63,6 +63,18 @@ pub struct Scenario {
     /// Shared hardware resources (NIC, disk, USB, PCIe) that sinks use.
     #[serde(default)]
     pub resources: Vec<Resource>,
+    /// Truth-log settings (privileged output, never consumer-visible).
+    #[serde(default)]
+    pub truth: TruthSpec,
+}
+
+/// Truth-log settings.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TruthSpec {
+    /// Interval of entity-state snapshots (default 100 ms; positive).
+    #[schemars(with = "Option<Duration>")]
+    pub state_interval: Option<Spanned<Duration>>,
 }
 
 /// Descriptive information about the scenario.
@@ -683,14 +695,72 @@ pub struct Emitter {
     pub frequency: Spanned<Frequency>,
     /// Transmit power at the antenna input.
     pub power: Power,
-    /// Behavior from the library (placeholder reference).
+    /// Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with
+    /// [`Self::periodic`]) or `responder` (with [`Self::responder`]).
     pub behavior: LibraryRef,
-    /// Waveform: the built-in `cw`, the built-in `iq_file` (with [`Self::iq_file`]), or
-    /// a library reference (not resolved yet).
+    /// Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for
+    /// `always_on`, or `pulse` (with [`Self::pulse`]) for the pulsed behaviors.
     pub waveform: LibraryRef,
     /// The recording an `iq_file` waveform plays (required exactly when
     /// `waveform = "iq_file"`).
     pub iq_file: Option<IqFileSpec>,
+    /// The pulse a `pulse` waveform transmits per emission (required exactly when
+    /// `waveform = "pulse"`).
+    pub pulse: Option<PulseSpec>,
+    /// Schedule of a `periodic` emitter (required exactly when
+    /// `behavior = "periodic"`).
+    pub periodic: Option<PeriodicSpec>,
+    /// Trigger of a `responder` emitter (required exactly when
+    /// `behavior = "responder"`).
+    pub responder: Option<ResponderSpec>,
+}
+
+/// Default pulse rise and fall, ps (50 ns).
+pub const DEFAULT_PULSE_EDGE_PS: i64 = 50_000;
+
+/// Longest pulse rise or fall, ps (1 ms, the renderer's edge-table limit).
+pub const MAX_PULSE_EDGE_PS: i64 = 1_000_000_000;
+
+/// One rectangular pulse with linear edges: it rises over `rise` from the emission
+/// time, starts to fall at `width` and has fallen by `width + fall`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PulseSpec {
+    /// Rise start to fall start (positive).
+    #[schemars(with = "Duration")]
+    pub width: Spanned<Duration>,
+    /// Rise time (default 50 ns; 0 to `width` and at most 1 ms).
+    #[schemars(with = "Option<Duration>")]
+    pub rise: Option<Spanned<Duration>>,
+    /// Fall time (default 50 ns; 0 to 1 ms).
+    #[schemars(with = "Option<Duration>")]
+    pub fall: Option<Spanned<Duration>>,
+}
+
+/// A periodic emitter's schedule: an emission at `start` and every `interval` after.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PeriodicSpec {
+    /// Emission interval (positive).
+    #[schemars(with = "Duration")]
+    pub interval: Spanned<Duration>,
+    /// Truth time of the first emission (default 0 s; not negative).
+    #[schemars(with = "Option<Duration>")]
+    pub start: Option<Spanned<Duration>>,
+}
+
+/// A responder's trigger: it answers each emission of `source` that reaches its antenna
+/// (the emitter's mount) with at least `sensitivity`, `delay` after the arrival.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResponderSpec {
+    /// The pulsed emitter it answers (not itself).
+    pub source: Ident,
+    /// Arrival to reply (not negative).
+    #[schemars(with = "Duration")]
+    pub delay: Spanned<Duration>,
+    /// Smallest received power that triggers a reply.
+    pub sensitivity: Power,
 }
 
 /// An IQ-file emitter: a SigMF ci16_le or cf32_le recording played on the emitter's
