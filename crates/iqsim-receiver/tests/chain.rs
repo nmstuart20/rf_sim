@@ -429,3 +429,37 @@ fn invalid_configurations_are_rejected() {
         assert!(ReceiverChannelState::new(c).is_err(), "{c:?}");
     }
 }
+
+#[test]
+fn prepared_blocks_can_finish_out_of_order_but_history_has_one_owner() {
+    let mut owner = ReceiverChannelState::new(full()).unwrap();
+    let other = ReceiverChannelState::new(full()).unwrap();
+    let acc = input(37);
+    let prepare = |owner: &ReceiverChannelState, b, at, samples: &[i64]| {
+        owner
+            .front()
+            .prepare(b, SampleIndex::new(at), samples, &clock())
+            .unwrap()
+    };
+    let second = || prepare(&other, 1, 11, &acc[22..]);
+    assert!(matches!(
+        owner.process_prepared(second()),
+        Err(ChainError::OutOfOrder { .. })
+    ));
+    assert!(matches!(
+        owner.process_prepared(prepare(&other, 0, 0, &acc[..22])),
+        Err(ChainError::Config(_))
+    ));
+    let tail = prepare(&owner, 1, 11, &acc[22..]);
+    let head = prepare(&owner, 0, 0, &acc[..22]);
+    let mut serial = ReceiverChannelState::new(full()).unwrap();
+    for (b, at, samples, block) in [(0, 0, &acc[..22], head), (1, 11, &acc[22..], tail)] {
+        assert_eq!(
+            owner.process_prepared(block).unwrap(),
+            serial
+                .process(b, SampleIndex::new(at), samples, &clock())
+                .unwrap()
+        );
+    }
+    assert_eq!(owner.clipped_total(), serial.clipped_total());
+}

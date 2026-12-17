@@ -1,7 +1,7 @@
 //! Command-line entry point for the simulator.
 //! Per the plan section "Interfaces" (CLI), this binary will expose scenario
 //! linting, capacity dry runs, execution, and verified replay.
-//! `sim lint`, `sim run --offline` and `sim replay` are implemented; `sim dry-run`
+//! `sim lint`, `sim run` and `sim replay` are implemented; `sim dry-run`
 //! is not yet.
 //!
 //! Dependencies: iqsim-runtime, iqsim-control, iqsim-hil, iqsim-scenario, iqsim-contracts.
@@ -19,6 +19,7 @@ Commands:
   lint <FILE>                            Validate a scenario file
   dry-run                                Check scenario capacity (not yet implemented)
   run --offline <FILE> --out <DIR>       Render a scenario as fast as possible into DIR
+  run --realtime <FILE> --out <DIR>      Pace output on the wall clock with hard deadlines
   replay <MANIFEST>                      Verify a run's inputs, re-render it and compare
 
 Options:
@@ -26,7 +27,8 @@ Options:
   -V, --version    Print version
   --threads <N>    Render threads for run and replay (output does not depend on it)
 
-Exit status: 0 success, 1 lint, run or replay failure, 2 usage error.";
+Exit status: 0 success, 1 lint, run or replay failure, 2 usage error,
+             3 producer underrun, 4 required delivery timeout.";
 
 /// `sim lint <FILE>`: diagnostics go to stderr as `file:line:col: error: ...`.
 fn lint(path: &OsString) -> ExitCode {
@@ -68,20 +70,27 @@ fn take_threads(args: &mut Vec<OsString>) -> Result<iqsim_runtime::RunOptions, S
     Ok(options)
 }
 
-/// `sim run --offline <FILE> --out <DIR>`.
+/// Record a scenario using the selected pacer.
 fn run(mut args: Vec<OsString>) -> ExitCode {
     let options = match take_threads(&mut args) {
         Ok(o) => o,
         Err(e) => return usage_error(&format!("run: {e}")),
     };
-    let mut offline = false;
+    let mut run = None;
     let mut out = None;
     let mut file = None;
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
-        if a == "--offline" {
-            offline = true;
+        if a == "--offline" || a == "--realtime" {
+            if run.is_some() {
+                return usage_error("run: choose exactly one pacing mode");
+            }
+            run = Some(if a == "--offline" {
+                iqsim_runtime::run_offline
+            } else {
+                iqsim_runtime::run_realtime
+            });
         } else if a == "--out" {
             let Some(dir) = args.get(i + 1) else {
                 return usage_error("run: --out needs a directory");
@@ -95,13 +104,13 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
         }
         i += 1;
     }
-    if !offline {
-        return usage_error("run: only --offline runs are implemented so far");
-    }
+    let Some(run) = run else {
+        return usage_error("run: choose --offline or --realtime");
+    };
     let (Some(file), Some(out)) = (file, out) else {
         return usage_error("run: needs a scenario <FILE> and --out <DIR>");
     };
-    match iqsim_runtime::run_offline(file.as_ref(), out.as_ref(), options) {
+    match run(file.as_ref(), out.as_ref(), options) {
         Ok(m) => {
             for w in &m.warnings {
                 eprintln!("warning: {w}");
@@ -123,7 +132,11 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
         }
         Err(e) => {
             eprintln!("sim run: error: {e}");
-            ExitCode::FAILURE
+            match e {
+                iqsim_runtime::RunError::Underrun { .. } => ExitCode::from(3),
+                iqsim_runtime::RunError::DeliveryTimeout { .. } => ExitCode::from(4),
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }

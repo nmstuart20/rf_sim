@@ -63,6 +63,7 @@ fn unsupported_commands_and_bad_arguments_exit_two() {
         vec!["run"],
         vec!["run", "x.toml", "--out", "d"],
         vec!["run", "--offline", "x.toml"],
+        vec!["run", "--offline", "--realtime", "x.toml", "--out", "d"],
         vec!["run", "--offline", "x.toml", "--out", "d", "--threads", "0"],
         vec!["replay"],
         vec!["replay", "a.json", "b.json"],
@@ -269,4 +270,48 @@ fn reference_scenario_runs_offline_and_replays() {
             .contains("replay ok, 2 outputs match")
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn realtime_is_an_explicit_pacing_mode_with_separate_deadline_errors() {
+    let dir = std::env::temp_dir().join(format!("iqsim-cli-rt-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("scenario.toml");
+    let scenario = fs::read_to_string(workspace_file("examples/minimal.toml")).unwrap();
+    let out = dir.join("out");
+    let run = |timeout: &str| {
+        fs::write(
+            &file,
+            scenario.replace(
+                "[render]",
+                &format!("[render]\nlatency_budget = \"300 ms\"\ndelivery_timeout = \"{timeout}\""),
+            ),
+        )
+        .unwrap();
+        sim(&[
+            "run",
+            "--realtime",
+            file.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ])
+    };
+    // A checked write cannot complete inside a one-picosecond allowance.
+    let late = run("1 ps");
+    assert_eq!(late.status.code(), Some(4), "{late:?}");
+    assert!(
+        String::from_utf8(late.stderr)
+            .unwrap()
+            .contains("required sink deadline")
+    );
+    assert!(!out.join("run/manifest.json").exists());
+    fs::remove_dir_all(&out).unwrap();
+    let good = run("500 ms");
+    assert!(good.status.success(), "{good:?}");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("run/manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["run_mode"], "realtime");
+    assert!(out.join("run/telemetry.json").exists());
+    fs::remove_dir_all(dir).unwrap();
 }

@@ -1,5 +1,7 @@
 //! The block pipeline: behavior, the shared commit boundary and every stream's render,
-//! block by block (contracts §4, §16).
+//! block by block (contracts §4, §16, §19). [`Scheduler`] runs these stages
+//! concurrently with a single bounded window. [`Pipeline::step`] uses the
+//! same operations synchronously for validation and manual stepping.
 //!
 //! One [`Pipeline`] is the v1 commit actor. It owns the [`CommitBoundary`], the
 //! behavior [`Engine`] and the [`LinkModel`], so command admission and stage
@@ -9,9 +11,8 @@
 //!    acquisition]` from its ClockMap (the whole block, also when the last one is
 //!    truncated).
 //! 2. Behavior advances to the largest horizon (interval end plus the stream's filter
-//!    lead), reserving `[C, horizon)` first, at most one block plus the largest
-//!    filter lead plus [`PIPELINE_DEPTH_PS`] past the earliest interval start (the
-//!    render progress). With no stream at all, behavior advances over the render
+//!    lead), reserving `[C, horizon)` first within the shared latency budget.
+//!    With no stream at all, behavior advances over the render
 //!    duration one nominal block at a time.
 //! 3. Each rendered stream gets the emissions that can reach it in its interval, builds
 //!    and renders its work list, and runs its receiver chain or port conversion.
@@ -22,38 +23,47 @@
 //! still take part in the horizons, so the behavior truth does not depend on which
 //! streams have sinks.
 
+mod schedule;
+use schedule::Trace;
+pub use schedule::{
+    BlockMetrics, OutputBlock, Pacer, RequiredSink, Scheduler, Telemetry, Unpaced, WallClock,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use iqsim_behavior::{
-    Admission, Command, EmissionSpec, Engine, EngineConfig, EntityId, EntitySpec,
+    Admission, Command, Emission, EmissionSpec, Engine, EngineConfig, EntityId, EntitySpec,
     ModeAcTransponder, Periodic, RenderReceiver, Responder, RxId, SsrInterrogator, TruthLog,
     single_pulse,
 };
 use iqsim_core::{
     BlockSpec, ClockMap, CommitBoundary, SampleIndex, TapResponse, TruthDuration, TruthTime,
 };
+use iqsim_receiver::chain::{ReceiverFront, ReceiverInput};
 use iqsim_receiver::{PortConverter, ReceiverChannelState, Samples};
 use iqsim_render::{Backend, CpuBackend};
 
 use crate::link::LinkModel;
 use crate::offline::{GeometryLog, PathFitSummary, RunError};
 use crate::plan::{ResolvedEmitter, RunPlan, StreamPlan};
-use crate::scene::{SceneBuilder, SceneError};
+use crate::scene::{BlockLog, SceneBuilder, SceneError};
 
 /// Extra filter support beyond the response's own, in target samples, on each side
 /// of an arrival (the fitted delay may differ from the link query's by a fraction of
 /// a sample; the engine adds its own 1 µs margin as well).
 const SUPPORT_MARGIN_SAMPLES: f64 = 2.0;
 
-/// Pipeline depth: how far behavior may look ahead past the block being rendered
-/// (contracts §4, proposed default 100 ms).
+/// Default extra buffering beyond one block and filter support (100 ms).
 pub const PIPELINE_DEPTH_PS: i64 = 100_000_000_000;
 
 struct Render<'p> {
     builder: SceneBuilder<'p>,
-    chain: Option<ReceiverChannelState>,
+    front: Option<ReceiverFront>,
     port: PortConverter,
+}
+
+struct Owner {
+    chain: Option<ReceiverChannelState>,
     summaries: Vec<PathFitSummary>,
 }
 
@@ -61,7 +71,7 @@ struct StreamRun<'p> {
     plan: &'p StreamPlan,
     rx: RxId,
     block_len: u64,
-    render: Option<Render<'p>>,
+    active: bool,
     /// Render progress: the next sample index to render.
     progress: u64,
 }
@@ -105,6 +115,10 @@ pub struct Pipeline<'p> {
     boundary: CommitBoundary,
     links: LinkModel,
     streams: Vec<StreamRun<'p>>,
+    renderers: Vec<Option<Render<'p>>>,
+    owners: Vec<Option<Owner>>,
+    budget_ps: i64,
+    lookahead_ps: i64,
     next_block: u64,
     nblocks: u64,
 }
@@ -147,23 +161,53 @@ impl<'p> Pipeline<'p> {
                 ceil_ps(hi.max(0.0) + margin),
             ));
         }
-        let max_lead = supports
-            .iter()
-            .map(|(lead, _)| lead.as_ps())
-            .max()
-            .unwrap_or(0);
+        // All v1 maps have constant offsets and exact integral samples per block.
+        // Charge the entire acquisition skew and the maximum forward support once,
+        // even when several stages have their own queues. Counter noise reads no
+        // future truth, but we still budget its L-1 extra white samples.
+        let mut lookahead_ps = 0;
+        let mut earliest = 0;
+        let mut owners = Vec::new();
+        for (s, (lead, _)) in plan.streams.iter().zip(&supports) {
+            let chain = s
+                .chain
+                .filter(|_| !s.resolved.sinks.is_empty())
+                .map(ReceiverChannelState::new)
+                .transpose()?;
+            let noise_ps = chain.as_ref().and_then(|c| c.noise_taps()).map_or(0, |t| {
+                let rate = s.rate();
+                let ps = ((t.len() - 1) as u128 * u128::from(rate.den()) * 1_000_000_000_000)
+                    .div_ceil(u128::from(rate.num()));
+                i64::try_from(ps).unwrap_or(i64::MAX)
+            });
+            earliest = earliest.min(s.resolved.clock_offset_ps);
+            lookahead_ps = lookahead_ps.max(
+                s.resolved
+                    .clock_offset_ps
+                    .saturating_add(lead.as_ps().max(noise_ps)),
+            );
+            owners.push((!s.resolved.sinks.is_empty()).then(|| Owner {
+                chain,
+                summaries: vec![PathFitSummary::default(); s.scene.emitters.len()],
+            }));
+        }
+        let overflow = || behavior("pipeline latency overflows truth time".into());
+        let lookahead_ps = lookahead_ps.checked_sub(earliest).ok_or_else(overflow)?;
+        let minimum = r.block_ps.checked_add(lookahead_ps).ok_or_else(overflow)?;
+        let budget_ps = match r.latency_budget_ps {
+            Some(ps) => ps,
+            None => minimum
+                .checked_add(PIPELINE_DEPTH_PS)
+                .ok_or_else(overflow)?,
+        };
+        if budget_ps < minimum {
+            return Err(behavior(format!(
+                "latency budget {budget_ps} ps cannot fit one block and lookahead ({minimum} ps)"
+            )));
+        }
         let mut config = EngineConfig::new(r.seed);
         config.state_interval = Some(TruthDuration::from_ps(r.truth_state_interval_ps));
-        // Lookahead is measured from the start of the block being rendered: one block,
-        // the filter lead rendering itself needs, and the pipeline depth (contracts
-        // §16.1). Review fix: without the lead a narrow filter (a 121 ms response at
-        // 1 kS/s) exceeded the budget even with no scheduled emitter.
-        config.latency_budget = TruthDuration::from_ps(
-            PIPELINE_DEPTH_PS
-                .checked_add(r.block_ps)
-                .and_then(|t| t.checked_add(max_lead))
-                .ok_or_else(|| behavior("the block length overflows the latency budget".into()))?,
-        );
+        config.latency_budget = TruthDuration::from_ps(budget_ps);
         let mut engine = Engine::new(config);
         let mut links = LinkModel::new();
         let id_of = |name: &str| {
@@ -274,7 +318,8 @@ impl<'p> Pipeline<'p> {
         }
         let mut streams = Vec::with_capacity(plan.streams.len());
         let mut nblocks = 0;
-        for (s, &(lead, lag)) in plan.streams.iter().zip(&supports) {
+        let mut renderers = Vec::new();
+        for ((s, &(lead, lag)), owner) in plan.streams.iter().zip(&supports).zip(&owners) {
             let res = &s.resolved;
             let antenna = links
                 .add(
@@ -286,27 +331,24 @@ impl<'p> Pipeline<'p> {
             let rx = engine
                 .add_receiver(RenderReceiver { antenna, lead, lag })
                 .map_err(RunError::Behavior)?;
-            let render = if res.sinks.is_empty() {
-                None
-            } else {
+            let render = if let Some(owner) = owner {
                 let blocks = BlockSpec::new(res.block_len).map_err(SceneError::Time)?;
                 Some(Render {
                     builder: SceneBuilder::new(&s.scene, &s.target, &s.clock, blocks)?
                         .with_sample_limit(res.sample_count),
-                    chain: match s.chain {
-                        Some(c) => Some(ReceiverChannelState::new(c)?),
-                        None => None,
-                    },
+                    front: owner.chain.as_ref().map(ReceiverChannelState::front),
                     port: PortConverter::new(s.format),
-                    summaries: vec![PathFitSummary::default(); s.scene.emitters.len()],
                 })
+            } else {
+                None
             };
+            renderers.push(render);
             nblocks = nblocks.max(res.sample_count.div_ceil(res.block_len));
             streams.push(StreamRun {
                 plan: s,
                 rx,
                 block_len: res.block_len,
-                render,
+                active: owner.is_some(),
                 progress: 0,
             });
         }
@@ -324,6 +366,10 @@ impl<'p> Pipeline<'p> {
             boundary: CommitBoundary::new(),
             links,
             streams,
+            renderers,
+            owners,
+            budget_ps,
+            lookahead_ps,
             next_block: 0,
             nblocks,
         })
@@ -398,6 +444,28 @@ impl<'p> Pipeline<'p> {
         if b >= self.nblocks {
             return Ok(None);
         }
+        let job = self.reserve_block()?;
+        let job = build(&self.renderers, b, job)?;
+        let mut trace = Trace::new(None);
+        let reduced = compute(self.plan, &self.renderers, backend, b, job, &mut trace)?;
+        let output = finalize(&mut self.owners, b, reduced)?;
+        self.record_progress(b);
+        Ok(Some(output))
+    }
+
+    fn record_progress(&mut self, b: u64) {
+        for stream in &mut self.streams {
+            if stream.active {
+                stream.progress =
+                    ((b + 1) * stream.block_len).min(stream.plan.resolved.sample_count);
+            }
+        }
+    }
+
+    // One atomic reservation for the union of dependencies. Only immutable
+    // inputs and the reserved emission snapshots leave the commit actor.
+    fn reserve_block(&mut self) -> Result<Job, RunError> {
+        let b = self.next_block;
         let mut spans = Vec::with_capacity(self.streams.len());
         let (mut render_at, mut until) = if self.streams.is_empty() {
             // No stream: the block's nominal interval of the render duration.
@@ -422,56 +490,24 @@ impl<'p> Pipeline<'p> {
         self.engine
             .advance(&mut self.boundary, render_at, until, &self.links)
             .map_err(RunError::Behavior)?;
-        let mut out = Vec::new();
-        for (i, s) in self.streams.iter_mut().enumerate() {
-            let (Some(render), Some((from, to))) = (&mut s.render, spans[i]) else {
-                continue;
-            };
-            let emissions = self
-                .engine
-                .emissions_for(s.rx, from, to)
-                .map_err(RunError::Behavior)?;
-            let (work, log) = render.builder.build_block_with(b, &emissions)?;
-            for p in &log.paths {
-                if p.fit.segments.is_empty() {
-                    continue;
-                }
-                let sum = &mut render.summaries[p.link];
-                sum.blocks += 1;
-                sum.segments += p.fit.segments.len() as u64;
-                sum.residuals = sum.residuals.max(p.fit.residuals());
-                let v = p.fit.v_ref;
-                sum.v_ref_range = Some(match sum.v_ref_range {
-                    None => (v, v),
-                    Some((lo, hi)) => (lo.min(v), hi.max(v)),
-                });
-                sum.splits.extend(
-                    p.fit
-                        .splits
-                        .iter()
-                        .map(|x| (b, x.at, x.reason.name(), x.residuals)),
-                );
+        let mut job = Vec::new();
+        for (i, (s, span)) in self.streams.iter().zip(spans).enumerate() {
+            if let Some((from, to)) = span
+                && s.active
+            {
+                // Geometry, work lists and the causal receiver own this interval.
+                // H_rx / B_out lookahead was already reserved by advance above.
+                self.boundary.reserve(to);
+                let emissions = self
+                    .engine
+                    .emissions_for(s.rx, from, to)
+                    .map_err(RunError::Behavior)?;
+                job.push((i, emissions));
             }
-            let mut acc = vec![0_i64; 2 * work.len as usize];
-            backend.render(&work, &mut acc)?;
-            let total = s.plan.resolved.sample_count;
-            let first = b * s.block_len;
-            let take = (total - first).min(s.block_len);
-            acc.truncate(2 * take as usize);
-            let samples = match &mut render.chain {
-                Some(state) => {
-                    state
-                        .process(b, SampleIndex::new(first), &acc, &s.plan.clock)?
-                        .samples
-                }
-                None => render.port.convert(&acc)?,
-            };
-            s.progress = first + take;
-            out.push((i, samples));
         }
         self.engine.retire(render_at);
         self.next_block += 1;
-        Ok(Some(out))
+        Ok(job)
     }
 
     /// Finishes the run (every block must have been stepped).
@@ -483,8 +519,8 @@ impl<'p> Pipeline<'p> {
             .iter()
             .map(|s| s.plan.resolved.id.clone())
             .collect();
-        for s in self.streams {
-            if let Some(r) = s.render {
+        for (s, owner) in self.streams.into_iter().zip(self.owners) {
+            if let Some(r) = owner {
                 let id = s.plan.resolved.id.clone();
                 clipped.insert(id.clone(), r.chain.map_or(0, |c| c.clipped_total()));
                 geometry.insert(id, r.summaries);
@@ -508,4 +544,101 @@ impl<'p> Pipeline<'p> {
             behavior_processed: self.engine.processed(),
         }
     }
+}
+
+type Job = Vec<(usize, Vec<Arc<Emission>>)>;
+type Work = Vec<(usize, iqsim_worklist::BlockWorkList, BlockLog)>;
+
+// Build source windows in block order. Renderers only receive immutable
+// work lists, so they never compete for a reader or a table cache.
+fn build(renderers: &[Option<Render<'_>>], b: u64, job: Job) -> Result<Work, RunError> {
+    job.into_iter()
+        .map(|(i, emissions)| {
+            let render = renderers[i].as_ref().expect("active stream");
+            let (work, log) = render.builder.build_block_with(b, &emissions)?;
+            Ok((i, work, log))
+        })
+        .collect()
+}
+
+enum TapInput {
+    Receiver(ReceiverInput),
+    Port(Samples),
+}
+type Computed = Vec<(usize, BlockLog, TapInput)>;
+
+fn compute(
+    plan: &RunPlan,
+    renderers: &[Option<Render<'_>>],
+    backend: &dyn Backend,
+    b: u64,
+    job: Work,
+    trace: &mut Trace,
+) -> Result<Computed, RunError> {
+    let mut out = Vec::with_capacity(job.len());
+    for (i, work, log) in job {
+        let render = renderers[i].as_ref().expect("active stream");
+        let s = &plan.streams[i];
+        // One CPU partition covers all paths. Backend::render checks every
+        // i64 add directly into the global sum. No per-partition conversion.
+        let mut acc = vec![0_i64; 2 * work.len as usize];
+        backend.render(&work, &mut acc)?;
+        trace.render();
+        let first = b * s.resolved.block_len;
+        let take = (s.resolved.sample_count - first).min(s.resolved.block_len);
+        acc.truncate(2 * take as usize);
+        let input = match &render.front {
+            Some(front) => {
+                TapInput::Receiver(front.prepare(b, SampleIndex::new(first), &acc, &s.clock)?)
+            }
+            None => TapInput::Port(render.port.convert(&acc)?),
+        };
+        trace.receiver();
+        out.push((i, log, input));
+    }
+    Ok(out)
+}
+
+fn finalize(
+    owners: &mut [Option<Owner>],
+    b: u64,
+    computed: Computed,
+) -> Result<Vec<(usize, Samples)>, RunError> {
+    let mut out = Vec::with_capacity(computed.len());
+    for (i, log, input) in computed {
+        let owner = owners[i].as_mut().expect("active stream");
+        for p in &log.paths {
+            if p.fit.segments.is_empty() {
+                continue;
+            }
+            let sum = &mut owner.summaries[p.link];
+            sum.blocks += 1;
+            sum.segments += p.fit.segments.len() as u64;
+            sum.residuals = sum.residuals.max(p.fit.residuals());
+            let v = p.fit.v_ref;
+            sum.v_ref_range = Some(match sum.v_ref_range {
+                None => (v, v),
+                Some((lo, hi)) => (lo.min(v), hi.max(v)),
+            });
+            sum.splits.extend(
+                p.fit
+                    .splits
+                    .iter()
+                    .map(|x| (b, x.at, x.reason.name(), x.residuals)),
+            );
+        }
+        let samples = match input {
+            TapInput::Receiver(x) => {
+                owner
+                    .chain
+                    .as_mut()
+                    .expect("receiver owner")
+                    .process_prepared(x)?
+                    .samples
+            }
+            TapInput::Port(samples) => samples,
+        };
+        out.push((i, samples));
+    }
+    Ok(out)
 }

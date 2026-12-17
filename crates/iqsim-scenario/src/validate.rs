@@ -1650,6 +1650,16 @@ impl Validator {
             {
                 self.error(block.span(), "render.block must be positive".to_owned());
             }
+            for (name, value) in [
+                ("latency_budget", &render.latency_budget),
+                ("delivery_timeout", &render.delivery_timeout),
+            ] {
+                if let Some(d) = value
+                    && d.get_ref().get().as_ps() <= 0
+                {
+                    self.error(d.span(), format!("render.{name} must be positive"));
+                }
+            }
         }
 
         let mut names = Names::default();

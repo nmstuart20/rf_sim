@@ -463,7 +463,7 @@ pub struct SceneBuilder<'c> {
     desc: TargetDesc,
     rate: SampleRate,
     cull_threshold_lsb: f64,
-    clock: &'c dyn ClockMap,
+    clock: &'c (dyn ClockMap + Sync),
     blocks: BlockSpec,
     /// Doppler tolerance of the target response (pulses and continuous sources).
     doppler_tol_hz: f64,
@@ -542,7 +542,7 @@ impl<'c> SceneBuilder<'c> {
     pub fn new<S: Into<Scene>>(
         scene: S,
         target: &StaticTarget,
-        clock: &'c dyn ClockMap,
+        clock: &'c (dyn ClockMap + Sync),
         blocks: BlockSpec,
     ) -> Result<Self, SceneError> {
         let scene: Scene = scene.into();
@@ -686,6 +686,23 @@ impl<'c> SceneBuilder<'c> {
             }
         }
         Ok(builder)
+    }
+
+    /// Prepare scheduled edge shapes known at resolution, before starting the pacer.
+    pub(crate) fn prepare_edges(&self, link: usize, edges: [i64; 2]) -> Result<(), SceneError> {
+        let path = &self.links[link];
+        // A one-sample fit uses the same Doppler grid as the real work list.
+        // This is a cache hint only. A different offset still gets its own table.
+        let initial = fit_path(&self.model(path, None), self.clock, SampleIndex::ZERO, 1)
+            .ok()
+            .and_then(|fit| fit.segments.first().map(|s| s.offset_uhz));
+        for edge in edges {
+            self.table(edge, path.offset_uhz)?;
+            if let Some(offset) = initial {
+                self.table(edge, offset)?;
+            }
+        }
+        Ok(())
     }
 
     /// The edge table for a linear edge of `rise_ps` at `offset_uhz`, built once.

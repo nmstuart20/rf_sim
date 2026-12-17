@@ -123,6 +123,13 @@ pub struct Render {
     /// channel and antenna-port rate.
     #[schemars(with = "Option<Duration>")]
     pub block: Option<Spanned<Duration>>,
+    /// Total time allowed for queued blocks and lookahead. Defaults to one
+    /// block plus filter support and 100 ms of buffering.
+    #[schemars(with = "Option<Duration>")]
+    pub latency_budget: Option<Spanned<Duration>>,
+    /// Time from scheduled release to required delivery in real time (default 50 ms).
+    #[schemars(with = "Option<Duration>")]
+    pub delivery_timeout: Option<Spanned<Duration>>,
 }
 
 /// Earth model settings (contracts §12.5, §12.6).

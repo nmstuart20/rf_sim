@@ -281,6 +281,14 @@ impl SigmfWriter {
             .map_err(|error| error.at_path(&self.data_path))
     }
 
+    /// Ensure all bytes through this block have reached the OS. Durable sync
+    /// and length verification are part of [`Self::finish`].
+    pub fn flush(&mut self) -> Result<(), IoError> {
+        self.sink
+            .flush()
+            .map_err(|error| error.at_path(&self.data_path))
+    }
+
     /// Flush and sync data, verify its length, then create and sync metadata.
     ///
     /// The pretty JSON has sorted object keys, a trailing newline, and only

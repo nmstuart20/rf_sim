@@ -1496,8 +1496,16 @@
           "description": "Block length (default 1 ms). It must be a whole number of samples at every\nchannel and antenna-port rate.",
           "$ref": "#/$defs/Duration"
         },
+        "delivery_timeout": {
+          "description": "Time from scheduled release to required delivery in real time (default 50 ms).",
+          "$ref": "#/$defs/Duration"
+        },
         "duration": {
           "description": "How much truth time to render, from the epoch.",
+          "$ref": "#/$defs/Duration"
+        },
+        "latency_budget": {
+          "description": "Total time allowed for queued blocks and lookahead. Defaults to one\nblock plus filter support and 100 ms of buffering.",
           "$ref": "#/$defs/Duration"
         }
       },

@@ -36,6 +36,7 @@
 //! therefore identical however the run is split into blocks.
 
 use std::fmt;
+use std::sync::Arc;
 
 use iqsim_core::{
     ClockMap, NoiseStream, NumericError, OffsetFrequency, Phase, ResponseError, ResponseSpec,
@@ -335,7 +336,7 @@ struct Prepared {
 #[derive(Clone, Debug)]
 pub struct ReceiverChannelState {
     config: ChainConfig,
-    p: Prepared,
+    p: Arc<Prepared>,
     next_block: u64,
     next_index: u64,
     /// Decimation history: the last L − 1 inputs, oldest first.
@@ -517,7 +518,7 @@ impl ReceiverChannelState {
         let agc_power = p.agc.map_or(0.0, |a| a[0]);
         Ok(Self {
             config,
-            p,
+            p: Arc::new(p),
             next_block: 0,
             next_index: 0,
             history: vec![[0.0, 0.0]; hist],
@@ -567,6 +568,12 @@ impl ReceiverChannelState {
         acc: &[i64],
         clock: &dyn ClockMap,
     ) -> Result<ChannelOutput, ChainError> {
+        self.check_order(block, first)?;
+        let input = self.front().prepare(block, first, acc, clock)?;
+        self.process_prepared(input)
+    }
+
+    fn check_order(&self, block: u64, first: SampleIndex) -> Result<(), ChainError> {
         if block != self.next_block {
             return Err(ChainError::OutOfOrder {
                 expected: self.next_block,
@@ -579,69 +586,29 @@ impl ReceiverChannelState {
                 got: first.get(),
             });
         }
-        if !acc.len().is_multiple_of(2) {
-            return Err(ChainError::Length);
+        Ok(())
+    }
+
+    /// Share just the immutable stages with render workers.
+    pub fn front(&self) -> ReceiverFront {
+        ReceiverFront(Arc::clone(&self.p))
+    }
+
+    /// Consume the next reduced, calibrated block, retaining all filter and AGC
+    /// history here. Reject foreign, duplicate, skipped or reordered inputs.
+    pub fn process_prepared(&mut self, input: ReceiverInput) -> Result<ChannelOutput, ChainError> {
+        let ReceiverInput {
+            front,
+            block,
+            first,
+            mut x,
+        } = input;
+        self.check_order(block, first)?;
+        if !Arc::ptr_eq(&self.p, &front.0) {
+            return Err(ChainError::Config("block from another receiver"));
         }
-        let n = acc.len() / 2;
         let p = &self.p;
-
-        // Stage 0: volts at the receiver input.
-        let mut x: Vec<[f32; 2]> = acc
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| [c[0] as f32 / p.lsb_per_volt, c[1] as f32 / p.lsb_per_volt])
-            .collect();
-
-        // Stage 1: gain.
-        if let Some(g) = p.gain {
-            for v in &mut x {
-                v[0] *= g;
-                v[1] *= g;
-            }
-        }
-
-        // Stage 2: shaped thermal noise, a correlation over counter-indexed white noise.
-        if let Some((stream, taps)) = &p.noise {
-            let l = taps.len();
-            let mut w = Vec::with_capacity(n + l - 1);
-            for j in 0..(n + l - 1) as u64 {
-                let (a, b) = stream.sample(first.checked_add(j)?);
-                w.push([a, b]);
-            }
-            for (k, v) in x.iter_mut().enumerate() {
-                let (mut si, mut sq) = (0.0_f32, 0.0_f32);
-                for (m, t) in taps.iter().enumerate() {
-                    let s = w[k + m];
-                    si += *t * s[0];
-                    sq += *t * s[1];
-                }
-                v[0] += si;
-                v[1] += sq;
-            }
-        }
-
-        // Stage 3: LO offset at the actual acquisition instants.
-        if let Some(off) = p.lo {
-            for (k, v) in x.iter_mut().enumerate() {
-                let t = clock.instant(first.checked_add(k as u64)?)?;
-                let phi = Phase::from_bits(0).wrapping_sub(off.phase_at(t));
-                let (s, c) = sincos(phi);
-                let re = v[0] * c - v[1] * s;
-                let im = v[0] * s + v[1] * c;
-                *v = [re, im];
-            }
-        }
-
-        // Stage 4: IQ imbalance, then DC.
-        if let Some([ac, as_, dci, dcq, _]) = p.iq {
-            for v in &mut x {
-                let q = v[1] * ac - v[0] * as_;
-                v[0] += dci;
-                v[1] = q + dcq;
-            }
-        }
-
+        let n = x.len();
         // Stage 5: decimation with carried history.
         let mut first_out = first.get();
         if let Some((m, taps)) = &p.decim {
@@ -753,6 +720,108 @@ impl ReceiverChannelState {
             first_index: first_out,
             samples,
             clipped,
+        })
+    }
+}
+
+/// Immutable stages 0–4, shared between workers of one channel.
+#[derive(Clone, Debug)]
+pub struct ReceiverFront(Arc<Prepared>);
+
+/// Input to the ordered stages, tagged with its channel, block and sample index.
+#[derive(Debug)]
+pub struct ReceiverInput {
+    front: ReceiverFront,
+    block: u64,
+    first: SampleIndex,
+    x: Vec<[f32; 2]>,
+}
+
+impl ReceiverFront {
+    /// Apply the stateless stages once to a complete reduced i64 sum. Blocks
+    /// may be prepared concurrently, then handed to the owner in order.
+    pub fn prepare(
+        &self,
+        block: u64,
+        first: SampleIndex,
+        acc: &[i64],
+        clock: &dyn ClockMap,
+    ) -> Result<ReceiverInput, ChainError> {
+        if !acc.len().is_multiple_of(2) {
+            return Err(ChainError::Length);
+        }
+        let n = acc.len() / 2;
+        let p = &self.0;
+
+        // Stage 0: volts at the receiver input.
+        let mut x: Vec<[f32; 2]> = acc
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| [c[0] as f32 / p.lsb_per_volt, c[1] as f32 / p.lsb_per_volt])
+            .collect();
+
+        // Stage 1: gain.
+        if let Some(g) = p.gain {
+            for v in &mut x {
+                v[0] *= g;
+                v[1] *= g;
+            }
+        }
+
+        // Stage 2: shaped thermal noise, a correlation over counter-indexed white noise.
+        if let Some((stream, taps)) = &p.noise {
+            let l = taps.len();
+            let mut w = Vec::with_capacity(n + l - 1);
+            for j in 0..(n + l - 1) as u64 {
+                let (a, b) = stream.sample(first.checked_add(j)?);
+                w.push([a, b]);
+            }
+            // Vectorize across adjacent outputs, never across taps. Every
+            // lane still accumulates in increasing m, including the short tail.
+            const LANES: usize = 8;
+            for (chunk, output) in x.chunks_mut(LANES).enumerate() {
+                let mut sums = [[0.0_f32; 2]; LANES];
+                let input = &w[chunk * LANES..];
+                for (m, t) in taps.iter().enumerate() {
+                    for (sum, sample) in sums.iter_mut().zip(&input[m..]) {
+                        sum[0] += *t * sample[0];
+                        sum[1] += *t * sample[1];
+                    }
+                }
+                for (v, sum) in output.iter_mut().zip(sums) {
+                    v[0] += sum[0];
+                    v[1] += sum[1];
+                }
+            }
+        }
+
+        // Stage 3: LO offset at the actual acquisition instants.
+        if let Some(off) = p.lo {
+            for (k, v) in x.iter_mut().enumerate() {
+                let t = clock.instant(first.checked_add(k as u64)?)?;
+                let phi = Phase::from_bits(0).wrapping_sub(off.phase_at(t));
+                let (s, c) = sincos(phi);
+                let re = v[0] * c - v[1] * s;
+                let im = v[0] * s + v[1] * c;
+                *v = [re, im];
+            }
+        }
+
+        // Stage 4: IQ imbalance, then DC.
+        if let Some([ac, as_, dci, dcq, _]) = p.iq {
+            for v in &mut x {
+                let q = v[1] * ac - v[0] * as_;
+                v[0] += dci;
+                v[1] = q + dcq;
+            }
+        }
+
+        Ok(ReceiverInput {
+            front: self.clone(),
+            block,
+            first,
+            x,
         })
     }
 }

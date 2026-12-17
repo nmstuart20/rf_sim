@@ -586,6 +586,10 @@ pub struct ResolvedScenario {
     pub duration_ps: i64,
     /// Block length, ps.
     pub block_ps: i64,
+    /// Total pipeline latency bound, or automatic sizing from the filter support.
+    pub latency_budget_ps: Option<i64>,
+    /// Required-sink deadline relative to scheduled release, in ps.
+    pub delivery_timeout_ps: i64,
     /// Earth model.
     pub world: ResolvedWorld,
     /// Antenna definitions, in file order.
@@ -1286,6 +1290,14 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         seed: scenario.seed,
         duration_ps,
         block_ps,
+        latency_budget_ps: render
+            .latency_budget
+            .as_ref()
+            .map(|d| d.get_ref().get().as_ps()),
+        delivery_timeout_ps: render
+            .delivery_timeout
+            .as_ref()
+            .map_or(50_000_000_000, |d| d.get_ref().get().as_ps()),
         world,
         antennas,
         platforms,
@@ -1307,8 +1319,8 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
 /// platforms and their trajectories; 4 since prompt 10: antennas, mounts and
 /// airframes; 5 since prompt 11: behaviors, pulses, entity ids and the truth-state
 /// interval; 6 since prompt 12: SSR interrogators and Mode A/C transponders; 7 since
-/// prompt 13: consumer knowledge).
-pub const RESOLVER_VERSION: u32 = 7;
+/// prompt 13: consumer knowledge; 8 since prompt 14: latency and delivery bounds).
+pub const RESOLVER_VERSION: u32 = 8;
 
 /// Default pulse rise and fall, ps (50 ns; the scenario's default).
 pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;

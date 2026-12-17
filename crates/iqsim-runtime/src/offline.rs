@@ -1,4 +1,4 @@
-//! Offline runs and replay (`sim run --offline`, `sim replay`).
+//! Offline and wall-paced recordings and verified replay.
 //!
 //! # Run directory
 //!
@@ -12,7 +12,7 @@
 //! Consumer files hold only samples and SigMF core metadata. The manifest and the truth
 //! record never go into `consumer/`.
 //!
-//! # Pipeline, block by block ([`Pipeline`])
+//! # Pipeline, block by block ([`Scheduler`])
 //!
 //! Behavior advances to the block's horizon at the commit boundary; then, per stream,
 //! work list for block b with the emissions that reach it (light-time geometry fit,
@@ -50,11 +50,13 @@ use iqsim_geo::trajectory::Lookback;
 use iqsim_io::IoError;
 use iqsim_io::sigmf::{CheckedSampleSink, SampleFormat, SigmfCapture, SigmfGlobal, SigmfWriter};
 use iqsim_receiver::{ChainError, OutputFormat, PortError, ReceiverChannelState, Samples};
-use iqsim_render::{CpuBackend, RenderError};
+use iqsim_render::RenderError;
 use serde_json::{Value, json};
 
 use crate::geometry::{PathGeometry, Residuals};
-use crate::pipeline::{Pipeline, PipelineResult};
+use crate::pipeline::{
+    OutputBlock, Pacer, PipelineResult, RequiredSink, Scheduler, Telemetry, Unpaced, WallClock,
+};
 use crate::plan::{
     ResolveError, ResolvedGeoid, ResolvedScenario, RunPlan, StreamPlan, resolution_warnings,
     resolve,
@@ -81,6 +83,22 @@ pub enum RunError {
     Io(String),
     /// Replay rejected the manifest or found different output.
     Replay(String),
+    /// A block was not ready at its absolute release time.
+    Underrun {
+        /// Zero-based block.
+        block: u64,
+        /// Stage which crossed the deadline.
+        stage: &'static str,
+        /// Total readiness shortfall.
+        late: std::time::Duration,
+    },
+    /// A required write or end-of-stream acknowledgement missed its deadline.
+    DeliveryTimeout {
+        /// Zero-based block (block count for end of stream).
+        block: u64,
+        /// Observed deadline overrun.
+        late: std::time::Duration,
+    },
     /// The behavior engine failed.
     Behavior(EngineError),
 }
@@ -96,6 +114,14 @@ impl fmt::Display for RunError {
             Self::Port(e) => write!(f, "antenna-port output failed: {e}"),
             Self::Io(e) => f.write_str(e),
             Self::Replay(e) => write!(f, "replay rejected: {e}"),
+            Self::Underrun { block, stage, late } => write!(
+                f,
+                "underrun at block {block} during {stage}, ready {late:?} late"
+            ),
+            Self::DeliveryTimeout { block, late } => write!(
+                f,
+                "required sink deadline missed at block {block} by {late:?}"
+            ),
             Self::Behavior(e) => write!(f, "behavior failed: {e}"),
         }
     }
@@ -579,18 +605,54 @@ pub fn behavior_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, Ru
     }))
 }
 
-/// Renders every stream that has a sink, block by block through the [`Pipeline`].
-/// `make_sink` returns one sample sink per (stream, sink name); `finish` closes it and
-/// returns (relative path, count, hash).
-fn render_all<S>(
+type Recording = (String, u64, String);
+
+struct Recorders<S> {
+    sinks: Vec<Vec<(String, S)>>,
+    write: fn(&mut S, &Samples) -> Result<(), RunError>,
+    close: fn(S) -> Result<Recording, RunError>,
+}
+
+impl<S: Send + 'static> RequiredSink for Recorders<S> {
+    type Output = Vec<Vec<(String, Recording)>>;
+
+    fn deliver(&mut self, block: &OutputBlock, _: Option<Instant>) -> Result<(), RunError> {
+        for (i, samples) in &block.streams {
+            for (_, sink) in &mut self.sinks[*i] {
+                (self.write)(sink, samples)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_timeout(&self, _: std::time::Duration) -> std::time::Duration {
+        // File close also synchronizes all data and metadata to stable storage.
+        std::time::Duration::from_secs(5)
+    }
+
+    fn finish(self, _: Option<Instant>) -> Result<Self::Output, RunError> {
+        self.sinks
+            .into_iter()
+            .map(|stream| {
+                stream
+                    .into_iter()
+                    .map(|(name, sink)| Ok((name, (self.close)(sink)?)))
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+/// Use the same scheduler, delivery path and ordered owners for replay and recording.
+fn render_all<S: Send + 'static>(
     plan: &RunPlan,
     options: RunOptions,
+    pacer: &mut dyn Pacer,
     mut make_sink: impl FnMut(&StreamPlan, &str) -> Result<S, RunError>,
-    mut write: impl FnMut(&mut S, &Samples) -> Result<(), RunError>,
-    mut finish: impl FnMut(S) -> Result<(String, u64, String), RunError>,
-) -> Result<(Vec<OutputRecord>, PipelineResult), RunError> {
-    let backend = CpuBackend::new(options.threads.max(1));
-    let mut pipeline = Pipeline::new(plan)?;
+    write: fn(&mut S, &Samples) -> Result<(), RunError>,
+    close: fn(S) -> Result<Recording, RunError>,
+) -> Result<(Vec<OutputRecord>, PipelineResult, Telemetry), RunError> {
+    let scheduler = Scheduler::new(plan, options.threads.max(1))?;
     let mut sinks: Vec<Vec<(String, S)>> = Vec::with_capacity(plan.streams.len());
     for s in &plan.streams {
         let mut v = Vec::new();
@@ -599,14 +661,16 @@ fn render_all<S>(
         }
         sinks.push(v);
     }
-    while let Some(blocks) = pipeline.step(&backend)? {
-        for (i, samples) in &blocks {
-            for (_, sink) in &mut sinks[*i] {
-                write(sink, samples)?;
-            }
-        }
-    }
-    let run = pipeline.finish();
+    let (sinks, telemetry) = scheduler.run(
+        pacer,
+        Recorders {
+            sinks,
+            write,
+            close,
+        },
+        None,
+    )?;
+    let run = scheduler.finish();
     let mut outputs = Vec::new();
     for (s, stream_sinks) in plan.streams.iter().zip(sinks) {
         if stream_sinks.is_empty() {
@@ -614,8 +678,7 @@ fn render_all<S>(
         }
         let rate = output_rate(s)?;
         let clipped = run.clipped.get(&s.resolved.id).copied().unwrap_or(0);
-        for (name, sink) in stream_sinks {
-            let (path, count, sha) = finish(sink)?;
+        for (name, (path, count, sha)) in stream_sinks {
             outputs.push(OutputRecord {
                 stream_id: s.resolved.id.clone(),
                 sink: name,
@@ -633,7 +696,7 @@ fn render_all<S>(
             });
         }
     }
-    Ok((outputs, run))
+    Ok((outputs, run, telemetry))
 }
 
 fn write_samples_sigmf(w: &mut SigmfWriter, s: &Samples) -> Result<(), RunError> {
@@ -641,6 +704,7 @@ fn write_samples_sigmf(w: &mut SigmfWriter, s: &Samples) -> Result<(), RunError>
         Samples::Ci16(v) => w.write_ci16(v)?,
         Samples::Cf32(v) => w.write_cf32(v)?,
     }
+    w.flush()?;
     Ok(())
 }
 
@@ -797,6 +861,26 @@ pub fn run_offline(
     out: &Path,
     options: RunOptions,
 ) -> Result<RunManifest, RunError> {
+    record(scenario, out, options, "offline", &mut Unpaced)
+}
+
+/// Record a wall-clock paced run. Late blocks and required delivery timeouts
+/// abort the run and leave no success manifest.
+pub fn run_realtime(
+    scenario: &Path,
+    out: &Path,
+    options: RunOptions,
+) -> Result<RunManifest, RunError> {
+    record(scenario, out, options, "realtime", &mut WallClock)
+}
+
+fn record(
+    scenario: &Path,
+    out: &Path,
+    options: RunOptions,
+    mode: &str,
+    pacer: &mut dyn Pacer,
+) -> Result<RunManifest, RunError> {
     let start_ms = unix_ms();
     let started = Instant::now();
     let loaded = load_scenario(scenario)?;
@@ -814,9 +898,10 @@ pub fn run_offline(
     fs::create_dir_all(&run_dir).map_err(|e| io_err(&run_dir, e))?;
     let epoch = (plan.resolved.epoch_unix_seconds, plan.resolved.epoch_nanos);
 
-    let (outputs, run) = render_all(
+    let (outputs, run, telemetry) = render_all(
         &plan,
         options,
+        pacer,
         |s, sink| {
             let dir = out.join("consumer").join(sink);
             fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
@@ -852,6 +937,12 @@ pub fn run_offline(
         },
     )?;
 
+    let telemetry_path = run_dir.join("telemetry.json");
+    fs::write(
+        &telemetry_path,
+        serde_json::to_vec(&telemetry).expect("telemetry serializes"),
+    )
+    .map_err(|e| io_err(&telemetry_path, e))?;
     let truth = canonical_json(&truth_record(&plan, &run)?);
     let truth_path = run_dir.join("truth.json");
     fs::write(&truth_path, &truth).map_err(|e| io_err(&truth_path, e))?;
@@ -876,7 +967,7 @@ pub fn run_offline(
             resolved,
         },
         seed: plan.resolved.seed,
-        run_mode: "offline".to_owned(),
+        run_mode: mode.to_owned(),
         block_ps: plan.resolved.block_ps,
         duration_ps: plan.resolved.duration_ps,
         assets: asset_registry(&plan.resolved)?.records(),
@@ -934,6 +1025,9 @@ pub fn replay(manifest_path: &Path, options: RunOptions) -> Result<ReplayReport,
             m.build, build
         )));
     }
+    if !matches!(m.run_mode.as_str(), "offline" | "realtime") {
+        return Err(RunError::Replay(format!("unknown run mode {}", m.run_mode)));
+    }
     if m.event_log.is_some() {
         return Err(RunError::Replay(
             "runs with live commands need event-log replay (prompt 16)".to_owned(),
@@ -987,9 +1081,10 @@ pub fn replay(manifest_path: &Path, options: RunOptions) -> Result<ReplayReport,
 
     // Every input checks out: re-render into hashing sinks.
     let plan = RunPlan::new(loaded.resolved)?;
-    let (outputs, run) = render_all(
+    let (outputs, run, _) = render_all(
         &plan,
         options,
+        &mut Unpaced,
         |s, sink| {
             Ok((
                 format!("consumer/{sink}/{}.sigmf-data", s.resolved.id),
