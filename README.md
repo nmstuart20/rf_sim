@@ -18,5 +18,3 @@ sim lint examples/minimal.toml
 sim run --offline examples/minimal.toml --out out/minimal
 sim replay out/minimal/run/manifest.json    # re-render and verify bit-identical output
 ```
-
-IQ is written as SigMF under `out/minimal/consumer/`; the manifest and truth go under `out/minimal/run/`. Other scenarios are in `examples/`. Run `sim --help` for all options.
