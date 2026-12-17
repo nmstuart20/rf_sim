@@ -6,15 +6,18 @@
 //! [`sigmf`] provides checked recording writes and readback helpers; [`utc`]
 //! formats receiver-reported timestamps using integer calendar arithmetic.
 //! [`iq_input`] validates SigMF emitter inputs and reads them through a bounded,
-//! hash-verified page cache.
+//! hash-verified page cache. [`table`] writes column tables as deterministic Parquet
+//! files (the truth-log export) and reads them back.
 //!
-//! Dependencies: iqsim-core, iqsim-contracts.
+//! Dependencies: iqsim-core, iqsim-contracts; externally `parquet` (writer and reader,
+//! no compression codecs, no Arrow) is used only here.
 
 #![forbid(unsafe_code)]
 
 mod error;
 pub mod iq_input;
 pub mod sigmf;
+pub mod table;
 pub mod utc;
 
 pub use error::IoError;

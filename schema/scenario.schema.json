@@ -18,6 +18,10 @@
         "$ref": "#/$defs/AntennaSpec"
       }
     },
+    "consumer_knowledge": {
+      "description": "What the consumer-knowledge file tells consumers (interrogator survey error).",
+      "$ref": "#/$defs/ConsumerKnowledgeSpec"
+    },
     "emitters": {
       "description": "RF emitters.",
       "type": "array",
@@ -568,6 +572,17 @@
       "required": [
         "model"
       ]
+    },
+    "ConsumerKnowledgeSpec": {
+      "description": "Consumer-knowledge settings: the `consumer/knowledge.json` file every run writes\n(interrogator positions, nominal PRI and scan schedules, receiver site).",
+      "type": "object",
+      "properties": {
+        "survey_error": {
+          "description": "Standard deviation of the survey error added to each interrogator position, per\neast, north and up axis (default 0 m: exact positions; not negative).",
+          "$ref": "#/$defs/Distance"
+        }
+      },
+      "additionalProperties": false
     },
     "DataRate": {
       "description": "A data rate with a unit (b/s, kb/s, Mb/s, Gb/s, B/s, kB/s, MB/s, GB/s), written as a string, e.g. \"1 Gb/s\". Units are case-sensitive.",

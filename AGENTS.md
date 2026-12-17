@@ -42,6 +42,7 @@ crates/iqsim-testkit       test support: golden-hash helper (dev-dependency only
 crates/iqsim-cli           the `sim` binary
 xtask/                     cargo xtask ci | bless | gpu-test | deps
 tests/golden/              checked-in SHA-256 golden files
+tests/tools/               iqsim-testtools: independent Mode A/C decoder and estimator (no iqsim deps)
 schema/                    generated JSON Schemas (checked in; `cargo xtask schema`)
 examples/                  example scenarios (must lint clean)
 docs/                      contracts.md, progress.md

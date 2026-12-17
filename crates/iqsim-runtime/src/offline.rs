@@ -215,7 +215,7 @@ fn sigmf_format(f: OutputFormat) -> SampleFormat {
 }
 
 /// The output rate of a stream (after decimation).
-fn output_rate(plan: &StreamPlan) -> Result<iqsim_core::SampleRate, RunError> {
+pub(crate) fn output_rate(plan: &StreamPlan) -> Result<iqsim_core::SampleRate, RunError> {
     match plan.chain {
         Some(c) => Ok(ReceiverChannelState::new(c)?.output_rate()),
         None => Ok(plan.rate()),
@@ -813,7 +813,6 @@ pub fn run_offline(
     let run_dir = out.join("run");
     fs::create_dir_all(&run_dir).map_err(|e| io_err(&run_dir, e))?;
     let epoch = (plan.resolved.epoch_unix_seconds, plan.resolved.epoch_nanos);
-    let name = plan.resolved.name.clone();
 
     let (outputs, run) = render_all(
         &plan,
@@ -833,7 +832,9 @@ pub fn run_offline(
                 sigmf_format(s.format),
                 SigmfGlobal {
                     sample_rate: output_rate(s)?,
-                    description: Some(format!("{name}: {}", s.resolved.id)),
+                    // The stream id only: the scenario's name is author text and could
+                    // carry truth into consumer files (prompt 13).
+                    description: Some(s.resolved.id.clone()),
                     recorder: format!("iqsim {}", env!("CARGO_PKG_VERSION")),
                 },
                 vec![SigmfCapture {
@@ -854,6 +855,14 @@ pub fn run_offline(
     let truth = canonical_json(&truth_record(&plan, &run)?);
     let truth_path = run_dir.join("truth.json");
     fs::write(&truth_path, &truth).map_err(|e| io_err(&truth_path, e))?;
+    let exports = crate::exports::run_exports(&plan, &run)?;
+    for f in &exports {
+        let path = out.join(&f.path);
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
+        }
+        fs::write(&path, &f.bytes).map_err(|e| io_err(&path, e))?;
+    }
 
     let resolved = serde_json::to_value(&plan.resolved).expect("resolved scenario serializes");
     let manifest = RunManifest {
@@ -878,6 +887,10 @@ pub fn run_offline(
             path: "run/truth.json".to_owned(),
             sha256: sha256_hex(&truth),
         },
+        exports: exports
+            .iter()
+            .map(crate::exports::ExportFile::record)
+            .collect(),
         backend: BackendRecord {
             name: "cpu".to_owned(),
             threads: options.threads.max(1) as u32,
@@ -1005,6 +1018,20 @@ pub fn replay(manifest_path: &Path, options: RunOptions) -> Result<ReplayReport,
     let truth = canonical_json(&truth_record(&plan, &run)?);
     if sha256_hex(&truth) != m.truth.sha256 {
         return Err(RunError::Replay("the truth record differs".to_owned()));
+    }
+    let exports: Vec<_> = crate::exports::run_exports(&plan, &run)?
+        .iter()
+        .map(crate::exports::ExportFile::record)
+        .collect();
+    if exports != m.exports {
+        let which = exports
+            .iter()
+            .zip(&m.exports)
+            .find(|(a, b)| a != b)
+            .map_or("the export list".to_owned(), |(a, _)| {
+                format!("export \"{}\"", a.name)
+            });
+        return Err(RunError::Replay(format!("{which} differs")));
     }
     Ok(ReplayReport {
         outputs_matched: outputs.len(),

@@ -114,6 +114,10 @@ pub enum StreamKind {
     /// A behavior's own draws (instance chosen by the behavior; prompt 11). The entity
     /// id in the key separates entities.
     Behavior = 2,
+    /// Survey error of an interrogator position in the consumer-knowledge file
+    /// (prompt 13; entity = the interrogator's entity id, instance 0, counter 0 → east
+    /// and north, counter 1 → up).
+    SurveyError = 3,
 }
 
 impl StreamKind {
@@ -127,6 +131,7 @@ impl StreamKind {
         match code {
             1 => Some(Self::ReceiverThermalNoise),
             2 => Some(Self::Behavior),
+            3 => Some(Self::SurveyError),
             _ => None,
         }
     }
@@ -300,5 +305,14 @@ mod tests {
             StreamKind::from_code(StreamKind::ReceiverThermalNoise.code()),
             Some(StreamKind::ReceiverThermalNoise)
         );
+        for kind in [
+            StreamKind::ReceiverThermalNoise,
+            StreamKind::Behavior,
+            StreamKind::SurveyError,
+        ] {
+            assert_eq!(StreamKind::from_code(kind.code()), Some(kind));
+        }
+        assert_eq!(StreamKind::SurveyError.code(), 3);
+        assert_eq!(StreamKind::from_code(4), None);
     }
 }

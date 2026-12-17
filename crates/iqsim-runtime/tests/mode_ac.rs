@@ -394,3 +394,63 @@ fn rendered_pulses_sit_at_the_standard_positions_and_widths() {
     assert!(checked[0] >= 120, "{checked:?} timed, {weak:?} weak");
     assert!(checked[1] >= 180, "{checked:?} timed, {weak:?} weak");
 }
+
+/// The truth tables and consumer knowledge are regenerated on replay and compared with
+/// the manifest's export records (prompt 13): an altered record is refused.
+#[test]
+fn replay_rejects_an_altered_export_record() {
+    let (out, m) = run_example("exports", 2);
+    assert_eq!(m.exports.len(), 9);
+    for e in &m.exports {
+        let bytes = fs::read(out.join(&e.path)).unwrap();
+        assert_eq!(sha256_hex(&bytes), e.sha256, "{}", e.name);
+    }
+    let path = out.join("run/manifest.json");
+    let mut v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    v["exports"][3]["sha256"] = Value::String("0".repeat(64));
+    let name = v["exports"][3]["name"].as_str().unwrap().to_owned();
+    fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    let err = replay(&path, RunOptions { threads: 2 })
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(&format!("export \"{name}\" differs")), "{err}");
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+/// Review fix (prompt 13): an interrogator whose platform trajectory starts after the
+/// epoch renders through the transmitter lookback, so its exports must use the same
+/// lookback (emission phase centres before the start) and the knowledge file must take
+/// the site and scan where the trajectory exists.
+#[test]
+fn exports_follow_the_transmitter_lookback_of_a_late_trajectory() {
+    let dir = scratch("late");
+    let mut text = fs::read_to_string(example()).unwrap();
+    let mount = "mounts = [{ name = \"lva\", antenna = \"lva_sum\", lever_arm = { z = \"-12 m\" }, orientation = { pitch = \"90 deg\" } }]\n";
+    assert!(text.contains(mount));
+    text = text.replacen(
+        mount,
+        &format!(
+            "{mount}trajectory = {{ kind = \"maneuvers\", start = \"40 ms\", heading = \"0 deg\", speed = \"1 m/s\", maneuvers = [{{ kind = \"speed\", speed = \"2 m/s\" }}] }}\n"
+        ),
+        1,
+    );
+    let scenario = dir.join("late.toml");
+    fs::write(&scenario, text).unwrap();
+    let out = dir.join("out");
+    let m = run_offline(&scenario, &out, RunOptions { threads: 2 }).unwrap();
+    assert_eq!(m.exports.len(), 9);
+    let k: Value =
+        serde_json::from_str(&fs::read_to_string(out.join("consumer/knowledge.json")).unwrap())
+            .unwrap();
+    let scan = &k["interrogators"][0]["scan"];
+    assert_eq!(
+        scan["reference_time"], "2026-01-01T00:00:00.040000000000Z",
+        "{scan}"
+    );
+    assert_eq!(scan["direction"], "clockwise");
+    replay(&out.join("run/manifest.json"), RunOptions { threads: 2 }).unwrap();
+}

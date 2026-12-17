@@ -66,6 +66,20 @@ pub struct Scenario {
     /// Truth-log settings (privileged output, never consumer-visible).
     #[serde(default)]
     pub truth: TruthSpec,
+    /// What the consumer-knowledge file tells consumers (interrogator survey error).
+    #[serde(default)]
+    pub consumer_knowledge: ConsumerKnowledgeSpec,
+}
+
+/// Consumer-knowledge settings: the `consumer/knowledge.json` file every run writes
+/// (interrogator positions, nominal PRI and scan schedules, receiver site).
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumerKnowledgeSpec {
+    /// Standard deviation of the survey error added to each interrogator position, per
+    /// east, north and up axis (default 0 m: exact positions; not negative).
+    #[schemars(with = "Option<Distance>")]
+    pub survey_error: Option<Spanned<Distance>>,
 }
 
 /// Truth-log settings.

@@ -26,7 +26,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// Manifest format version this build writes and reads.
-pub const MANIFEST_SCHEMA_VERSION: u32 = 2;
+pub const MANIFEST_SCHEMA_VERSION: u32 = 3;
 
 /// Writes `value` as iqsim canonical JSON v1 (see the module docs).
 pub fn canonical_json(value: &Value) -> Vec<u8> {
@@ -402,6 +402,25 @@ pub struct TruthRecord {
     pub sha256: String,
 }
 
+/// A derived export file of a run (since schema 3): the truth-log Parquet tables
+/// (privileged, under `run/`) and the consumer-knowledge file (consumer-visible, under
+/// `consumer/`). Each is a deterministic function of the run, so replay regenerates
+/// it and compares the hash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportRecord {
+    /// Export name, e.g. `truth.emissions` or `consumer_knowledge`.
+    pub name: String,
+    /// Path relative to the run directory.
+    pub path: String,
+    /// `parquet` or `json`.
+    pub format: String,
+    /// Whether consumers see it (only files under `consumer/`).
+    pub consumer_visible: bool,
+    /// SHA-256 of the file bytes.
+    pub sha256: String,
+}
+
 /// Rendering setup, recorded for diagnostics only. By contract it cannot change a
 /// sample or truth hash, so it is excluded from the deterministic hash.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -458,6 +477,9 @@ pub struct RunManifest {
     pub outputs: Vec<OutputRecord>,
     /// Canonical truth record.
     pub truth: TruthRecord,
+    /// Derived exports (truth Parquet tables, consumer knowledge), in name order.
+    /// Since schema version 3.
+    pub exports: Vec<ExportRecord>,
     /// Diagnostic backend setup (not hashed).
     pub backend: BackendRecord,
     /// Wall-clock measurements (not hashed).

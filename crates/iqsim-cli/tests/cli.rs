@@ -204,3 +204,69 @@ fn run_offline_then_replay_succeeds_and_rejects_reuse_of_the_output() {
     assert_eq!(missing.status.code(), Some(1));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The reference scenario through the executable (prompt 13): `sim run --offline`, then
+/// `sim replay`. Its sample and truth hashes equal the library run's in
+/// `crates/iqsim-runtime/tests/reference.rs` (same golden files): two runs, identical
+/// hashes.
+#[test]
+fn reference_scenario_runs_offline_and_replays() {
+    let dir = std::env::temp_dir().join(format!("iqsim-cli-reference-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let scenario = workspace_file("examples/reference_modeac.toml");
+    let out = dir.join("out");
+    let run = sim(&[
+        "run",
+        "--offline",
+        scenario.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--threads",
+        "3",
+    ]);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    for stream in ["rx.uplink", "rx.downlink"] {
+        assert!(
+            stdout.contains(&format!(
+                "consumer/recording/{stream}.sigmf-data: 12000000 samples"
+            )),
+            "{stdout}"
+        );
+    }
+    let manifest_path = out.join("run/manifest.json");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    iqsim_testkit::assert_golden(
+        "runtime/reference_truth",
+        &fs::read(out.join("run/truth.json")).unwrap(),
+    );
+    for o in manifest["outputs"].as_array().unwrap() {
+        let id = o["stream_id"].as_str().unwrap();
+        iqsim_testkit::assert_golden(
+            &format!("runtime/reference_{}", id.replace('.', "_")),
+            &fs::read(out.join(o["path"].as_str().unwrap())).unwrap(),
+        );
+    }
+    // Every resolved input and export is in the manifest.
+    assert_eq!(manifest["exports"].as_array().unwrap().len(), 9);
+    assert!(manifest.to_string().contains("consumer_knowledge"));
+    let replay = sim(&["replay", manifest_path.to_str().unwrap()]);
+    assert_eq!(
+        replay.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert!(
+        String::from_utf8(replay.stdout)
+            .unwrap()
+            .contains("replay ok, 2 outputs match")
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
