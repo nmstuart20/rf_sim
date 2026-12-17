@@ -28,12 +28,12 @@ fn scoped_duplicates_and_empty_channels() {
 [[platforms]]
 name = "p"
 position = { lat = 0, lon = 0, alt = "0 m ellipsoid" }
-mounts = [{ name = "m", antenna = "iso" }, { name = "m", antenna = "dipole" }]
+mounts = [{ name = "m", antenna = "isotropic" }, { name = "m", antenna = "isotropic" }]
 
 [[platforms]]
 name = "q"
 position = { lat = 1, lon = 1, alt = "0 m ellipsoid" }
-mounts = [{ name = "m", antenna = "iso" }]
+mounts = [{ name = "m", antenna = "isotropic" }]
 
 [[receivers]]
 name = "r"
@@ -234,8 +234,247 @@ fn iq_file_emitters() {
 }
 
 #[test]
+fn behaviors_and_their_tables() {
+    let platform =
+        "[[platforms]]\nname = \"p\"\nposition = { lat = 0, lon = 0, alt = \"0 m ellipsoid\" }\n";
+    let emitter = |name: &str, behavior: &str, waveform: &str, tables: &str| {
+        format!(
+            "[[emitters]]\nname = \"{name}\"\nplatform = \"p\"\nfrequency = \"1 GHz\"\npower = \"0 dBm\"\nbehavior = \"{behavior}\"\nwaveform = \"{waveform}\"\n{tables}\n"
+        )
+    };
+    let clean = format!(
+        "{platform}{}{}[truth]\nstate_interval = \"10 ms\"\n",
+        emitter(
+            "radar",
+            "periodic",
+            "pulse",
+            "pulse = { width = \"1 us\", rise = \"50 ns\", fall = \"0 s\" }\nperiodic = { interval = \"2.5 ms\", start = \"1 ms\" }"
+        ),
+        emitter(
+            "echo",
+            "responder",
+            "pulse",
+            "pulse = { width = \"450 ns\" }\nresponder = { source = \"radar\", delay = \"3 us\", sensitivity = \"-74 dBm\" }"
+        ),
+    );
+    assert!(errors(&clean).is_empty(), "{:?}", errors(&clean));
+    let body = format!(
+        "{platform}{}{}{}{}{}{}{}{}{}[truth]\nstate_interval = \"0 s\"\n",
+        emitter("cw", "always_on", "cw", ""),
+        emitter("unknown", "blink", "cw", ""),
+        emitter(
+            "wrong",
+            "always_on",
+            "pulse",
+            "pulse = { width = \"1 us\" }"
+        ),
+        emitter("bare", "periodic", "pulse", ""),
+        emitter(
+            "bad",
+            "periodic",
+            "pulse",
+            "pulse = { width = \"0 s\", rise = \"1 us\", fall = \"-1 ns\" }\nperiodic = { interval = \"0 s\", start = \"-1 s\" }\nresponder = { source = \"cw\", delay = \"1 us\", sensitivity = \"0 dBm\" }"
+        ),
+        emitter(
+            "self",
+            "responder",
+            "pulse",
+            "pulse = { width = \"1 us\" }\nresponder = { source = \"self\", delay = \"-1 us\", sensitivity = \"0 dBm\" }"
+        ),
+        emitter(
+            "deaf",
+            "responder",
+            "pulse",
+            "pulse = { width = \"1 us\" }\nresponder = { source = \"cw\", delay = \"1 us\", sensitivity = \"0 dBm\" }\n[[emitters]]\nname = \"lost\"\nplatform = \"p\"\nfrequency = \"1 GHz\"\npower = \"0 dBm\"\nbehavior = \"responder\"\nwaveform = \"pulse\"\npulse = { width = \"1 us\" }\nresponder = { source = \"nobody\", delay = \"1 us\", sensitivity = \"0 dBm\" }"
+        ),
+        emitter(
+            "short",
+            "periodic",
+            "pulse",
+            "pulse = { width = \"20 ns\" }\nperiodic = { interval = \"1 ms\" }"
+        ),
+        emitter(
+            "slow",
+            "periodic",
+            "pulse",
+            "pulse = { width = \"5 ms\", rise = \"2 ms\", fall = \"2 ms\" }\nperiodic = { interval = \"10 ms\" }"
+        ),
+    );
+    let messages: Vec<String> = errors(&body).into_iter().map(|(_, _, m)| m).collect();
+    for needle in [
+        "emitter \"unknown\": unknown behavior \"blink\"",
+        "emitter \"wrong\": behavior \"always_on\" takes the waveform \"cw\" or \"iq_file\", not \"pulse\"",
+        "emitter \"bare\": waveform \"pulse\" needs a pulse table",
+        "emitter \"bare\": behavior \"periodic\" needs a periodic table",
+        "emitter \"bad\": a responder table needs behavior = \"responder\"",
+        "emitter \"bad\": pulse.width must be positive",
+        "emitter \"bad\": pulse.rise must be 0 to pulse.width and at most 1 ms",
+        "emitter \"bad\": pulse.fall must be 0 to 1 ms",
+        "emitter \"short\": pulse.width is shorter than the default 50 ns rise",
+        "emitter \"slow\": pulse.rise must be 0 to pulse.width and at most 1 ms",
+        "emitter \"slow\": pulse.fall must be 0 to 1 ms",
+        "emitter \"bad\": periodic.interval must be positive",
+        "emitter \"bad\": periodic.start cannot be negative",
+        "emitter \"bad\": responder.source \"cw\" does not emit pulses",
+        "emitter \"self\": responder.delay cannot be negative",
+        "emitter \"self\": a responder cannot answer itself",
+        "emitter \"deaf\": responder.source \"cw\" does not emit pulses",
+        "emitter \"lost\": responder.source \"nobody\" is not an emitter",
+        "truth.state_interval must be positive",
+    ] {
+        assert!(
+            messages.iter().any(|m| m.contains(needle)),
+            "missing {needle:?} in {messages:?}"
+        );
+    }
+    assert_eq!(messages.len(), 19, "{messages:#?}");
+}
+
+#[test]
+fn mode_ac_tables() {
+    let head = "[[antennas]]\nname = \"ctl\"\nkind = \"ssr\"\nbeamwidth = \"2.4 deg\"\nchannel = \"control\"\n\
+                [[platforms]]\nname = \"p\"\nposition = { lat = 0, lon = 0, alt = \"0 m ellipsoid\" }\n\
+                mounts = [{ name = \"m\", antenna = \"ctl\" }]\n";
+    let ssr = |name: &str, extra: &str, table: &str| {
+        format!(
+            "[[emitters]]\nname = \"{name}\"\nplatform = \"p\"\n{extra}frequency = \"1030 MHz\"\npower = \"60 dBm\"\nbehavior = \"ssr_interrogator\"\nwaveform = \"mode_ac_interrogation\"\n[emitters.ssr_interrogator]\n{table}\n"
+        )
+    };
+    let xpdr = |name: &str, freq: &str, table: &str| {
+        format!(
+            "[[emitters]]\nname = \"{name}\"\nplatform = \"p\"\nfrequency = \"{freq}\"\npower = \"54 dBm\"\nbehavior = \"mode_ac_transponder\"\nwaveform = \"mode_ac_reply\"\n[emitters.mode_ac_transponder]\n{table}\n"
+        )
+    };
+    let clean = format!(
+        "{head}{}{}",
+        ssr(
+            "ssr",
+            "mount = \"m\"\n",
+            "control_antenna = \"ctl\"\nprf = \"250 Hz\"\nstagger = [\"0 us\", \"-50 us\"]\njitter = \"10 us\"\ninterlace = [\"A\", \"A\", \"C\"]"
+        ),
+        xpdr(
+            "x",
+            "1090 MHz",
+            "squawk = \"7000\"\ninterrogators = [\"ssr\"]\nident = [{ at = \"1 s\" }]"
+        ),
+    );
+    assert!(errors(&clean).is_empty(), "{:?}", errors(&clean));
+    let body = format!(
+        "{head}{}{}{}{}{}",
+        // No mount, an unknown control antenna, a PRI shorter than an interrogation,
+        // negative jitter and scan period, edges too long.
+        ssr(
+            "bad_ssr",
+            "",
+            "control_antenna = \"nope\"\nprf = \"50 kHz\"\nscan_period = \"-1 s\"\nrise = \"1 us\"\nfall = \"1 us\""
+        ),
+        ssr(
+            "jittery",
+            "mount = \"m\"\n",
+            "control_antenna = \"ctl\"\nprf = \"1 kHz\"\njitter = \"-1 us\""
+        ),
+        // A malformed squawk, a non-interrogator, out-of-standard timings, a carrier
+        // beyond 1090 ± 3 MHz with the default 1 MHz spread, a short ident.
+        xpdr(
+            "bad_x",
+            "1092.5 MHz",
+            "squawk = \"7800\"\ninterrogators = [\"good_x\", \"ghost\"]\nreply_delay = \"4 us\"\nreply_jitter = \"60 ns\"\ndead_time = \"200 us\"\nsuppression = \"20 us\"\nident = [{ at = \"0 s\", duration = \"5 s\" }]\nrise = \"500 ns\"\nfall = \"500 ns\""
+        ),
+        xpdr(
+            "good_x",
+            "1090 MHz",
+            "squawk = \"1200\"\ncarrier_spread = \"3 MHz\""
+        ),
+        // A transponder table on the wrong behavior, and a transponder without one.
+        "[[emitters]]\nname = \"mixed\"\nplatform = \"p\"\nfrequency = \"1090 MHz\"\npower = \"0 dBm\"\nbehavior = \"mode_ac_transponder\"\nwaveform = \"pulse\"\n",
+    );
+    let messages: Vec<String> = errors(&body).into_iter().map(|(_, _, m)| m).collect();
+    for needle in [
+        "emitter \"bad_ssr\": ssr_interrogator needs the emitter's mount",
+        "emitter \"bad_ssr\": ssr_interrogator.control_antenna refers to unknown antenna \"nope\"",
+        "emitter \"bad_ssr\": ssr_interrogator.scan_period must be positive",
+        "emitter \"bad_ssr\": ssr_interrogator: the shortest interval",
+        "emitter \"bad_ssr\": ssr_interrogator: rise + fall must be at most 1600 ns",
+        "emitter \"jittery\": ssr_interrogator.jitter cannot be negative",
+        "emitter \"bad_x\": mode_ac_transponder.squawk must be four octal digits",
+        "emitter \"bad_x\": mode_ac_transponder: \"good_x\" is not an ssr_interrogator",
+        "emitter \"bad_x\": mode_ac_transponder: \"ghost\" is not an emitter",
+        "emitter \"bad_x\": mode_ac_transponder: reply_delay ± reply_jitter (defaults 3 µs, 50 ns) must stay within 2.5 to 3.5 µs",
+        "emitter \"bad_x\": mode_ac_transponder.reply_jitter must be 0 to 50 ns",
+        "emitter \"bad_x\": mode_ac_transponder.dead_time must be 0 to 125 µs",
+        "emitter \"bad_x\": mode_ac_transponder.suppression must be 25 to 45 µs",
+        "emitter \"bad_x\": mode_ac_transponder: the frequency ± carrier_spread",
+        "emitter \"bad_x\": mode_ac_transponder.ident: at cannot be negative and duration must be 15 to 30 s",
+        "emitter \"bad_x\": mode_ac_transponder: rise + fall must be at most 900 ns",
+        "emitter \"mixed\": behavior \"mode_ac_transponder\" takes the waveform \"mode_ac_reply\", not \"pulse\"",
+        "emitter \"mixed\": behavior \"mode_ac_transponder\" needs a mode_ac_transponder table",
+    ] {
+        assert!(
+            messages.iter().any(|m| m.contains(needle)),
+            "missing {needle:?} in {messages:#?}"
+        );
+    }
+    assert_eq!(messages.len(), 19, "{messages:#?}");
+
+    // Review findings: out-of-range values that used to pass lint (or panic in it).
+    let body = format!(
+        "{head}{}{}{}{}{}",
+        ssr(
+            "huge",
+            "mount = \"m\"\n",
+            "control_antenna = \"ctl\"\nprf = \"1 kHz\"\nstagger = [\"9223372036854775807 ps\"]\nrise = \"9223372036854775807 ps\""
+        ),
+        ssr(
+            "slow",
+            "mount = \"m\"\n",
+            "control_antenna = \"ctl\"\nprf = \"0.01 Hz\""
+        ),
+        ssr(
+            "uhf",
+            "mount = \"m\"\n",
+            "control_antenna = \"ctl\"\nprf = \"1 kHz\"\njitter = \"2 ms\""
+        )
+        .replace("1030 MHz", "915 MHz"),
+        xpdr(
+            "edge_x",
+            "1090 MHz",
+            "squawk = \"1200\"\nreply_delay = \"2.5 us\"\nmtl = \"0 W\"\nident = [{ at = \"9223372036854775807 ps\" }]"
+        ),
+        xpdr(
+            "fine_x",
+            "1090 MHz",
+            "squawk = \"1200\"\nreply_delay = \"2.55 us\"\nreply_jitter = \"50 ns\"\ninterrogators = []"
+        ),
+    );
+    let messages: Vec<String> = errors(&body).into_iter().map(|(_, _, m)| m).collect();
+    for needle in [
+        "emitter \"huge\": ssr_interrogator.stagger entries must be within ±1/prf",
+        "emitter \"huge\": ssr_interrogator: rise must be 0 to 1 µs",
+        "emitter \"huge\": ssr_interrogator: rise + fall must be at most 1600 ns",
+        "emitter \"slow\": ssr_interrogator.prf must be at least 0.1 Hz",
+        "emitter \"uhf\": ssr_interrogator: the frequency must be 1030 ± 0.2 MHz",
+        "emitter \"uhf\": ssr_interrogator.jitter must be at most 1/prf",
+        "emitter \"uhf\": ssr_interrogator: the shortest interval",
+        "emitter \"edge_x\": mode_ac_transponder: reply_delay ± reply_jitter",
+        "emitter \"edge_x\": mode_ac_transponder.mtl must be a positive power",
+        "emitter \"edge_x\": mode_ac_transponder.ident: at cannot be negative",
+    ] {
+        assert!(
+            messages.iter().any(|m| m.contains(needle)),
+            "missing {needle:?} in {messages:#?}"
+        );
+    }
+    assert_eq!(messages.len(), 10, "{messages:#?}");
+}
+
+#[test]
 fn examples_lint_clean() {
-    for name in ["minimal.toml", "iq_file.toml"] {
+    for name in [
+        "minimal.toml",
+        "iq_file.toml",
+        "behavior.toml",
+        "mode_ac.toml",
+    ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")
             .join(name);
@@ -356,4 +595,127 @@ duration = "5 s"
         assert!(messages.contains(&e), "missing {e:?} in {messages:#?}");
     }
     assert_eq!(messages.len(), expect.len(), "{messages:#?}");
+}
+
+#[test]
+fn antennas_mounts_and_airframes() {
+    let clean = r#"
+[[antennas]]
+name = "blade"
+kind = "blade"
+ground_radius = "1.5 m"
+[[antennas]]
+name = "ssr-sum"
+kind = "ssr"
+beamwidth = "2.4 deg"
+channel = "sum"
+[[antennas]]
+name = "dish"
+kind = "dish"
+diameter = "3 m"
+efficiency = 0.55
+polarization = "rhcp"
+[[antennas]]
+name = "pair"
+kind = "array"
+element = "isotropic"
+elements = [{ y = "-0.07 m" }, { y = "0.07 m", phase = "90 deg", gain = "-1 dB" }]
+[[antennas]]
+name = "measured"
+kind = "grid"
+path = "patterns/blade.pattern"
+[[platforms]]
+name = "ac"
+position = { lat = 0, lon = 0, alt = "3000 m MSL" }
+mounts = [
+  { name = "belly", antenna = "blade", lever_arm = { x = "2 m", z = "2 m" } },
+  { name = "top", antenna = "isotropic", orientation = { roll = "180 deg" } },
+]
+[platforms.airframe]
+fuselage = { radius = "2 m", front = { x = "15 m" }, back = { x = "-15 m" } }
+plates = [{ corners = [{ x = "2 m", y = "1.8 m" }, { x = "-2 m", y = "1.8 m" }, { x = "-3 m", y = "18 m" }, { x = "0 m", y = "18 m" }] }]
+shadow_loss = "25 dB"
+[[platforms]]
+name = "site"
+position = { lat = 0, lon = 0.1, alt = "0 m MSL" }
+mounts = [{ name = "mast", antenna = "ssr-sum", orientation = { pitch = "90 deg" } }]
+airframe = { path = "airframes/ground.toml" }
+"#;
+    let found = errors(clean);
+    assert!(found.is_empty(), "{found:?}");
+
+    let bad = r#"
+[[antennas]]
+name = "isotropic"
+kind = "isotropic"
+[[antennas]]
+name = "m"
+kind = "monopole"
+beamwidth = "3 deg"
+[[antennas]]
+name = "d"
+kind = "dish"
+diameter = "0 m"
+efficiency = 1.5
+[[antennas]]
+name = "a"
+kind = "array"
+element = "a"
+elements = [{ x = "1 m" }]
+[[antennas]]
+name = "s"
+kind = "ssr"
+beamwidth = "3 deg"
+elevation_peak = "-10 deg"
+[[platforms]]
+name = "p"
+position = { lat = 0, lon = 0, alt = "0 m MSL" }
+mounts = [{ name = "x", antenna = "nope", lever_arm = { x = "2 km" } }]
+airframe = { path = "f.toml", shadow_loss = "3 dB" }
+[[platforms]]
+name = "q"
+position = { lat = 0, lon = 0, alt = "0 m MSL" }
+airframe = { plates = [{ corners = [{ x = "1 m" }, { y = "1 m" }] }], shadow_loss = "-1 dB" }
+"#;
+    let m: Vec<String> = errors(bad).into_iter().map(|(_, _, m)| m).collect();
+    let want = [
+        "\"isotropic\" is a built-in antenna; choose another name",
+        "antenna \"m\": a monopole antenna needs `height`",
+        "antenna \"m\": `beamwidth` does not apply to a monopole antenna",
+        "antenna \"d\": `diameter` must be in (0, 1000 m]",
+        "antenna \"d\": `efficiency` must be in (0, 1]",
+        "antenna \"a\": the array element \"a\" is itself an array",
+        "antenna \"s\": need −30° ≤ elevation_cutoff < elevation_peak < 60° (got -5° and -10°)",
+        "mount \"x\" of platform \"p\" refers to unknown antenna \"nope\" (define it in [[antennas]] or use \"isotropic\")",
+        "mount \"x\" of platform \"p\": lever_arm: each coordinate must be within ±1000 m",
+        "platform \"p\": an airframe has either `path` or inline fields, not both",
+        "platform \"q\": a plate needs at least 3 corners",
+        "platform \"q\": `shadow_loss` must be in [0 dB, 200 dB]",
+    ];
+    for w in want {
+        assert!(m.iter().any(|x| x == w), "missing {w:?} in {m:#?}");
+    }
+    assert_eq!(m.len(), want.len(), "{m:#?}");
+}
+
+#[test]
+fn airframe_files() {
+    let a = iqsim_scenario::parse_airframe(
+        "fuselage = { radius = \"2 m\", front = { x = \"15 m\" }, back = { x = \"-15 m\" } }\n",
+    )
+    .unwrap();
+    assert!(iqsim_scenario::validate_airframe_file(&a).is_empty());
+    let a = iqsim_scenario::parse_airframe("path = \"x.toml\"\n").unwrap();
+    let m: Vec<String> = iqsim_scenario::validate_airframe_file(&a)
+        .into_iter()
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(
+        m,
+        [
+            "an airframe file cannot name another file (`path`)",
+            "the airframe file: an airframe needs a `fuselage` or `plates`"
+        ]
+    );
+    assert!(iqsim_scenario::parse_airframe("wings = 2\n").is_err());
 }

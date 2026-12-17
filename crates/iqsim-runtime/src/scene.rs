@@ -8,10 +8,13 @@
 //! Model, per emitter → receiver path ([`crate::geometry`] has the details):
 //!
 //! - Light time in ECI at every evaluated receive instant, with the transmitter at the
-//!   retarded instant (Earth rotation, Sagnac and both motions included). Platform
-//!   origins stand in for antenna phase centres until prompt 10, and antennas are
-//!   isotropic: the voltage at the target's reference plane is
-//!   `|v| = √(P_t·R₀)·λ/(4π·c·τ)` (Friis with unit gains, 50 Ω RMS).
+//!   retarded instant (Earth rotation, Sagnac and both motions included), between the
+//!   two antennas' phase centres (prompt 10: [`iqsim_geo::Mounted`] at each mount's
+//!   lever arm). The voltage at the target's reference plane is
+//!   `|v| = √(P_t·R₀)·λ/(4π·c·τ)·|c|` (Friis, 50 Ω RMS), with `c` the path's complex
+//!   antenna gain (patterns, polarization, blockage; [`LinkAntennas`]), whose phase
+//!   joins the carrier phase. A path whose mounts are both the isotropic platform
+//!   origin without an airframe is computed exactly as before prompt 10.
 //! - Delay, phase, waveform coordinate and amplitude polynomials are fitted per block
 //!   on Chebyshev–Lobatto nodes and checked against the exact model, split at
 //!   trajectory knots and refined until they meet the budgets ([`fit_path`]). A block
@@ -39,17 +42,21 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use iqsim_antenna::link::LinkAntennas;
+use iqsim_behavior::Emission;
 use iqsim_core::amplitude::rms_volts;
 use iqsim_core::wide::U128;
 use iqsim_core::{
-    AmplitudeError, BlockSpec, ClockMap, DelayPoly, Headroom, NumericError, OffsetFrequency,
-    ResponseError, ResponseSpec, SampleIndex, SampleRate, TapKind, TapResponse, TargetScale,
-    TimeError, TruthDuration, TruthTime,
+    AcqInstant, AmplitudeError, BlockSpec, ClockMap, DelayPoly, Headroom, NumericError,
+    OffsetFrequency, ResponseError, ResponseSpec, SampleIndex, SampleRate, TapKind, TapResponse,
+    TargetScale, TimeError, TruthDuration, TruthTime,
 };
 use iqsim_geo::trajectory::Lookback;
-use iqsim_geo::{Ecef, Quat, SPEED_OF_LIGHT_M_S, Static, Trajectory};
+use iqsim_geo::{Ecef, Mounted, Quat, SPEED_OF_LIGHT_M_S, Static, Trajectory};
 use iqsim_render::FARROW_LEBESGUE;
 use iqsim_waveform::continuous::source_response;
+
+use crate::antenna::MountPlan;
 use iqsim_waveform::{
     BuiltEdgeTable, ContinuousError, ContinuousSource, EdgeError, EdgeShape, EdgeTableKey,
     EndPolicy, ResampleKernel, ResampleKey, SourceTimeline, build_edge_table,
@@ -62,7 +69,8 @@ use iqsim_worklist::{
 };
 
 use crate::geometry::{
-    CoordModel, FitError, PathFit, PathGeometry, PathModel, Segment, doppler_tolerance_hz, fit_path,
+    Boundary, CoordModel, FitError, PathFit, PathGeometry, PathModel, Segment,
+    doppler_tolerance_hz, fit_path,
 };
 
 /// A continuous source shared by every target and block that reads it. Reads are pure
@@ -139,6 +147,17 @@ pub enum StaticWaveform {
         /// Pulses, sorted by start.
         pulses: Vec<PulseSpec>,
     },
+    /// Emissions scheduled by the behavior engine for this entity, handed to each
+    /// block by [`SceneBuilder::build_block_with`] (prompt 11). Each emission keeps
+    /// its own carrier and power; the carrier must be the emitter's, and the power
+    /// scales the pulse amplitudes by `√(P_emission / P_emitter)`.
+    Scheduled {
+        /// The emitting entity's id.
+        entity: u32,
+        /// Which of the entity's antennas ([`iqsim_behavior::Emission::channel`]):
+        /// the link renders only that channel's emissions.
+        channel: u16,
+    },
 }
 
 /// A fixed emitter (see [`StaticScene`]).
@@ -169,6 +188,9 @@ pub struct StaticScene {
 pub struct SceneEmitter {
     /// The transmitter's motion (platform origin).
     pub trajectory: Arc<dyn Trajectory>,
+    /// The transmit antenna's mount ([`MountPlan::origin`] for an isotropic antenna at
+    /// the platform origin).
+    pub mount: MountPlan,
     /// Carrier frequency, µHz.
     pub carrier_uhz: i64,
     /// Transmit power (pulse peak or CW), W.
@@ -182,6 +204,8 @@ pub struct SceneEmitter {
 pub struct Scene {
     /// The receiver's motion (platform origin).
     pub receiver: Arc<dyn Trajectory>,
+    /// The receive antenna's mount.
+    pub receiver_mount: MountPlan,
     /// Emitters, in a fixed order.
     pub emitters: Vec<SceneEmitter>,
 }
@@ -194,11 +218,13 @@ impl From<&StaticScene> for Scene {
     fn from(s: &StaticScene) -> Self {
         Self {
             receiver: fixed(s.receiver),
+            receiver_mount: MountPlan::origin(),
             emitters: s
                 .emitters
                 .iter()
                 .map(|e| SceneEmitter {
                     trajectory: fixed(e.position),
+                    mount: MountPlan::origin(),
                     carrier_uhz: e.carrier_uhz,
                     power_w: e.power_w,
                     waveform: e.waveform.clone(),
@@ -265,6 +291,13 @@ pub enum SceneError {
         /// Emitter index.
         index: usize,
     },
+    /// A path's antenna pattern could not be built at its carrier.
+    Antenna {
+        /// Emitter index.
+        index: usize,
+        /// What failed.
+        message: String,
+    },
     /// A continuous source could not be prepared or filtered.
     Continuous(ContinuousError),
     /// A block's stage-1 window would exceed `MAX_WINDOW_LEN` points (use shorter
@@ -304,6 +337,7 @@ impl fmt::Display for SceneError {
                 f.write_str("waveform coordinate outside ±2^30 samples (rebase the source)")
             }
             Self::Emitter { index } => write!(f, "emitter {index} is invalid"),
+            Self::Antenna { index, message } => write!(f, "emitter {index}: {message}"),
             Self::Continuous(e) => e.fmt(f),
             Self::WindowTooLong { index, points } => write!(
                 f,
@@ -359,10 +393,27 @@ enum LinkWave {
         emission: TruthTime,
         pulses: Vec<PulseShape>,
     },
+    Scheduled {
+        entity: u32,
+        channel: u16,
+        power_w: f64,
+    },
+}
+
+/// One block's pulses of a pulsed link: the coordinate origin and the pulses relative
+/// to it, sorted by start.
+struct BlockPulses {
+    origin: TruthTime,
+    pulses: Vec<PulseShape>,
 }
 
 struct Link {
     geometry: PathGeometry,
+    /// The antennas; `None` when both ends are the isotropic platform origin without
+    /// an airframe (the gain is exactly 1).
+    antennas: Option<LinkAntennas>,
+    /// Effective parameter changes (none are produced yet).
+    boundaries: Vec<Boundary>,
     carrier_uhz: i64,
     /// Amplitude × range, V·m.
     volts_m: f64,
@@ -445,6 +496,14 @@ fn coord_of(seg: &Segment, j: u64) -> Result<i128, SceneError> {
 ///
 /// The whole-sample quotient and the remainder are split before the shift, so no
 /// intermediate exceeds i128: |ps·num| < 2¹¹¹, and the remainder times 2³² < 2¹⁰⁴.
+/// Greatest common divisor (Euclid).
+fn gcd(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
 fn ps_to_coord(ps: i64, rate: SampleRate) -> Result<i64, SceneError> {
     let n = i128::from(ps) * i128::from(rate.num());
     let d = i128::from(rate.den()) * 1_000_000_000_000;
@@ -553,14 +612,43 @@ impl<'c> SceneBuilder<'c> {
                         pulses: built,
                     }
                 }
-            };
-            let tx: Arc<dyn Trajectory> =
-                Arc::new(Lookback::new(Arc::clone(&e.trajectory), LOOKBACK)?);
-            links.push(Link {
-                geometry: PathGeometry {
-                    rx: Arc::clone(&scene.receiver),
-                    tx,
+                StaticWaveform::Scheduled { entity, channel } => LinkWave::Scheduled {
+                    entity: *entity,
+                    channel: *channel,
+                    power_w: e.power_w,
                 },
+            };
+            // Phase centres and antennas (prompt 10). Two origin mounts keep the exact
+            // prompt 9 path: no wrapper, no gain.
+            let plain = e.mount.is_origin() && scene.receiver_mount.is_origin();
+            let (rx_traj, tx_inner, antennas): (Arc<dyn Trajectory>, Arc<dyn Trajectory>, _) =
+                if plain {
+                    (Arc::clone(&scene.receiver), Arc::clone(&e.trajectory), None)
+                } else {
+                    let antenna_err = |message: String| SceneError::Antenna { index: i, message };
+                    let link = LinkAntennas {
+                        tx: e.mount.installation(carrier_hz).map_err(antenna_err)?,
+                        rx: scene
+                            .receiver_mount
+                            .installation(carrier_hz)
+                            .map_err(antenna_err)?,
+                    };
+                    let rx: Arc<dyn Trajectory> = Arc::new(Mounted::new(
+                        Arc::clone(&scene.receiver),
+                        scene.receiver_mount.lever_arm_body_m,
+                    )?);
+                    let tx: Arc<dyn Trajectory> = Arc::new(Mounted::new(
+                        Arc::clone(&e.trajectory),
+                        e.mount.lever_arm_body_m,
+                    )?);
+                    let antennas = (!link.is_trivial()).then_some(link);
+                    (rx, tx, antennas)
+                };
+            let tx: Arc<dyn Trajectory> = Arc::new(Lookback::new(tx_inner, LOOKBACK)?);
+            links.push(Link {
+                geometry: PathGeometry { rx: rx_traj, tx },
+                antennas,
+                boundaries: Vec::new(),
                 carrier_uhz: e.carrier_uhz,
                 volts_m,
                 offset_uhz,
@@ -585,7 +673,7 @@ impl<'c> SceneBuilder<'c> {
         };
         for link in &builder.links {
             match &link.wave {
-                LinkWave::Cw => {}
+                LinkWave::Cw | LinkWave::Scheduled { .. } => {}
                 LinkWave::Continuous(c) => {
                     builder.kernel(&c.phi, link.offset_uhz)?;
                 }
@@ -668,7 +756,9 @@ impl<'c> SceneBuilder<'c> {
         self.links.get(index).map(|l| &l.geometry)
     }
 
-    fn model<'a>(&'a self, link: &'a Link) -> PathModel<'a> {
+    /// The fit model of `link`; `origin` is a scheduled link's coordinate origin in
+    /// the block being built (the epoch when absent).
+    fn model<'a>(&'a self, link: &'a Link, origin: Option<TruthTime>) -> PathModel<'a> {
         let coord = match &link.wave {
             LinkWave::Cw => None,
             LinkWave::Continuous(c) => Some(CoordModel {
@@ -678,6 +768,10 @@ impl<'c> SceneBuilder<'c> {
             LinkWave::Pulses { emission, .. } => Some(CoordModel {
                 rate: self.rate,
                 origin: *emission,
+            }),
+            LinkWave::Scheduled { .. } => Some(CoordModel {
+                rate: self.rate,
+                origin: origin.unwrap_or(TruthTime::EPOCH),
             }),
         };
         let cw = matches!(link.wave, LinkWave::Cw);
@@ -692,29 +786,188 @@ impl<'c> SceneBuilder<'c> {
             fold: cw.then_some(&self.response),
             filtered: (!cw).then_some((&self.response, self.doppler_tol_hz)),
             volts_m: link.volts_m,
+            antennas: link.antennas.as_ref(),
+            boundaries: &link.boundaries,
         }
     }
 
+    /// The fit model of emitter `index`'s path (for validation against
+    /// [`PathModel::exact`]).
+    pub fn path_model(&self, index: usize) -> Option<PathModel<'_>> {
+        self.links.get(index).map(|l| self.model(l, None))
+    }
+
+    /// The ClockMap of this target.
+    pub fn clock(&self) -> &dyn ClockMap {
+        self.clock
+    }
+
+    /// The antennas of emitter `index`'s path (`None`: isotropic platform origins).
+    pub fn link_antennas(&self, index: usize) -> Option<&LinkAntennas> {
+        self.links.get(index).and_then(|l| l.antennas.as_ref())
+    }
+
     /// Builds the work list of block `b`: fits every path, culls segments below the
-    /// threshold, proves headroom and validates the result.
+    /// threshold, proves headroom and validates the result. Scheduled emitters are
+    /// silent (see [`Self::build_block_with`]).
     pub fn build_block(&self, b: u64) -> Result<BlockWorkList, SceneError> {
         self.build_block_logged(b).map(|(w, _)| w)
     }
 
     /// [`build_block`](Self::build_block), also returning the block's fit log.
     pub fn build_block_logged(&self, b: u64) -> Result<(BlockWorkList, BlockLog), SceneError> {
+        self.build_block_with(b, &[])
+    }
+
+    /// The truth-time interval `[first acquisition, last acquisition]` of block `b`.
+    pub fn block_span(&self, b: u64) -> Result<(AcqInstant, AcqInstant), SceneError> {
+        let block = self.blocks.block(b)?;
+        let first = self.clock.instant(block.start())?;
+        let last = self
+            .clock
+            .instant(block.start().checked_add(block.len() - 1)?)?;
+        Ok((first, last))
+    }
+
+    /// The waveform-coordinate origin of every scheduled link in block `b`: the block's
+    /// first acquisition, floored to the grid where truth time is a whole number of
+    /// samples (contracts §16.2).
+    ///
+    /// Review fix: the origin used to be the earliest emission handed to the block, so
+    /// a pulse's floored Q32.32 coordinate could depend on which other emissions were
+    /// in the set. Now it depends only on the block, and on the sample grid the floored
+    /// offset of an emission is the same in every block. A rate whose grid is longer
+    /// than 2²⁰ samples falls back to the first acquisition itself.
+    fn scheduled_origin(&self, b: u64) -> Result<TruthTime, SceneError> {
+        let (first, _) = self.block_span(b)?;
+        let t = first.ps().as_ps();
+        let num = u128::from(self.rate.num());
+        let per_ps = u128::from(self.rate.den()) * 1_000_000_000_000;
+        let g = gcd(num, per_ps);
+        let (period_ps, period_samples) = (per_ps / g, num / g);
+        if period_samples > 1 << 20 {
+            return Ok(TruthTime::from_ps(t));
+        }
+        // period_ps = period_samples / rate ≤ 2²⁰ s at a rate ≥ 1 S/s: fits i64.
+        let p = i64::try_from(period_ps).map_err(|_| SceneError::CoordinateRange)?;
+        Ok(TruthTime::from_ps(t.div_euclid(p) * p))
+    }
+
+    /// One block's pulses of every scheduled link, from the emissions handed to it.
+    fn scheduled_pulses(
+        &self,
+        b: u64,
+        emissions: &[Arc<Emission>],
+    ) -> Result<Vec<Option<BlockPulses>>, SceneError> {
+        let mut out = Vec::with_capacity(self.links.len());
+        let mut block_origin = None;
+        for (i, link) in self.links.iter().enumerate() {
+            let wave = match &link.wave {
+                LinkWave::Pulses { emission, pulses } => Some(BlockPulses {
+                    origin: *emission,
+                    pulses: pulses.clone(),
+                }),
+                LinkWave::Scheduled {
+                    entity,
+                    channel,
+                    power_w,
+                } => {
+                    let mine: Vec<&Arc<Emission>> = emissions
+                        .iter()
+                        .filter(|e| e.emitter.0 == *entity && e.channel == *channel)
+                        .collect();
+                    if mine.is_empty() {
+                        None
+                    } else {
+                        let origin = match block_origin {
+                            Some(o) => o,
+                            None => *block_origin.insert(self.scheduled_origin(b)?),
+                        };
+                        {
+                            let mut pulses = Vec::new();
+                            for e in mine {
+                                if e.carrier_uhz != link.carrier_uhz {
+                                    return Err(SceneError::Emitter { index: i });
+                                }
+                                let scale = if e.power_w == *power_w {
+                                    1.0
+                                } else if *power_w > 0.0 {
+                                    libm::sqrt(e.power_w / power_w)
+                                } else {
+                                    return Err(SceneError::Emitter { index: i });
+                                };
+                                let shift = e
+                                    .time
+                                    .checked_since(origin)
+                                    .map_err(SceneError::Time)?
+                                    .as_ps();
+                                let at = |ps: i64| {
+                                    shift
+                                        .checked_add(ps)
+                                        .ok_or(SceneError::CoordinateRange)
+                                        .and_then(|v| ps_to_coord(v, self.rate))
+                                };
+                                for p in &e.pulses {
+                                    let amplitude = (f64::from(p.amplitude) * scale) as f32;
+                                    if !(amplitude.is_finite()
+                                        && amplitude.abs() <= iqsim_worklist::MAX_PULSE_AMPLITUDE)
+                                    {
+                                        return Err(SceneError::Emitter { index: i });
+                                    }
+                                    pulses.push(PulseShape {
+                                        start: at(p.start_ps)?,
+                                        fall_start: at(p.fall_start_ps)?,
+                                        amplitude,
+                                        rise_ps: p.rise_ps,
+                                        fall_ps: p.fall_ps,
+                                    });
+                                }
+                            }
+                            // Stable: equal starts keep emission order.
+                            pulses.sort_by_key(|p| p.start);
+                            Some(BlockPulses { origin, pulses })
+                        }
+                    }
+                }
+                LinkWave::Cw | LinkWave::Continuous(_) => None,
+            };
+            out.push(wave);
+        }
+        Ok(out)
+    }
+
+    /// [`build_block_logged`](Self::build_block_logged) with the behavior engine's
+    /// emissions for this block (contracts §16.2): every scheduled link renders the
+    /// emissions of its entity. A scheduled link with no emission in the block is not
+    /// fitted (its log entry has no segments).
+    pub fn build_block_with(
+        &self,
+        b: u64,
+        emissions: &[Arc<Emission>],
+    ) -> Result<(BlockWorkList, BlockLog), SceneError> {
         let block = self.blocks.block(b)?;
         let n0 = block.start();
         let len = block.len();
+        let waves = self.scheduled_pulses(b, emissions)?;
         let mut fits = Vec::with_capacity(self.links.len());
         for (i, link) in self.links.iter().enumerate() {
-            let fit = fit_path(&self.model(link), self.clock, n0, len).map_err(|error| {
-                SceneError::Fit {
-                    index: i,
-                    block: b,
-                    error,
-                }
-            })?;
+            if matches!(link.wave, LinkWave::Scheduled { .. }) && waves[i].is_none() {
+                fits.push(PathFit {
+                    segments: Vec::new(),
+                    splits: Vec::new(),
+                    v_ref: 0.0,
+                });
+                continue;
+            }
+            let origin = waves[i].as_ref().map(|w| w.origin);
+            let fit =
+                fit_path(&self.model(link, origin), self.clock, n0, len).map_err(|error| {
+                    SceneError::Fit {
+                        index: i,
+                        block: b,
+                        error,
+                    }
+                })?;
             fits.push(fit);
         }
 
@@ -753,7 +1006,10 @@ impl<'c> SceneBuilder<'c> {
                         };
                         (p.peak_env, Some(Err(p.window)), p.origin, true)
                     }
-                    LinkWave::Pulses { pulses, .. } => {
+                    LinkWave::Pulses { .. } | LinkWave::Scheduled { .. } => {
+                        let Some(BlockPulses { pulses, .. }) = &waves[source] else {
+                            continue;
+                        };
                         // The coordinate is non-decreasing, so the segment's ends bound
                         // it.
                         let lo = coord_of(seg, 0)?;
@@ -957,7 +1213,7 @@ impl<'c> SceneBuilder<'c> {
             // fix: the fitted one can fall short by up to the fit residual).
             if keep > 0 {
                 let w = self
-                    .model(link)
+                    .model(link, None)
                     .exact_coord(self.clock, n0.checked_add(keep - 1)?)
                     .map_err(|error| SceneError::Fit {
                         index: i,

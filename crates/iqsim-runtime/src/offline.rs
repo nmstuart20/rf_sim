@@ -12,13 +12,15 @@
 //! Consumer files hold only samples and SigMF core metadata. The manifest and the truth
 //! record never go into `consumer/`.
 //!
-//! # Pipeline, per stream
+//! # Pipeline, block by block ([`Pipeline`])
 //!
-//! Work list for block b (light-time geometry fit, [`crate::geometry`]) → CPU render into zeroed i64 accumulators → the
-//! complete sum goes once through the virtual-receiver chain ([`ReceiverChannelState`])
-//! or, for an antenna port, the [`PortConverter`] → every SigMF sink of the stream.
-//! Blocks run in order. The last block is rendered whole and truncated to the stream's
-//! sample count before the chain sees it.
+//! Behavior advances to the block's horizon at the commit boundary; then, per stream,
+//! work list for block b with the emissions that reach it (light-time geometry fit,
+//! [`crate::geometry`]) → CPU render into zeroed i64 accumulators → the complete sum
+//! goes once through the virtual-receiver chain ([`ReceiverChannelState`]) or, for an
+//! antenna port, the [`iqsim_receiver::PortConverter`] → every SigMF sink of the stream. Blocks run in
+//! order. The last block is rendered whole and truncated to the stream's sample count
+//! before the chain sees it.
 //!
 //! # Replay
 //!
@@ -41,24 +43,24 @@ use iqsim_contracts::{
     canonical_sha256, sha256_hex,
 };
 use iqsim_core::{
-    BlockSpec, ClockMap, IdealTimestampClock, NUMERIC_CONTRACT_VERSION, SampleIndex, TapKind,
+    AcqInstant, ClockMap, IdealTimestampClock, NUMERIC_CONTRACT_VERSION, SampleIndex, TapKind,
     TapResponse, TimestampClock,
 };
 use iqsim_geo::trajectory::Lookback;
 use iqsim_io::IoError;
 use iqsim_io::sigmf::{CheckedSampleSink, SampleFormat, SigmfCapture, SigmfGlobal, SigmfWriter};
-use iqsim_receiver::{
-    ChainError, OutputFormat, PortConverter, PortError, ReceiverChannelState, Samples,
-};
-use iqsim_render::{Backend, CpuBackend, RenderError};
+use iqsim_receiver::{ChainError, OutputFormat, PortError, ReceiverChannelState, Samples};
+use iqsim_render::{CpuBackend, RenderError};
 use serde_json::{Value, json};
 
 use crate::geometry::{PathGeometry, Residuals};
+use crate::pipeline::{Pipeline, PipelineResult};
 use crate::plan::{
     ResolveError, ResolvedGeoid, ResolvedScenario, RunPlan, StreamPlan, resolution_warnings,
     resolve,
 };
-use crate::scene::{SceneBuilder, SceneError};
+use crate::scene::SceneError;
+use iqsim_behavior::{CommandAction, EngineError, EntityId, EventId, Outcome, StateValue};
 
 /// A failed run or replay.
 #[derive(Debug)]
@@ -79,6 +81,8 @@ pub enum RunError {
     Io(String),
     /// Replay rejected the manifest or found different output.
     Replay(String),
+    /// The behavior engine failed.
+    Behavior(EngineError),
 }
 
 impl fmt::Display for RunError {
@@ -92,6 +96,7 @@ impl fmt::Display for RunError {
             Self::Port(e) => write!(f, "antenna-port output failed: {e}"),
             Self::Io(e) => f.write_str(e),
             Self::Replay(e) => write!(f, "replay rejected: {e}"),
+            Self::Behavior(e) => write!(f, "behavior failed: {e}"),
         }
     }
 }
@@ -195,61 +200,12 @@ pub struct PathFitSummary {
     pub residuals: Residuals,
     /// Every split: (block, block-local sample, reason, residuals of a refined interval).
     pub splits: Vec<(u64, u64, &'static str, Option<Residuals>)>,
+    /// Smallest and largest per-block V_ref (contracts §2), volts.
+    pub v_ref_range: Option<(f64, f64)>,
 }
 
 /// Per stream id, one [`PathFitSummary`] per emitter (in emitter order).
 pub type GeometryLog = BTreeMap<String, Vec<PathFitSummary>>;
-
-/// Output samples of one stream after the chain or port conversion, written to sinks
-/// as they come. Returns the ADC clip count and the stream's fit summaries.
-fn render_stream(
-    plan: &StreamPlan,
-    backend: &CpuBackend,
-    emit: &mut dyn FnMut(&Samples) -> Result<(), RunError>,
-) -> Result<(u64, Vec<PathFitSummary>), RunError> {
-    let r = &plan.resolved;
-    let blocks = BlockSpec::new(r.block_len).map_err(SceneError::Time)?;
-    let builder = SceneBuilder::new(&plan.scene, &plan.target, &plan.clock, blocks)?
-        .with_sample_limit(r.sample_count);
-    let mut chain = match plan.chain {
-        Some(c) => Some(ReceiverChannelState::new(c)?),
-        None => None,
-    };
-    let port = PortConverter::new(plan.format);
-    let total = r.sample_count;
-    let nblocks = total.div_ceil(r.block_len);
-    let mut summaries = vec![PathFitSummary::default(); plan.scene.emitters.len()];
-    for b in 0..nblocks {
-        let (work, log) = builder.build_block_logged(b)?;
-        for p in &log.paths {
-            let sum = &mut summaries[p.link];
-            sum.blocks += 1;
-            sum.segments += p.fit.segments.len() as u64;
-            sum.residuals = sum.residuals.max(p.fit.residuals());
-            sum.splits.extend(
-                p.fit
-                    .splits
-                    .iter()
-                    .map(|s| (b, s.at, s.reason.name(), s.residuals)),
-            );
-        }
-        let mut acc = vec![0_i64; 2 * work.len as usize];
-        backend.render(&work, &mut acc)?;
-        let first = b * r.block_len;
-        let take = (total - first).min(r.block_len);
-        acc.truncate(2 * take as usize);
-        let samples = match &mut chain {
-            Some(state) => {
-                state
-                    .process(b, SampleIndex::new(first), &acc, &plan.clock)?
-                    .samples
-            }
-            None => port.convert(&acc)?,
-        };
-        emit(&samples)?;
-    }
-    Ok((chain.map_or(0, |c| c.clipped_total()), summaries))
-}
 
 fn sigmf_format(f: OutputFormat) -> SampleFormat {
     match f {
@@ -275,15 +231,17 @@ fn tap_name(plan: &StreamPlan) -> &'static str {
 }
 
 /// Truth record schema (2 since prompt 9: light-time geometry, Doppler and the
-/// geometry-fit log).
-pub const TRUTH_SCHEMA_VERSION: u32 = 2;
+/// geometry-fit log; 3 since prompt 10: antenna gains, polarization, blockage, V_ref
+/// and the angular-step residual; 4 since prompt 11: the behavior section).
+pub const TRUTH_SCHEMA_VERSION: u32 = 4;
 
 /// The canonical truth record: per stream its index and time mapping; per stream and
 /// emitter the path at the stream's first sample (light-time range, range rate,
-/// Doppler, emission instant, delay, level) and the run's geometry-fit summary from
-/// `geometry` (worst residuals and every split). It is a privileged export (never in
-/// consumer files).
-pub fn truth_record(plan: &RunPlan, geometry: &GeometryLog) -> Result<Value, RunError> {
+/// Doppler, emission instant, delay, level) and the run's geometry-fit summary
+/// (worst residuals and every split); and the behavior section ([`behavior_record`]).
+/// It is a privileged export (never in consumer files).
+pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunError> {
+    let geometry = &run.geometry;
     let mut links = Vec::new();
     let mut streams = Vec::new();
     for s in &plan.streams {
@@ -326,23 +284,37 @@ pub fn truth_record(plan: &RunPlan, geometry: &GeometryLog) -> Result<Value, Run
             "effective_full_scale_volts": scale.full_scale_effective_volts(),
         }));
         let fits = geometry.get(&s.resolved.id);
-        for (i, (e, re)) in s
-            .scene
-            .emitters
-            .iter()
-            .zip(&plan.resolved.emitters)
-            .enumerate()
-        {
-            // The path at the stream's first sample (light time in ECI, contracts §14).
+        for (i, e) in s.scene.emitters.iter().enumerate() {
+            let re = &plan.resolved.emitters[plan.channels[i].0];
+            // The path at the stream's first sample (light time in ECI between the phase
+            // centres, contracts §14, §15).
+            let carrier_hz = e.carrier_uhz as f64 * 1e-6;
+            let rm = &s.scene.receiver_mount;
+            let mounted = |t: &Arc<dyn iqsim_geo::Trajectory>, l: iqsim_geo::Vec3| {
+                iqsim_geo::Mounted::new(Arc::clone(t), l).map_err(SceneError::Geo)
+            };
             let path = PathGeometry {
-                rx: Arc::clone(&s.scene.receiver),
+                rx: Arc::new(mounted(&s.scene.receiver, rm.lever_arm_body_m)?),
                 tx: Arc::new(
-                    Lookback::new(Arc::clone(&e.trajectory), iqsim_geo::MAX_LOOKBACK)
-                        .map_err(SceneError::Geo)?,
+                    Lookback::new(
+                        Arc::new(mounted(&e.trajectory, e.mount.lever_arm_body_m)?),
+                        iqsim_geo::MAX_LOOKBACK,
+                    )
+                    .map_err(SceneError::Geo)?,
                 ),
             };
             let lt = path.at(t0).map_err(SceneError::Geo)?;
-            let carrier_hz = e.carrier_uhz as f64 * 1e-6;
+            let antennas = if e.mount.is_origin() && rm.is_origin() {
+                None
+            } else {
+                let fail = |message: String| SceneError::Antenna { index: i, message };
+                Some(iqsim_antenna::link::LinkAntennas {
+                    tx: e.mount.installation(carrier_hz).map_err(fail)?,
+                    rx: rm.installation(carrier_hz).map_err(fail)?,
+                })
+            };
+            let link_gain = antennas.as_ref().map(|a| a.evaluate(&lt));
+            let antenna_power = link_gain.map_or(1.0, |g| g.gain.norm_sqr());
             let lambda = iqsim_geo::SPEED_OF_LIGHT_M_S / carrier_hz;
             let friis = lambda / (4.0 * core::f64::consts::PI * lt.range_m);
             let offset_hz = (e.carrier_uhz - t.center_uhz) as f64 * 1e-6;
@@ -351,7 +323,7 @@ pub fn truth_record(plan: &RunPlan, geometry: &GeometryLog) -> Result<Value, Run
             let delay_s = lt.tau_s;
             let mut link = json!({
                 "stream": s.resolved.id,
-                "emitter": re.name,
+                "emitter": plan.channel_name(i),
                 "range_m": lt.range_m,
                 "range_rate_m_s": lt.tau_rate * iqsim_geo::SPEED_OF_LIGHT_M_S,
                 "doppler_hz": doppler_hz,
@@ -360,9 +332,31 @@ pub fn truth_record(plan: &RunPlan, geometry: &GeometryLog) -> Result<Value, Run
                 "delay_render_samples": delay_s * rate_hz,
                 "carrier_offset_hz": offset_hz,
                 "response_gain": gain,
-                "power_at_target_w": e.power_w * (friis * friis) * (gain * gain),
+                "power_at_target_w": e.power_w * (friis * friis) * (gain * gain) * antenna_power,
             });
             let map = link.as_object_mut().expect("link is an object");
+            let db = |x: f64| 10.0 * libm::log10(x);
+            map.insert(
+                "antennas".to_owned(),
+                match link_gain {
+                    None => json!({
+                        "tx_mount": re.mount,
+                        "rx_mount": s.resolved.mount,
+                        "path_gain_db": 0.0,
+                    }),
+                    Some(g) => json!({
+                        "tx_mount": re.mount,
+                        "rx_mount": s.resolved.mount,
+                        "tx_gain_dbi": db(g.tx_gain),
+                        "rx_gain_dbi": db(g.rx_gain),
+                        "polarization_db": db(g.polarization),
+                        "tx_blocked": g.state.tx_blocked,
+                        "rx_blocked": g.state.rx_blocked,
+                        "path_gain_db": db(g.gain.norm_sqr()),
+                        "path_phase_rad": g.gain.arg(),
+                    }),
+                },
+            );
             if let Some(src) = &re.source {
                 // A wideband source has no single response gain: report the level of
                 // its reference (a full-scale or RMS tone) before band limiting, and
@@ -372,7 +366,7 @@ pub fn truth_record(plan: &RunPlan, geometry: &GeometryLog) -> Result<Value, Run
                 map.remove("power_at_target_w");
                 map.insert(
                     "reference_power_at_target_w".to_owned(),
-                    json!(e.power_w * (friis * friis)),
+                    json!(e.power_w * (friis * friis) * antenna_power),
                 );
                 map.insert(
                     "iq_file".to_owned(),
@@ -393,6 +387,7 @@ pub fn truth_record(plan: &RunPlan, geometry: &GeometryLog) -> Result<Value, Run
                         "phase_rad": r.phase_rad,
                         "coord_samples": r.coord_samples,
                         "amplitude_rel": r.amplitude_rel,
+                        "angular_step": r.angular_step,
                     })
                 };
                 map.insert(
@@ -401,6 +396,7 @@ pub fn truth_record(plan: &RunPlan, geometry: &GeometryLog) -> Result<Value, Run
                         "blocks": f.blocks,
                         "segments": f.segments,
                         "max_residuals": res(&f.residuals),
+                        "v_ref_volts": f.v_ref_range.map(|(lo, hi)| [lo, hi]),
                         "splits": f.splits.iter().map(|(b, at, why, r)| json!({
                             "block": b,
                             "sample": at,
@@ -413,38 +409,212 @@ pub fn truth_record(plan: &RunPlan, geometry: &GeometryLog) -> Result<Value, Run
             links.push(link);
         }
     }
-    Ok(json!({ "truth_schema_version": TRUTH_SCHEMA_VERSION, "streams": streams, "links": links }))
+    Ok(json!({
+        "truth_schema_version": TRUTH_SCHEMA_VERSION,
+        "streams": streams,
+        "links": links,
+        "behavior": behavior_record(plan, run)?,
+    }))
 }
 
-/// Renders every stream that has a sink. `make_sink` returns one sample sink per
-/// (stream, sink name); `finish` closes it and returns (relative path, count, hash).
+fn state_value(v: StateValue) -> Value {
+    match v {
+        StateValue::Bool(b) => json!(b),
+        StateValue::UInt(u) => json!(u),
+        StateValue::Int(i) => json!(i),
+    }
+}
+
+/// The behavior section of the truth record (contracts §16.5): the final commit
+/// boundary and behavior horizon, the entities, every emission with its pulses and
+/// cause, the causal links, arrivals at every stream (time and first sample index at or
+/// after it), receptions, admissions, applied commands and entity states.
+pub fn behavior_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunError> {
+    let log = &run.truth;
+    let name = |id: EntityId| {
+        run.entities
+            .get(&id.0)
+            .cloned()
+            .unwrap_or_else(|| format!("entity {}", id.0))
+    };
+    let event = |e: EventId| match e {
+        EventId::Entity { entity, seq } => json!({ "entity": name(entity), "seq": seq }),
+        EventId::Command(i) => json!({ "command": i.0 }),
+    };
+    let emissions: Vec<Value> = log
+        .emissions
+        .iter()
+        .map(|e| {
+            let mut v = json!({
+                "id": e.id.0,
+                "emitter": name(e.emitter),
+                "time_ps": e.time.as_ps(),
+                "carrier_uhz": e.carrier_uhz,
+                "power_w": e.power_w,
+                "pulses": e.pulses.iter().map(|p| json!({
+                    "start_ps": p.start_ps,
+                    "rise_ps": p.rise_ps,
+                    "fall_start_ps": p.fall_start_ps,
+                    "fall_ps": p.fall_ps,
+                    "amplitude": f64::from(p.amplitude),
+                })).collect::<Vec<_>>(),
+                "cause": {
+                    "event": event(e.cause.event),
+                    "event_kind": e.cause.event_kind,
+                    "trigger": e.cause.trigger.map(|t| t.0),
+                },
+            });
+            // An auxiliary antenna (an SSR's control pattern is channel 1); absent for
+            // the primary antenna, so earlier truth records are unchanged.
+            if e.channel != 0 {
+                v["channel"] = json!(e.channel);
+            }
+            v
+        })
+        .collect();
+    let causal: Vec<Value> = log
+        .emissions
+        .iter()
+        .filter_map(|e| {
+            e.cause.trigger.map(|t| {
+                json!({ "emission": e.id.0, "caused_by_emission": t.0, "via": event(e.cause.event) })
+            })
+        })
+        .collect();
+    let mut arrivals = Vec::with_capacity(log.arrivals.len());
+    for a in &log.arrivals {
+        let stream = &run.receivers[a.receiver.0];
+        let s = plan
+            .streams
+            .iter()
+            .find(|s| &s.resolved.id == stream)
+            .ok_or_else(|| RunError::Io(format!("unknown stream {stream}")))?;
+        let sample = s
+            .clock
+            .index_at_or_after(AcqInstant::from_truth_time(a.arrival))
+            .map_err(SceneError::Time)?;
+        arrivals.push(json!({
+            "emission": a.emission.0,
+            "stream": stream,
+            "first_pulse_arrival_ps": a.arrival.as_ps(),
+            "delay_s": a.delay_s,
+            "render_sample_index": sample.get(),
+        }));
+    }
+    let receptions: Vec<Value> = log
+        .receptions
+        .iter()
+        .map(|r| {
+            json!({
+                "emission": r.emission.0,
+                "listener": name(r.listener),
+                "arrival_ps": r.link.arrival.as_ps(),
+                "delay_s": r.link.delay_s,
+                "range_m": r.link.range_m,
+                "received_power_w": r.link.received_power_w,
+                "tx_gain": r.link.tx_gain,
+                "rx_gain": r.link.rx_gain,
+                "polarization": r.link.polarization,
+                "shadow": r.link.shadow,
+            })
+        })
+        .collect();
+    let admissions: Vec<Value> = log
+        .admissions
+        .iter()
+        .map(|a| {
+            json!({
+                "ingress": a.ingress.0,
+                "requested_ps": a.requested.as_ps(),
+                "effective_ps": a.effective.as_ps(),
+                "target": name(a.command.target),
+                "action": match a.command.action {
+                    CommandAction::SetEnabled(on) => json!({ "set_enabled": on }),
+                },
+                "outcome": match &a.outcome {
+                    Outcome::Accepted => json!("accepted"),
+                    Outcome::Rejected(why) => json!({ "rejected": why }),
+                },
+            })
+        })
+        .collect();
+    let applied: Vec<Value> = log
+        .applied
+        .iter()
+        .map(|a| json!({ "ingress": a.ingress.0, "time_ps": a.time.as_ps(), "target": name(a.target) }))
+        .collect();
+    let states: Vec<Value> = log
+        .states
+        .iter()
+        .map(|st| {
+            let values: serde_json::Map<String, Value> = st
+                .values
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), state_value(*v)))
+                .collect();
+            json!({
+                "time_ps": st.time.as_ps(),
+                "entity": name(st.entity),
+                "behavior": st.kind,
+                "values": values,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "commit_boundary_ps": run.commit_boundary.as_ps(),
+        "processed_ps": run.behavior_processed.as_ps(),
+        "state_interval_ps": plan.resolved.truth_state_interval_ps,
+        "entities": plan.resolved.emitters.iter().filter(|e| e.is_scheduled()).map(|e| json!({
+            "name": e.name,
+            "entity_id": e.entity_id,
+            "behavior": e.behavior,
+        })).collect::<Vec<_>>(),
+        "emissions": emissions,
+        "causal_links": causal,
+        "arrivals": arrivals,
+        "receptions": receptions,
+        "admissions": admissions,
+        "applied_commands": applied,
+        "states": states,
+    }))
+}
+
+/// Renders every stream that has a sink, block by block through the [`Pipeline`].
+/// `make_sink` returns one sample sink per (stream, sink name); `finish` closes it and
+/// returns (relative path, count, hash).
 fn render_all<S>(
     plan: &RunPlan,
     options: RunOptions,
     mut make_sink: impl FnMut(&StreamPlan, &str) -> Result<S, RunError>,
     mut write: impl FnMut(&mut S, &Samples) -> Result<(), RunError>,
     mut finish: impl FnMut(S) -> Result<(String, u64, String), RunError>,
-) -> Result<(Vec<OutputRecord>, GeometryLog), RunError> {
+) -> Result<(Vec<OutputRecord>, PipelineResult), RunError> {
     let backend = CpuBackend::new(options.threads.max(1));
-    let mut outputs = Vec::new();
-    let mut log = GeometryLog::new();
+    let mut pipeline = Pipeline::new(plan)?;
+    let mut sinks: Vec<Vec<(String, S)>> = Vec::with_capacity(plan.streams.len());
     for s in &plan.streams {
-        if s.resolved.sinks.is_empty() {
-            continue;
-        }
-        let mut sinks = Vec::new();
+        let mut v = Vec::new();
         for name in &s.resolved.sinks {
-            sinks.push((name.clone(), make_sink(s, name)?));
+            v.push((name.clone(), make_sink(s, name)?));
         }
-        let (clipped, fits) = render_stream(s, &backend, &mut |samples| {
-            for (_, sink) in &mut sinks {
+        sinks.push(v);
+    }
+    while let Some(blocks) = pipeline.step(&backend)? {
+        for (i, samples) in &blocks {
+            for (_, sink) in &mut sinks[*i] {
                 write(sink, samples)?;
             }
-            Ok(())
-        })?;
-        log.insert(s.resolved.id.clone(), fits);
+        }
+    }
+    let run = pipeline.finish();
+    let mut outputs = Vec::new();
+    for (s, stream_sinks) in plan.streams.iter().zip(sinks) {
+        if stream_sinks.is_empty() {
+            continue;
+        }
         let rate = output_rate(s)?;
-        for (name, sink) in sinks {
+        let clipped = run.clipped.get(&s.resolved.id).copied().unwrap_or(0);
+        for (name, sink) in stream_sinks {
             let (path, count, sha) = finish(sink)?;
             outputs.push(OutputRecord {
                 stream_id: s.resolved.id.clone(),
@@ -463,7 +633,7 @@ fn render_all<S>(
             });
         }
     }
-    Ok((outputs, log))
+    Ok((outputs, run))
 }
 
 fn write_samples_sigmf(w: &mut SigmfWriter, s: &Samples) -> Result<(), RunError> {
@@ -548,7 +718,51 @@ pub fn asset_registry(resolved: &ResolvedScenario) -> Result<AssetRegistry, RunE
         )
         .map_err(|e| RunError::Io(e.to_string()))?;
     }
+    for a in &resolved.antennas {
+        register_grids(&mut reg, &a.name, &a.model, &sha)?;
+    }
+    for p in &resolved.platforms {
+        if let Some(af) = &p.airframe
+            && let Some(f) = &af.file
+        {
+            reg.register_digest(
+                AssetKind::Airframe,
+                &format!("{}.airframe", p.name),
+                &f.path,
+                f.byte_len,
+                sha(&f.sha256)?,
+                "iqsim-airframe-toml",
+                None,
+            )
+            .map_err(|e| RunError::Io(e.to_string()))?;
+        }
+    }
     Ok(reg)
+}
+
+/// Registers the pattern grid of antenna `name` (or of its array element).
+fn register_grids(
+    reg: &mut AssetRegistry,
+    name: &str,
+    model: &crate::antenna::ResolvedAntennaModel,
+    sha: &dyn Fn(&str) -> Result<[u8; 32], RunError>,
+) -> Result<(), RunError> {
+    use crate::antenna::ResolvedAntennaModel as M;
+    match model {
+        M::Grid { file } => reg
+            .register_digest(
+                AssetKind::AntennaPattern,
+                name,
+                &file.path,
+                file.byte_len,
+                sha(&file.sha256)?,
+                "iqsim-pattern/1",
+                None,
+            )
+            .map_err(|e| RunError::Io(e.to_string())),
+        M::Array { element, .. } => register_grids(reg, &format!("{name}.element"), element, sha),
+        _ => Ok(()),
+    }
 }
 
 /// Length and SHA-256 of a file, read in bounded chunks.
@@ -601,7 +815,7 @@ pub fn run_offline(
     let epoch = (plan.resolved.epoch_unix_seconds, plan.resolved.epoch_nanos);
     let name = plan.resolved.name.clone();
 
-    let (outputs, geometry) = render_all(
+    let (outputs, run) = render_all(
         &plan,
         options,
         |s, sink| {
@@ -637,7 +851,7 @@ pub fn run_offline(
         },
     )?;
 
-    let truth = canonical_json(&truth_record(&plan, &geometry)?);
+    let truth = canonical_json(&truth_record(&plan, &run)?);
     let truth_path = run_dir.join("truth.json");
     fs::write(&truth_path, &truth).map_err(|e| io_err(&truth_path, e))?;
 
@@ -760,7 +974,7 @@ pub fn replay(manifest_path: &Path, options: RunOptions) -> Result<ReplayReport,
 
     // Every input checks out: re-render into hashing sinks.
     let plan = RunPlan::new(loaded.resolved)?;
-    let (outputs, geometry) = render_all(
+    let (outputs, run) = render_all(
         &plan,
         options,
         |s, sink| {
@@ -788,7 +1002,7 @@ pub fn replay(manifest_path: &Path, options: RunOptions) -> Result<ReplayReport,
             });
         return Err(RunError::Replay(format!("{which} re-rendered differently")));
     }
-    let truth = canonical_json(&truth_record(&plan, &geometry)?);
+    let truth = canonical_json(&truth_record(&plan, &run)?);
     if sha256_hex(&truth) != m.truth.sha256 {
         return Err(RunError::Replay("the truth record differs".to_owned()));
     }

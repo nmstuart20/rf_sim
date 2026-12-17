@@ -5,8 +5,8 @@
 //! prompts add variants and fields without changing the surrounding layout.
 
 use iqsim_units::{
-    Acceleration, Altitude, Angle, AngularRate, DataRate, Duration, Frequency, Gain, Jerk,
-    Latitude, Longitude, Position, Power, Pressure, SampleRate, Speed,
+    Acceleration, Altitude, Angle, AngularRate, DataRate, Distance, Duration, Frequency, Gain,
+    Jerk, Latitude, Longitude, Position, Power, Pressure, SampleRate, Speed,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -42,6 +42,9 @@ pub struct Scenario {
     /// Where library items are looked up.
     #[serde(default)]
     pub library: Library,
+    /// Antenna definitions that mounts refer to (`isotropic` is built in).
+    #[serde(default)]
+    pub antennas: Vec<AntennaSpec>,
     /// Platforms: anything with a position that carries emitters or receivers.
     #[serde(default)]
     pub platforms: Vec<Platform>,
@@ -60,6 +63,18 @@ pub struct Scenario {
     /// Shared hardware resources (NIC, disk, USB, PCIe) that sinks use.
     #[serde(default)]
     pub resources: Vec<Resource>,
+    /// Truth-log settings (privileged output, never consumer-visible).
+    #[serde(default)]
+    pub truth: TruthSpec,
+}
+
+/// Truth-log settings.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TruthSpec {
+    /// Interval of entity-state snapshots (default 100 ms; positive).
+    #[schemars(with = "Option<Duration>")]
+    pub state_interval: Option<Spanned<Duration>>,
 }
 
 /// Descriptive information about the scenario.
@@ -232,6 +247,9 @@ pub struct Platform {
     /// Antenna mounts on the platform body.
     #[serde(default)]
     pub mounts: Vec<Mount>,
+    /// Airframe blockage primitives (default: none, nothing is blocked).
+    #[schemars(with = "Option<AirframeSpec>")]
+    pub airframe: Option<Spanned<AirframeSpec>>,
 }
 
 /// A platform motion model (contracts §13). Which fields apply depends on `kind`;
@@ -449,14 +467,217 @@ pub struct TrackPointSpec {
     pub alt: Altitude,
 }
 
-/// An antenna mount on a platform (placeholder: lever arm and orientation come later).
+/// An antenna mount on a platform (contracts §15.4): an antenna, its phase centre's
+/// lever arm and its orientation in the body frame.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
     /// Name, unique within the platform.
     pub name: Ident,
-    /// Antenna pattern from the library.
+    /// The antenna: the built-in `isotropic` or the name of an `[[antennas]]` entry.
     pub antenna: LibraryRef,
+    /// Phase centre offset from the platform origin, body frame (x forward, y right,
+    /// z down; default 0).
+    #[schemars(with = "Option<BodyVector>")]
+    pub lever_arm: Option<Spanned<BodyVector>>,
+    /// Antenna frame relative to the body (3-2-1 yaw, pitch, roll; default identity).
+    #[schemars(with = "Option<OrientationSpec>")]
+    pub orientation: Option<Spanned<OrientationSpec>>,
+}
+
+/// A vector in a platform's body frame (x forward, y right, z down).
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BodyVector {
+    /// Forward (default 0).
+    pub x: Option<Distance>,
+    /// Right (default 0).
+    pub y: Option<Distance>,
+    /// Down (default 0).
+    pub z: Option<Distance>,
+}
+
+impl BodyVector {
+    /// (x, y, z) in metres, missing components 0.
+    pub fn meters(&self) -> [f64; 3] {
+        [self.x, self.y, self.z].map(|c| c.map_or(0.0, Distance::meters))
+    }
+}
+
+/// An antenna frame's orientation relative to the body: `q_body_ant =
+/// q_z(yaw) ⊗ q_y(pitch) ⊗ q_x(roll)` (contracts §12.4).
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OrientationSpec {
+    /// Rotation about body z (default 0°).
+    pub yaw: Option<Angle>,
+    /// Rotation about the new y (default 0°).
+    pub pitch: Option<Angle>,
+    /// Rotation about the new x (default 0°).
+    pub roll: Option<Angle>,
+}
+
+/// An antenna definition (contracts §15.3). Which fields apply depends on `kind`;
+/// `sim lint` rejects the others. Physical sizes are in length units: the pattern is
+/// built at each link's carrier.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AntennaSpec {
+    /// Name, referenced by mounts and arrays (not `isotropic`, which is built in).
+    pub name: Ident,
+    /// The antenna model.
+    pub kind: AntennaKind,
+    /// Monopole height (monopole: required).
+    #[schemars(with = "Option<Distance>")]
+    pub height: Option<Spanned<Distance>>,
+    /// Ground-plane radius (monopole, blade; default: infinite ground plane).
+    #[schemars(with = "Option<Distance>")]
+    pub ground_radius: Option<Spanned<Distance>>,
+    /// SSR azimuth 3 dB beamwidth (ssr: required).
+    #[schemars(with = "Option<Angle>")]
+    pub beamwidth: Option<Spanned<Angle>>,
+    /// SSR elevation of the beam peak (ssr; default 3°).
+    #[schemars(with = "Option<Angle>")]
+    pub elevation_peak: Option<Spanned<Angle>>,
+    /// SSR lower elevation cutoff (ssr; default −5°).
+    #[schemars(with = "Option<Angle>")]
+    pub elevation_cutoff: Option<Spanned<Angle>>,
+    /// SSR control-pattern level toward boresight relative to its peak (ssr; default
+    /// −15 dB).
+    #[schemars(with = "Option<Gain>")]
+    pub control_fill: Option<Spanned<Gain>>,
+    /// SSR channel (ssr; default `sum`).
+    pub channel: Option<SsrChannelSpec>,
+    /// Dish diameter (dish: required).
+    #[schemars(with = "Option<Distance>")]
+    pub diameter: Option<Spanned<Distance>>,
+    /// Dish aperture efficiency, 0 < η ≤ 1 (dish; default 0.6).
+    #[schemars(with = "Option<f64>")]
+    pub efficiency: Option<Spanned<f64>>,
+    /// Patch power-pattern exponent q in cos^q θ (patch; default 2).
+    #[schemars(with = "Option<f64>")]
+    pub exponent: Option<Spanned<f64>>,
+    /// Polarization (dish, patch; default `vertical`).
+    pub polarization: Option<PolarizationSpec>,
+    /// Array element antenna (array: required; not itself an array).
+    pub element: Option<LibraryRef>,
+    /// Array element positions and weights (array: at least one).
+    #[serde(default)]
+    #[schemars(with = "Vec<ArrayElementSpec>")]
+    pub elements: Vec<Spanned<ArrayElementSpec>>,
+    /// Pattern file in the `iqsim-pattern v1` format, relative to the scenario file
+    /// (grid: required).
+    #[schemars(with = "Option<String>")]
+    pub path: Option<Spanned<String>>,
+}
+
+/// Antenna models (contracts §15.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AntennaKind {
+    /// Isotropic, polarization-agnostic.
+    Isotropic,
+    /// Short (Hertzian) dipole along antenna z.
+    ShortDipole,
+    /// Half-wave dipole along antenna z.
+    HalfWaveDipole,
+    /// Monopole of a given height along antenna z over a ground plane.
+    Monopole,
+    /// Quarter-wave blade (monopole) along antenna z over a ground plane.
+    Blade,
+    /// SSR large-vertical-aperture antenna: boresight antenna z, up antenna x.
+    Ssr,
+    /// Parabolic dish (uniform circular aperture), boresight antenna z.
+    Dish,
+    /// Patch with a cos^q θ power pattern, boresight antenna z.
+    Patch,
+    /// Element pattern × array factor.
+    Array,
+    /// A complex θ/φ pattern grid read from a file.
+    Grid,
+}
+
+/// SSR pattern channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SsrChannelSpec {
+    /// Sum (main beam).
+    Sum,
+    /// Difference (monopulse, zero at boresight).
+    Difference,
+    /// Control (sidelobe suppression, notch at boresight).
+    Control,
+}
+
+/// Antenna polarization (antenna frame).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PolarizationSpec {
+    /// Linear along antenna x.
+    Vertical,
+    /// Linear along antenna y.
+    Horizontal,
+    /// Right-hand circular (IEEE).
+    Rhcp,
+    /// Left-hand circular (IEEE).
+    Lhcp,
+}
+
+/// One array element: position in the antenna frame and complex weight.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArrayElementSpec {
+    /// Position along antenna x (default 0).
+    pub x: Option<Distance>,
+    /// Position along antenna y (default 0).
+    pub y: Option<Distance>,
+    /// Position along antenna z (default 0).
+    pub z: Option<Distance>,
+    /// Weight magnitude (default 0 dB).
+    pub gain: Option<Gain>,
+    /// Weight phase (default 0°).
+    pub phase: Option<Angle>,
+}
+
+/// Airframe blockage primitives (contracts §15.5): inline, or a TOML file with the same
+/// fields (`fuselage`, `plates`, `shadow_loss`).
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AirframeSpec {
+    /// A TOML file with the airframe, relative to the scenario file. Excludes the inline
+    /// fields.
+    #[schemars(with = "Option<String>")]
+    pub path: Option<Spanned<String>>,
+    /// The fuselage cylinder.
+    #[schemars(with = "Option<FuselageSpec>")]
+    pub fuselage: Option<Spanned<FuselageSpec>>,
+    /// Flat convex plates (wings, tail).
+    #[serde(default)]
+    #[schemars(with = "Vec<PlateSpec>")]
+    pub plates: Vec<Spanned<PlateSpec>>,
+    /// Loss of a blocked ray (default 20 dB).
+    #[schemars(with = "Option<Gain>")]
+    pub shadow_loss: Option<Spanned<Gain>>,
+}
+
+/// A solid cylinder between two axis points in the body frame.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FuselageSpec {
+    /// Radius.
+    pub radius: Distance,
+    /// Front axis point (nose).
+    pub front: BodyVector,
+    /// Back axis point (tail).
+    pub back: BodyVector,
+}
+
+/// A flat convex polygon of zero thickness, body frame.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlateSpec {
+    /// Corners in order (at least 3, coplanar, convex).
+    pub corners: Vec<BodyVector>,
 }
 
 /// An RF emitter on a platform.
@@ -474,14 +695,193 @@ pub struct Emitter {
     pub frequency: Spanned<Frequency>,
     /// Transmit power at the antenna input.
     pub power: Power,
-    /// Behavior from the library (placeholder reference).
+    /// Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with
+    /// [`Self::periodic`]), `responder` (with [`Self::responder`]),
+    /// `ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`
+    /// (with [`Self::mode_ac_transponder`]).
     pub behavior: LibraryRef,
-    /// Waveform: the built-in `cw`, the built-in `iq_file` (with [`Self::iq_file`]), or
-    /// a library reference (not resolved yet).
+    /// Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for
+    /// `always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,
+    /// `mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for
+    /// `mode_ac_transponder`.
     pub waveform: LibraryRef,
     /// The recording an `iq_file` waveform plays (required exactly when
     /// `waveform = "iq_file"`).
     pub iq_file: Option<IqFileSpec>,
+    /// The pulse a `pulse` waveform transmits per emission (required exactly when
+    /// `waveform = "pulse"`).
+    pub pulse: Option<PulseSpec>,
+    /// Schedule of a `periodic` emitter (required exactly when
+    /// `behavior = "periodic"`).
+    pub periodic: Option<PeriodicSpec>,
+    /// Trigger of a `responder` emitter (required exactly when
+    /// `behavior = "responder"`).
+    pub responder: Option<ResponderSpec>,
+    /// An SSR interrogator's settings (only with `behavior = "ssr_interrogator"`;
+    /// every field has a default except `prf`, so the table is required).
+    pub ssr_interrogator: Option<SsrInterrogatorSpec>,
+    /// A Mode A/C transponder's settings (required exactly when
+    /// `behavior = "mode_ac_transponder"`).
+    pub mode_ac_transponder: Option<ModeAcTransponderSpec>,
+}
+
+/// An SSR Mode A/C interrogator (contracts §17.3). The emitter's `mount` carries the
+/// sum pattern (P1, P3); the control pattern (P2) is `control_antenna` on the same
+/// mount. Both turn together with the scan.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SsrInterrogatorSpec {
+    /// The antenna radiating P2 (an `[[antennas]]` entry, usually `kind = "ssr"` with
+    /// `channel = "control"`), installed like the emitter's mount.
+    pub control_antenna: LibraryRef,
+    /// P2 power at the control antenna input relative to the P1/P3 power (default
+    /// 0 dB; `"off"` is not available: use a very low value).
+    #[schemars(with = "Option<Gain>")]
+    pub control_power: Option<Spanned<Gain>>,
+    /// One antenna revolution (default 4.8 s, 12.5 rpm; positive).
+    #[schemars(with = "Option<Duration>")]
+    pub scan_period: Option<Spanned<Duration>>,
+    /// Scan rotation at truth time 0, clockwise from the mount's orientation seen from
+    /// above (default 0°). With a north-looking mount on a level site it is the
+    /// boresight's true azimuth.
+    pub start_azimuth: Option<Angle>,
+    /// Nominal pulse repetition frequency (positive; the PRI is 1/PRF rounded to 1 ps).
+    #[schemars(with = "Frequency")]
+    pub prf: Spanned<Frequency>,
+    /// Offsets added to the PRI in turn, interrogation by interrogation (default none).
+    #[serde(default)]
+    #[schemars(with = "Vec<Duration>")]
+    pub stagger: Vec<Spanned<Duration>>,
+    /// Peak PRI jitter: each interval gets a uniform offset in ±jitter from the
+    /// interrogator's Philox stream (default 0).
+    #[schemars(with = "Option<Duration>")]
+    pub jitter: Option<Spanned<Duration>>,
+    /// Modes in turn (default `["A", "C"]`).
+    #[serde(default)]
+    pub interlace: Vec<InterrogationModeSpec>,
+    /// Truth time of the first interrogation (default 0 s; not negative).
+    #[schemars(with = "Option<Duration>")]
+    pub start: Option<Spanned<Duration>>,
+    /// Pulse rise time (default 75 ns; 0 to 1 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub rise: Option<Spanned<Duration>>,
+    /// Pulse fall time (default 100 ns; 0 to 1 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub fall: Option<Spanned<Duration>>,
+}
+
+/// A Mode A/C interrogation mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+pub enum InterrogationModeSpec {
+    /// Identity (P1 → P3 8 µs).
+    A,
+    /// Altitude (P1 → P3 21 µs).
+    C,
+}
+
+/// A Mode A/C transponder (contracts §17.4). It receives with, and replies from, the
+/// emitter's mount. The emitter `frequency` is the nominal reply carrier.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModeAcTransponderSpec {
+    /// The interrogators it answers. Omitted: every `ssr_interrogator` emitter; an
+    /// empty list: none.
+    #[serde(default)]
+    pub interrogators: Option<Vec<Ident>>,
+    /// Mode A identity code: four octal digits, e.g. `"7000"`.
+    #[schemars(with = "String")]
+    pub squawk: Spanned<String>,
+    /// Whether Mode C replies carry the pressure altitude (default true; otherwise
+    /// framing pulses only).
+    pub altitude_reporting: Option<bool>,
+    /// Minimum triggering level at the antenna (default −74 dBm).
+    pub mtl: Option<Power>,
+    /// P3 → F1 reply delay (default 3 µs; 2.5 to 3.5 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub reply_delay: Option<Spanned<Duration>>,
+    /// Peak reply jitter: uniform in ±jitter per reply (default 50 ns; 0 to 50 ns, so
+    /// the total stays within 0.1 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub reply_jitter: Option<Spanned<Duration>>,
+    /// Spread of this unit's carrier offset: the reply carrier is `frequency` plus a
+    /// uniform draw in ±spread from the unit's Philox stream, at resolution (default
+    /// 1 MHz; `"0 Hz"` pins it). The carrier must stay within 1090 ± 3 MHz.
+    #[schemars(with = "Option<Frequency>")]
+    pub carrier_spread: Option<Spanned<Frequency>>,
+    /// Dead time after the end of each reply (default 100 µs; 0 to 125 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub dead_time: Option<Spanned<Duration>>,
+    /// Suppression after a suppressing P1–P2 pair (default 35 µs; 25 to 45 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub suppression: Option<Spanned<Duration>>,
+    /// SPI (ident) activations: Mode A replies inside one carry the SPI pulse.
+    #[serde(default)]
+    #[schemars(with = "Vec<IdentSpec>")]
+    pub ident: Vec<Spanned<IdentSpec>>,
+    /// Pulse rise time (default 75 ns; 0 to 1 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub rise: Option<Spanned<Duration>>,
+    /// Pulse fall time (default 100 ns; 0 to 1 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub fall: Option<Spanned<Duration>>,
+}
+
+/// One SPI activation.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IdentSpec {
+    /// Truth time the pilot presses IDENT (not negative).
+    pub at: Duration,
+    /// How long SPI is sent (default 18 s; 15 to 30 s per Annex 10).
+    pub duration: Option<Duration>,
+}
+
+/// Default pulse rise and fall, ps (50 ns).
+pub const DEFAULT_PULSE_EDGE_PS: i64 = 50_000;
+
+/// Longest pulse rise or fall, ps (1 ms, the renderer's edge-table limit).
+pub const MAX_PULSE_EDGE_PS: i64 = 1_000_000_000;
+
+/// One rectangular pulse with linear edges: it rises over `rise` from the emission
+/// time, starts to fall at `width` and has fallen by `width + fall`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PulseSpec {
+    /// Rise start to fall start (positive).
+    #[schemars(with = "Duration")]
+    pub width: Spanned<Duration>,
+    /// Rise time (default 50 ns; 0 to `width` and at most 1 ms).
+    #[schemars(with = "Option<Duration>")]
+    pub rise: Option<Spanned<Duration>>,
+    /// Fall time (default 50 ns; 0 to 1 ms).
+    #[schemars(with = "Option<Duration>")]
+    pub fall: Option<Spanned<Duration>>,
+}
+
+/// A periodic emitter's schedule: an emission at `start` and every `interval` after.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PeriodicSpec {
+    /// Emission interval (positive).
+    #[schemars(with = "Duration")]
+    pub interval: Spanned<Duration>,
+    /// Truth time of the first emission (default 0 s; not negative).
+    #[schemars(with = "Option<Duration>")]
+    pub start: Option<Spanned<Duration>>,
+}
+
+/// A responder's trigger: it answers each emission of `source` that reaches its antenna
+/// (the emitter's mount) with at least `sensitivity`, `delay` after the arrival.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResponderSpec {
+    /// The pulsed emitter it answers (not itself).
+    pub source: Ident,
+    /// Arrival to reply (not negative).
+    #[schemars(with = "Duration")]
+    pub delay: Spanned<Duration>,
+    /// Smallest received power that triggers a reply.
+    pub sensitivity: Power,
 }
 
 /// An IQ-file emitter: a SigMF ci16_le or cf32_le recording played on the emitter's

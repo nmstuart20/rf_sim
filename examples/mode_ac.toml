@@ -1,0 +1,153 @@
+# SSR Mode A/C (prompt 12): a terminal SSR with a rotating sum/control antenna
+# interrogates two aircraft; their transponders reply at link-budget level (MTL,
+# side-lobe suppression, dead time) and a receiver site hears both 1030 and 1090 MHz.
+# The beam starts at 27° and sweeps clockwise at 75°/s: it crosses the first aircraft
+# (about 30°) after ~40 ms and the second (about 33°) after ~80 ms. Elsewhere the
+# transponders hear the interrogations through the sidelobes and are suppressed by P2.
+# Lint it with: sim lint examples/mode_ac.toml
+# Run it with:  sim run --offline examples/mode_ac.toml --out /tmp/mode_ac
+# Replay with:  sim replay /tmp/mode_ac/run/manifest.json
+
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 12
+run_mode = "offline"
+
+[metadata]
+name = "mode_ac"
+description = "One rotating SSR, two Mode A/C transponders and a two-channel receiver."
+
+[render]
+duration = "120 ms"
+block = "1 ms"
+
+[truth]
+state_interval = "20 ms"
+
+# A large-vertical-aperture SSR: sum and control patterns of the same aperture.
+[[antennas]]
+name = "lva_sum"
+kind = "ssr"
+beamwidth = "2.4 deg"
+control_fill = "-20 dB"
+channel = "sum"
+
+[[antennas]]
+name = "lva_control"
+kind = "ssr"
+beamwidth = "2.4 deg"
+control_fill = "-20 dB"
+channel = "control"
+
+# Looking north at azimuth 0 (antenna z → body x), 12 m up; the scan turns it.
+[[platforms]]
+name = "ssr_site"
+position = { lat = 51.0, lon = -1.0, alt = "80 m MSL" }
+mounts = [{ name = "lva", antenna = "lva_sum", lever_arm = { z = "-12 m" }, orientation = { pitch = "90 deg" } }]
+
+[[platforms]]
+name = "rx_site"
+position = { lat = 50.98, lon = -0.95, alt = "60 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic" }]
+
+# About 20 km at 30° from the SSR, FL100, heading east.
+[[platforms]]
+name = "ac1"
+position = { lat = 51.1556, lon = -0.857, alt = "FL100" }
+
+[platforms.trajectory]
+kind = "maneuvers"
+heading = "90 deg"
+speed = "250 kt"
+
+[[platforms.trajectory.maneuvers]]
+kind = "straight"
+duration = "5 s"
+
+# About 25 km at 33°, FL180, heading south-west.
+[[platforms]]
+name = "ac2"
+position = { lat = 51.1886, lon = -0.8054, alt = "FL180" }
+
+[platforms.trajectory]
+kind = "maneuvers"
+heading = "225 deg"
+speed = "300 kt"
+
+[[platforms.trajectory.maneuvers]]
+kind = "straight"
+duration = "5 s"
+
+[[emitters]]
+name = "ssr"
+platform = "ssr_site"
+mount = "lva"
+frequency = "1030 MHz"
+power = "60 dBm"
+behavior = "ssr_interrogator"
+waveform = "mode_ac_interrogation"
+
+[emitters.ssr_interrogator]
+control_antenna = "lva_control"
+scan_period = "4.8 s"
+start_azimuth = "27 deg"
+prf = "400 Hz"
+stagger = ["0 us", "60 us", "-40 us"]
+jitter = "5 us"
+interlace = ["A", "C"]
+
+[[emitters]]
+name = "ac1_xpdr"
+platform = "ac1"
+frequency = "1090 MHz"
+power = "54 dBm"
+behavior = "mode_ac_transponder"
+waveform = "mode_ac_reply"
+
+[emitters.mode_ac_transponder]
+squawk = "4321"
+ident = [{ at = "0 s" }]
+
+[[emitters]]
+name = "ac2_xpdr"
+platform = "ac2"
+frequency = "1090 MHz"
+power = "54 dBm"
+behavior = "mode_ac_transponder"
+waveform = "mode_ac_reply"
+
+[emitters.mode_ac_transponder]
+squawk = "7000"
+
+[[receivers]]
+name = "rx"
+platform = "rx_site"
+mount = "mast"
+
+[[receivers.channels]]
+name = "uplink"
+center_frequency = "1030 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+front_end = { gain = "20 dB", noise_figure = "5 dB" }
+adc = { full_scale = "-10 dBm", bits = 16 }
+sinks = ["recording"]
+
+[[receivers.channels]]
+name = "downlink"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+front_end = { gain = "20 dB", noise_figure = "5 dB" }
+adc = { full_scale = "-10 dBm", bits = 16 }
+sinks = ["recording"]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"
+resources = ["scratch_disk"]
+
+[[resources]]
+name = "scratch_disk"
+kind = "disk"
+capacity = "400 MB/s"

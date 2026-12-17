@@ -793,7 +793,11 @@ fn runs_reject_unsafe_outputs_and_unsupported_features() {
         ),
         (
             base.replace("waveform = \"cw\"", "waveform = \"mode_s\""),
-            "built-in waveform",
+            "takes the waveform \"cw\" or \"iq_file\"",
+        ),
+        (
+            base.replace("waveform = \"cw\"", "waveform = \"lib/mode_s\""),
+            "is not available",
         ),
         (
             base.replace(

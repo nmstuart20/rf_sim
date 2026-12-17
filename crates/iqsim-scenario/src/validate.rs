@@ -19,13 +19,34 @@
 //!   0 < bandwidth < stopband (≤ the stated sample rate) and 20 to 200 dB. Checks that
 //!   need the recording itself happen when the scenario is resolved.
 //!
+//! - Behaviors (contracts §16.4): `always_on` takes the waveform `cw` or `iq_file`;
+//!   `periodic` and `responder` take `pulse`. A `pulse` table is present exactly when
+//!   `waveform = "pulse"` (width positive, rise 0 to width, fall not negative), a
+//!   `periodic` table exactly when `behavior = "periodic"` (interval positive, start
+//!   not negative) and a `responder` table exactly when `behavior = "responder"` (its
+//!   source names another pulsed emitter, delay not negative). `truth.state_interval`
+//!   is positive. A behavior or waveform that is a library path (containing `/` or
+//!   `.`) is not checked here; resolution rejects it until library items exist.
+//! - Mode A/C (contracts §17): `ssr_interrogator` takes `mode_ac_interrogation` and
+//!   needs its table and a mount; its `control_antenna` exists, `prf` is positive and
+//!   the shortest interval (1/prf + most negative stagger − jitter) is at least
+//!   23.8 µs; scan period positive, start and jitter not negative.
+//!   `mode_ac_transponder` takes `mode_ac_reply` and needs its table: a four-digit
+//!   octal squawk, interrogators that are `ssr_interrogator` emitters, reply delay
+//!   2.5–3.5 µs, reply jitter 0–50 ns, dead time 0–125 µs, suppression 25–45 µs,
+//!   frequency ± carrier spread within 1090 ± 3 MHz, ident durations 15–30 s. Edges
+//!   are 0 to 1 µs with rise + fall at most twice the half-amplitude pulse duration
+//!   (1.6 µs for interrogations, 0.9 µs for replies). A responder may answer any
+//!   pulsed emitter.
+//!
 //! - A platform trajectory has the fields its kind needs and no others, each maneuver
 //!   has one rate and one end condition, limits are positive, and track points are in
 //!   strictly increasing time order (contracts §11.4, §13). Plans that need geometry
 //!   (a waypoint inside the turn circle, an unreachable altitude) are checked when the
 //!   scenario is resolved.
 //!
-//! Library references (antennas, waveforms, behaviors) are not resolved yet.
+//! Library references beyond the built-in antennas, waveforms and behaviors are not
+//! resolved yet.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -39,9 +60,48 @@ use crate::diagnostic::Diagnostic;
 const MAX_PRESSURE_OFFSET_PA: f64 = 20_000.0;
 use crate::ident::Ident;
 use crate::model::{
-    ClockModel, ClockModelSpec, LoModel, LoModelSpec, ManeuverKind, ManeuverSpec, Platform,
-    ResponseDetail, SCENARIO_SCHEMA_VERSION, Scenario, Trajectory, TrajectoryKind,
+    AirframeSpec, AntennaKind, AntennaSpec, BodyVector, ClockModel, ClockModelSpec,
+    DEFAULT_PULSE_EDGE_PS, LoModel, LoModelSpec, MAX_PULSE_EDGE_PS, ManeuverKind, ManeuverSpec,
+    ModeAcTransponderSpec, Platform, ResponseDetail, SCENARIO_SCHEMA_VERSION, Scenario,
+    SsrInterrogatorSpec, Trajectory, TrajectoryKind,
 };
+
+/// Behaviors that emit scheduled pulses.
+const PULSED_BEHAVIORS: [&str; 4] = [
+    "periodic",
+    "responder",
+    "ssr_interrogator",
+    "mode_ac_transponder",
+];
+
+/// Longest Mode A/C pulse edge, ps (1 µs; `iqsim_waveform::mode_ac::Edges::check`).
+const MODE_AC_MAX_EDGE_PS: i64 = 1_000_000;
+
+/// The lowest interrogator PRF lint accepts, µHz (0.1 Hz: a 10 s PRI).
+pub const MODE_AC_MIN_PRF_UHZ: i64 = 100_000;
+
+/// Shortest SSR interval, ps: one Mode C interrogation with the longest edges
+/// (`iqsim_waveform::mode_ac::MAX_INTERROGATION_SPAN_PS`, 23.8 µs).
+pub const MODE_AC_MIN_PRI_PS: i64 = 23_800_000;
+
+/// The built-in antenna name: isotropic and polarization-agnostic.
+pub const BUILTIN_ISOTROPIC: &str = "isotropic";
+
+/// Largest lever-arm or airframe coordinate magnitude, metres.
+const MAX_BODY_EXTENT_M: f64 = 1000.0;
+
+/// Diagnostics of an airframe file (contracts §15.5).
+pub(crate) fn airframe_file(a: &AirframeSpec) -> Vec<Diagnostic> {
+    let mut v = Validator::default();
+    if let Some(p) = &a.path {
+        v.error(
+            p.span(),
+            "an airframe file cannot name another file (`path`)".to_owned(),
+        );
+    }
+    v.airframe_body(a, 0..0, "the airframe file");
+    v.diagnostics
+}
 
 /// Every problem found, in source order.
 pub fn validate(scenario: &Scenario) -> Vec<Diagnostic> {
@@ -278,6 +338,457 @@ impl Validator {
         }
     }
 
+    /// Behavior, waveform and their tables (module docs). `pulsed` maps each emitter
+    /// name to whether its behavior emits pulses.
+    fn behavior(
+        &mut self,
+        e: &crate::model::Emitter,
+        behaviors: &BTreeMap<&str, &str>,
+        antennas: &BTreeMap<&str, AntennaKind>,
+        user: &str,
+    ) {
+        let behavior = e.behavior.as_str();
+        let waveform = e.waveform.as_str();
+        let allowed: &[&str] = match behavior {
+            "always_on" => &["cw", "iq_file"],
+            "periodic" | "responder" => &["pulse"],
+            "ssr_interrogator" => &["mode_ac_interrogation"],
+            "mode_ac_transponder" => &["mode_ac_reply"],
+            // A library path (with '/' or '.') is resolved later, not here.
+            other if other.contains(['/', '.']) => &[],
+            other => {
+                self.error(
+                    e.behavior.span(),
+                    format!(
+                        "{user}: unknown behavior \"{other}\" (built in: \"always_on\", \"periodic\", \"responder\", \"ssr_interrogator\", \"mode_ac_transponder\")"
+                    ),
+                );
+                &[]
+            }
+        };
+        if !allowed.is_empty() && !allowed.contains(&waveform) && !waveform.contains(['/', '.']) {
+            self.error(
+                e.waveform.span(),
+                format!(
+                    "{user}: behavior \"{behavior}\" takes the waveform {}, not \"{waveform}\"",
+                    allowed
+                        .iter()
+                        .map(|w| format!("\"{w}\""))
+                        .collect::<Vec<_>>()
+                        .join(" or ")
+                ),
+            );
+        }
+        let span = e.name.span();
+        let table =
+            |v: &mut Self, present: bool, wanted: bool, table: &str, key: &str, value: &str| {
+                if present && !wanted {
+                    v.error(
+                        span.clone(),
+                        format!("{user}: a {table} table needs {key} = \"{value}\""),
+                    );
+                } else if wanted && !present {
+                    v.error(
+                        span.clone(),
+                        format!("{user}: {key} \"{value}\" needs a {table} table"),
+                    );
+                }
+            };
+        table(
+            self,
+            e.pulse.is_some(),
+            waveform == "pulse",
+            "pulse",
+            "waveform",
+            "pulse",
+        );
+        table(
+            self,
+            e.periodic.is_some(),
+            behavior == "periodic",
+            "periodic",
+            "behavior",
+            "periodic",
+        );
+        table(
+            self,
+            e.responder.is_some(),
+            behavior == "responder",
+            "responder",
+            "behavior",
+            "responder",
+        );
+        table(
+            self,
+            e.ssr_interrogator.is_some(),
+            behavior == "ssr_interrogator",
+            "ssr_interrogator",
+            "behavior",
+            "ssr_interrogator",
+        );
+        table(
+            self,
+            e.mode_ac_transponder.is_some(),
+            behavior == "mode_ac_transponder",
+            "mode_ac_transponder",
+            "behavior",
+            "mode_ac_transponder",
+        );
+        if let Some(i) = &e.ssr_interrogator {
+            self.ssr_interrogator(e, i, antennas, user);
+        }
+        if let Some(x) = &e.mode_ac_transponder {
+            self.mode_ac_transponder(e, x, behaviors, user);
+        }
+        if let Some(p) = &e.pulse {
+            let width = p.width.get_ref().get().as_ps();
+            if width <= 0 {
+                self.error(
+                    p.width.span(),
+                    format!("{user}: pulse.width must be positive"),
+                );
+            }
+            // The effective edges, defaults included (review fix: a 20 ns width
+            // with the default 50 ns rise passed lint and failed resolution).
+            match &p.rise {
+                Some(r) => {
+                    let rise = r.get_ref().get().as_ps();
+                    if rise < 0 || rise > width.max(0) || rise > MAX_PULSE_EDGE_PS {
+                        self.error(
+                            r.span(),
+                            format!("{user}: pulse.rise must be 0 to pulse.width and at most 1 ms"),
+                        );
+                    }
+                }
+                None if width > 0 && width < DEFAULT_PULSE_EDGE_PS => self.error(
+                    p.width.span(),
+                    format!(
+                        "{user}: pulse.width is shorter than the default 50 ns rise; give pulse.rise"
+                    ),
+                ),
+                None => {}
+            }
+            if let Some(f) = &p.fall {
+                let fall = f.get_ref().get().as_ps();
+                if !(0..=MAX_PULSE_EDGE_PS).contains(&fall) {
+                    self.error(f.span(), format!("{user}: pulse.fall must be 0 to 1 ms"));
+                }
+            }
+        }
+        if let Some(p) = &e.periodic {
+            if p.interval.get_ref().get().as_ps() <= 0 {
+                self.error(
+                    p.interval.span(),
+                    format!("{user}: periodic.interval must be positive"),
+                );
+            }
+            if let Some(st) = &p.start
+                && st.get_ref().get().as_ps() < 0
+            {
+                self.error(
+                    st.span(),
+                    format!("{user}: periodic.start cannot be negative"),
+                );
+            }
+        }
+        if let Some(r) = &e.responder {
+            if r.delay.get_ref().get().as_ps() < 0 {
+                self.error(
+                    r.delay.span(),
+                    format!("{user}: responder.delay cannot be negative"),
+                );
+            }
+            let source = r.source.as_str();
+            if source == e.name.as_str() {
+                self.error(
+                    r.source.span(),
+                    format!("{user}: a responder cannot answer itself"),
+                );
+            } else {
+                match behaviors.get(source) {
+                    None => self.error(
+                        r.source.span(),
+                        format!("{user}: responder.source \"{source}\" is not an emitter"),
+                    ),
+                    Some(b) if !PULSED_BEHAVIORS.contains(b) => self.error(
+                        r.source.span(),
+                        format!(
+                            "{user}: responder.source \"{source}\" does not emit pulses (behavior \"periodic\", \"responder\", \"ssr_interrogator\" or \"mode_ac_transponder\")"
+                        ),
+                    ),
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+
+    /// Pulse edges of a Mode A/C table: each 0 to 1 µs, and rise + fall at most twice
+    /// the half-amplitude pulse duration.
+    fn mode_ac_edges(
+        &mut self,
+        rise: Option<&Spanned<iqsim_units::Duration>>,
+        fall: Option<&Spanned<iqsim_units::Duration>>,
+        defaults: (i64, i64),
+        duration_ps: i64,
+        at: Range<usize>,
+        user: &str,
+    ) {
+        let edge =
+            |v: &mut Self, d: Option<&Spanned<iqsim_units::Duration>>, def: i64, name: &str| {
+                let ps = d.map_or(def, |d| d.get_ref().get().as_ps());
+                if !(0..=MODE_AC_MAX_EDGE_PS).contains(&ps) {
+                    v.error(
+                        d.map_or(at.clone(), Spanned::span),
+                        format!("{user}: {name} must be 0 to 1 µs"),
+                    );
+                }
+                ps
+            };
+        let r = edge(self, rise, defaults.0, "rise");
+        let f = edge(self, fall, defaults.1, "fall");
+        // i128: an out-of-range edge was reported above but must not overflow here.
+        if i128::from(r) + i128::from(f) > 2 * i128::from(duration_ps) {
+            self.error(
+                at,
+                format!(
+                    "{user}: rise + fall must be at most {} ns (twice the half-amplitude pulse duration)",
+                    2 * duration_ps / 1000
+                ),
+            );
+        }
+    }
+
+    /// An `ssr_interrogator` table (contracts §17.3).
+    fn ssr_interrogator(
+        &mut self,
+        e: &crate::model::Emitter,
+        i: &SsrInterrogatorSpec,
+        antennas: &BTreeMap<&str, AntennaKind>,
+        user: &str,
+    ) {
+        let user = format!("{user}: ssr_interrogator");
+        if e.mount.is_none() {
+            self.error(
+                e.name.span(),
+                format!(
+                    "{user} needs the emitter's mount (the sum antenna, which turns with the scan)"
+                ),
+            );
+        }
+        self.mount_antenna(
+            &i.control_antenna,
+            antennas,
+            &format!("{user}.control_antenna"),
+        );
+        if let Some(p) = &i.scan_period
+            && p.get_ref().get().as_ps() <= 0
+        {
+            self.error(p.span(), format!("{user}.scan_period must be positive"));
+        }
+        if let Some(st) = &i.start
+            && st.get_ref().get().as_ps() < 0
+        {
+            self.error(st.span(), format!("{user}.start cannot be negative"));
+        }
+        let jitter = i.jitter.as_ref().map_or(0, |j| j.get_ref().get().as_ps());
+        if jitter < 0 {
+            let span = i.jitter.as_ref().map_or(e.name.span(), Spanned::span);
+            self.error(span, format!("{user}.jitter cannot be negative"));
+        }
+        let f = e.frequency.get_ref().as_micro_hz();
+        if !(1_029_800_000_000_000..=1_030_200_000_000_000).contains(&f) {
+            self.error(
+                e.frequency.span(),
+                format!("{user}: the frequency must be 1030 ± 0.2 MHz"),
+            );
+        }
+        let prf = i.prf.get_ref().as_micro_hz();
+        if prf < MODE_AC_MIN_PRF_UHZ {
+            self.error(i.prf.span(), format!("{user}.prf must be at least 0.1 Hz"));
+        } else {
+            // PRI = 1/PRF rounded to 1 ps; the shortest interval must hold one Mode C
+            // interrogation with the longest edges.
+            let pri = ((1_000_000_000_000_000_000_u128 + prf as u128 / 2) / prf as u128) as i64;
+            let low = i
+                .stagger
+                .iter()
+                .map(|s| s.get_ref().get().as_ps())
+                .min()
+                .unwrap_or(0)
+                .min(0);
+            // Bounded offsets keep every interval within 3/prf (no overflow).
+            for s in &i.stagger {
+                if s.get_ref().get().as_ps().unsigned_abs() > pri.unsigned_abs() {
+                    self.error(
+                        s.span(),
+                        format!("{user}.stagger entries must be within ±1/prf"),
+                    );
+                }
+            }
+            if jitter > pri {
+                let span = i.jitter.as_ref().map_or(e.name.span(), Spanned::span);
+                self.error(span, format!("{user}.jitter must be at most 1/prf"));
+            }
+            if pri.saturating_add(low).saturating_sub(jitter.max(0)) < MODE_AC_MIN_PRI_PS {
+                self.error(
+                    i.prf.span(),
+                    format!(
+                        "{user}: the shortest interval (1/prf + most negative stagger − jitter) must be at least 23.8 µs"
+                    ),
+                );
+            }
+        }
+        self.mode_ac_edges(
+            i.rise.as_ref(),
+            i.fall.as_ref(),
+            (75_000, 100_000),
+            800_000,
+            e.name.span(),
+            &user,
+        );
+    }
+
+    /// A `mode_ac_transponder` table (contracts §17.4).
+    fn mode_ac_transponder(
+        &mut self,
+        e: &crate::model::Emitter,
+        x: &ModeAcTransponderSpec,
+        behaviors: &BTreeMap<&str, &str>,
+        user: &str,
+    ) {
+        let user = format!("{user}: mode_ac_transponder");
+        let sq = x.squawk.get_ref();
+        if sq.len() != 4 || !sq.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+            self.error(
+                x.squawk.span(),
+                format!("{user}.squawk must be four octal digits, e.g. \"7000\""),
+            );
+        }
+        for i in x.interrogators.iter().flatten() {
+            match behaviors.get(i.as_str()) {
+                Some(&"ssr_interrogator") => {}
+                Some(_) => self.error(
+                    i.span(),
+                    format!("{user}: \"{}\" is not an ssr_interrogator", i.as_str()),
+                ),
+                None => self.error(
+                    i.span(),
+                    format!("{user}: \"{}\" is not an emitter", i.as_str()),
+                ),
+            }
+        }
+        let range = |v: &mut Self,
+                     d: &Option<Spanned<iqsim_units::Duration>>,
+                     lo: i64,
+                     hi: i64,
+                     what: &str| {
+            if let Some(d) = d
+                && !(lo..=hi).contains(&d.get_ref().get().as_ps())
+            {
+                v.error(d.span(), format!("{user}.{what}"));
+            }
+        };
+        range(
+            self,
+            &x.reply_jitter,
+            0,
+            50_000,
+            "reply_jitter must be 0 to 50 ns (total jitter ≤ 0.1 µs)",
+        );
+        // The whole delay ± jitter interval, with the defaults, stays within 3 ± 0.5 µs.
+        let delay = x
+            .reply_delay
+            .as_ref()
+            .map_or(3_000_000, |d| d.get_ref().get().as_ps());
+        let jitter = x
+            .reply_jitter
+            .as_ref()
+            .map_or(50_000, |d| d.get_ref().get().as_ps())
+            .clamp(0, 50_000);
+        if delay.saturating_sub(jitter) < 2_500_000 || delay.saturating_add(jitter) > 3_500_000 {
+            let span = x
+                .reply_delay
+                .as_ref()
+                .or(x.reply_jitter.as_ref())
+                .map_or(e.name.span(), Spanned::span);
+            self.error(
+                span,
+                format!(
+                    "{user}: reply_delay ± reply_jitter (defaults 3 µs, 50 ns) must stay within 2.5 to 3.5 µs"
+                ),
+            );
+        }
+        if let Some(m) = &x.mtl
+            && !(m.watts().is_finite() && m.watts() > 0.0)
+        {
+            self.error(
+                e.name.span(),
+                format!("{user}.mtl must be a positive power"),
+            );
+        }
+        range(
+            self,
+            &x.dead_time,
+            0,
+            125_000_000,
+            "dead_time must be 0 to 125 µs",
+        );
+        range(
+            self,
+            &x.suppression,
+            25_000_000,
+            45_000_000,
+            "suppression must be 25 to 45 µs (35 ± 10 µs)",
+        );
+        let spread = x
+            .carrier_spread
+            .as_ref()
+            .map_or(1_000_000_000_000, |f| f.get_ref().as_micro_hz());
+        let f = e.frequency.get_ref().as_micro_hz();
+        if spread < 0
+            || f.saturating_sub(spread) < 1_087_000_000_000_000
+            || f.saturating_add(spread) > 1_093_000_000_000_000
+        {
+            let span = x
+                .carrier_spread
+                .as_ref()
+                .map_or(e.frequency.span(), Spanned::span);
+            self.error(
+                span,
+                format!(
+                    "{user}: the frequency ± carrier_spread (default 1 MHz) must stay within 1090 ± 3 MHz"
+                ),
+            );
+        }
+        for w in &x.ident {
+            let id = w.get_ref();
+            let ok = id.at.get().as_ps() >= 0
+                && id.duration.is_none_or(|d| {
+                    (15_000_000_000_000..=30_000_000_000_000).contains(&d.get().as_ps())
+                })
+                && id
+                    .at
+                    .get()
+                    .as_ps()
+                    .checked_add(id.duration.map_or(18_000_000_000_000, |d| d.get().as_ps()))
+                    .is_some();
+            if !ok {
+                self.error(
+                    w.span(),
+                    format!("{user}.ident: at cannot be negative and duration must be 15 to 30 s"),
+                );
+            }
+        }
+        self.mode_ac_edges(
+            x.rise.as_ref(),
+            x.fall.as_ref(),
+            (75_000, 100_000),
+            450_000,
+            e.name.span(),
+            &user,
+        );
+    }
+
     fn clock_and_lo(
         &mut self,
         clock: &ClockModelSpec,
@@ -306,6 +817,372 @@ impl Validator {
                 format!("{owner}: LO model \"fixed_offset\" needs an offset"),
             ),
             _ => {}
+        }
+    }
+
+    fn body_vector(&mut self, b: &BodyVector, span: Range<usize>, what: &str) {
+        let m = b.meters();
+        if m.iter().any(|c| c.abs() > MAX_BODY_EXTENT_M) {
+            self.error(
+                span,
+                format!("{what}: each coordinate must be within ±{MAX_BODY_EXTENT_M} m"),
+            );
+        }
+    }
+
+    /// Declares every antenna and checks its fields; returns name → kind.
+    fn antennas<'s>(&mut self, s: &'s Scenario) -> BTreeMap<&'s str, AntennaKind> {
+        let mut names = Names::default();
+        let mut kinds = BTreeMap::new();
+        for a in &s.antennas {
+            if a.name.as_str() == BUILTIN_ISOTROPIC {
+                self.error(
+                    a.name.span(),
+                    format!("\"{BUILTIN_ISOTROPIC}\" is a built-in antenna; choose another name"),
+                );
+                continue;
+            }
+            names.declare(self, &a.name, "antenna", " among the antennas");
+            kinds.entry(a.name.as_str()).or_insert(a.kind);
+        }
+        for a in &s.antennas {
+            self.antenna(a, &kinds);
+        }
+        kinds
+    }
+
+    fn antenna(&mut self, a: &AntennaSpec, kinds: &BTreeMap<&str, AntennaKind>) {
+        use AntennaKind as K;
+        let user = format!("antenna \"{}\"", a.name.as_str());
+        let kind_name = match a.kind {
+            K::Isotropic => "isotropic",
+            K::ShortDipole => "short_dipole",
+            K::HalfWaveDipole => "half_wave_dipole",
+            K::Monopole => "monopole",
+            K::Blade => "blade",
+            K::Ssr => "ssr",
+            K::Dish => "dish",
+            K::Patch => "patch",
+            K::Array => "array",
+            K::Grid => "grid",
+        };
+        let k = a.kind;
+        let name_span = a.name.span();
+        let field =
+            |v: &mut Self, span: Option<Range<usize>>, name: &str, ok: bool, need: bool| match (
+                span, ok,
+            ) {
+                (Some(span), false) => v.error(
+                    span,
+                    format!("{user}: `{name}` does not apply to a {kind_name} antenna"),
+                ),
+                (None, true) if need => v.error(
+                    name_span.clone(),
+                    format!("{user}: a {kind_name} antenna needs `{name}`"),
+                ),
+                _ => {}
+            };
+        let sp = |o: Option<Range<usize>>| o;
+        field(
+            self,
+            sp(a.height.as_ref().map(Spanned::span)),
+            "height",
+            k == K::Monopole,
+            true,
+        );
+        field(
+            self,
+            sp(a.ground_radius.as_ref().map(Spanned::span)),
+            "ground_radius",
+            matches!(k, K::Monopole | K::Blade),
+            false,
+        );
+        let ssr = k == K::Ssr;
+        field(
+            self,
+            sp(a.beamwidth.as_ref().map(Spanned::span)),
+            "beamwidth",
+            ssr,
+            true,
+        );
+        field(
+            self,
+            sp(a.elevation_peak.as_ref().map(Spanned::span)),
+            "elevation_peak",
+            ssr,
+            false,
+        );
+        field(
+            self,
+            sp(a.elevation_cutoff.as_ref().map(Spanned::span)),
+            "elevation_cutoff",
+            ssr,
+            false,
+        );
+        field(
+            self,
+            sp(a.control_fill.as_ref().map(Spanned::span)),
+            "control_fill",
+            ssr,
+            false,
+        );
+        if a.channel.is_some() && !ssr {
+            self.error(
+                name_span.clone(),
+                format!("{user}: `channel` does not apply to a {kind_name} antenna"),
+            );
+        }
+        field(
+            self,
+            sp(a.diameter.as_ref().map(Spanned::span)),
+            "diameter",
+            k == K::Dish,
+            true,
+        );
+        field(
+            self,
+            sp(a.efficiency.as_ref().map(Spanned::span)),
+            "efficiency",
+            k == K::Dish,
+            false,
+        );
+        field(
+            self,
+            sp(a.exponent.as_ref().map(Spanned::span)),
+            "exponent",
+            k == K::Patch,
+            false,
+        );
+        if a.polarization.is_some() && !matches!(k, K::Dish | K::Patch) {
+            self.error(
+                name_span.clone(),
+                format!("{user}: `polarization` does not apply to a {kind_name} antenna"),
+            );
+        }
+        field(
+            self,
+            sp(a.path.as_ref().map(Spanned::span)),
+            "path",
+            k == K::Grid,
+            true,
+        );
+        match (&a.element, k == K::Array) {
+            (Some(e), false) => self.error(
+                e.span(),
+                format!("{user}: `element` does not apply to a {kind_name} antenna"),
+            ),
+            (None, true) => self.error(
+                name_span.clone(),
+                format!("{user}: an array antenna needs `element`"),
+            ),
+            (Some(e), true) => match kinds.get(e.as_str()) {
+                _ if e.as_str() == BUILTIN_ISOTROPIC => {}
+                Some(K::Array) => self.error(
+                    e.span(),
+                    format!(
+                        "{user}: the array element \"{}\" is itself an array",
+                        e.as_str()
+                    ),
+                ),
+                Some(_) => {}
+                None => self.error(
+                    e.span(),
+                    format!("{user} refers to unknown antenna \"{}\"", e.as_str()),
+                ),
+            },
+            (None, false) => {}
+        }
+        if k == K::Array && a.elements.is_empty() {
+            self.error(
+                name_span.clone(),
+                format!("{user}: an array antenna needs at least one of `elements`"),
+            );
+        } else if k != K::Array
+            && let Some(e) = a.elements.first()
+        {
+            self.error(
+                e.span(),
+                format!("{user}: `elements` does not apply to a {kind_name} antenna"),
+            );
+        }
+
+        // Ranges.
+        let positive = |v: &mut Self, value: Option<(f64, Range<usize>)>, what: &str| {
+            if let Some((x, span)) = value
+                && !(x > 0.0 && x <= MAX_BODY_EXTENT_M)
+            {
+                v.error(
+                    span,
+                    format!("{user}: `{what}` must be in (0, {MAX_BODY_EXTENT_M} m]"),
+                );
+            }
+        };
+        let dist = |d: &Option<Spanned<iqsim_units::Distance>>| {
+            d.as_ref().map(|d| (d.get_ref().meters(), d.span()))
+        };
+        positive(self, dist(&a.height), "height");
+        positive(self, dist(&a.ground_radius), "ground_radius");
+        positive(self, dist(&a.diameter), "diameter");
+        if let Some(b) = &a.beamwidth {
+            let deg = b.get_ref().degrees();
+            if !(deg > 0.0 && deg < 90.0) {
+                self.error(
+                    b.span(),
+                    format!("{user}: `beamwidth` must be in (0°, 90°)"),
+                );
+            }
+        }
+        let peak = a
+            .elevation_peak
+            .as_ref()
+            .map_or(3.0, |e| e.get_ref().degrees());
+        let cutoff = a
+            .elevation_cutoff
+            .as_ref()
+            .map_or(-5.0, |e| e.get_ref().degrees());
+        if ssr && !(-30.0 <= cutoff && cutoff < peak && peak < 60.0) {
+            let span = a
+                .elevation_peak
+                .as_ref()
+                .or(a.elevation_cutoff.as_ref())
+                .map_or(name_span.clone(), Spanned::span);
+            self.error(
+                span,
+                format!(
+                    "{user}: need −30° ≤ elevation_cutoff < elevation_peak < 60° (got {cutoff}° and {peak}°)"
+                ),
+            );
+        }
+        if let Some(f) = &a.control_fill {
+            let db = f.get_ref().db();
+            if !(-60.0..=0.0).contains(&db) {
+                self.error(
+                    f.span(),
+                    format!("{user}: `control_fill` must be in [−60 dB, 0 dB]"),
+                );
+            }
+        }
+        if let Some(e) = &a.efficiency {
+            let x = *e.get_ref();
+            if !(x > 0.0 && x <= 1.0) {
+                self.error(e.span(), format!("{user}: `efficiency` must be in (0, 1]"));
+            }
+        }
+        if let Some(e) = &a.exponent {
+            let x = *e.get_ref();
+            if !(x > 0.0 && x <= 100.0) {
+                self.error(e.span(), format!("{user}: `exponent` must be in (0, 100]"));
+            }
+        }
+        if let Some(p) = &a.path
+            && p.get_ref().trim().is_empty()
+        {
+            self.error(p.span(), format!("{user}: `path` is empty"));
+        }
+        for e in &a.elements {
+            let r = e.get_ref();
+            let pos = BodyVector {
+                x: r.x,
+                y: r.y,
+                z: r.z,
+            };
+            self.body_vector(&pos, e.span(), &format!("{user}: an array element"));
+            if let Some(g) = r.gain
+                && !(-200.0..=60.0).contains(&g.db())
+            {
+                self.error(
+                    e.span(),
+                    format!("{user}: an array element's `gain` must be in [−200 dB, 60 dB]"),
+                );
+            }
+        }
+    }
+
+    fn mount_antenna(
+        &mut self,
+        antenna: &crate::ident::LibraryRef,
+        kinds: &BTreeMap<&str, AntennaKind>,
+        user: &str,
+    ) {
+        if antenna.as_str() != BUILTIN_ISOTROPIC && !kinds.contains_key(antenna.as_str()) {
+            self.error(
+                antenna.span(),
+                format!(
+                    "{user} refers to unknown antenna \"{}\" (define it in [[antennas]] or use \"{BUILTIN_ISOTROPIC}\")",
+                    antenna.as_str()
+                ),
+            );
+        }
+    }
+
+    fn airframe(&mut self, a: &Spanned<AirframeSpec>, user: &str) {
+        let spec = a.get_ref();
+        let inline =
+            spec.fuselage.is_some() || !spec.plates.is_empty() || spec.shadow_loss.is_some();
+        match (&spec.path, inline) {
+            (Some(p), true) => self.error(
+                p.span(),
+                format!("{user}: an airframe has either `path` or inline fields, not both"),
+            ),
+            (Some(p), false) => {
+                if p.get_ref().trim().is_empty() {
+                    self.error(p.span(), format!("{user}: the airframe `path` is empty"));
+                }
+            }
+            (None, false) => self.error(
+                a.span(),
+                format!("{user}: an airframe needs `path`, a `fuselage` or `plates`"),
+            ),
+            (None, true) => self.airframe_body(spec, a.span(), user),
+        }
+    }
+
+    /// The inline airframe fields (also the content of an airframe file).
+    fn airframe_body(&mut self, spec: &AirframeSpec, span: Range<usize>, user: &str) {
+        if spec.fuselage.is_none() && spec.plates.is_empty() {
+            self.error(
+                span,
+                format!("{user}: an airframe needs a `fuselage` or `plates`"),
+            );
+        }
+        if let Some(f) = &spec.fuselage {
+            let r = f.get_ref();
+            let radius = r.radius.meters();
+            if !(radius > 0.0 && radius <= MAX_BODY_EXTENT_M) {
+                self.error(
+                    f.span(),
+                    format!("{user}: the fuselage radius must be in (0, {MAX_BODY_EXTENT_M} m]"),
+                );
+            }
+            self.body_vector(&r.front, f.span(), &format!("{user}: the fuselage front"));
+            self.body_vector(&r.back, f.span(), &format!("{user}: the fuselage back"));
+            if r.front.meters() == r.back.meters() {
+                self.error(
+                    f.span(),
+                    format!("{user}: the fuselage front and back are the same point"),
+                );
+            }
+        }
+        for plate in &spec.plates {
+            let corners = &plate.get_ref().corners;
+            if corners.len() < 3 {
+                self.error(
+                    plate.span(),
+                    format!("{user}: a plate needs at least 3 corners"),
+                );
+            }
+            for c in corners {
+                self.body_vector(c, plate.span(), &format!("{user}: a plate corner"));
+            }
+        }
+        if let Some(l) = &spec.shadow_loss {
+            let db = l.get_ref().db();
+            if !(0.0..=200.0).contains(&db) {
+                self.error(
+                    l.span(),
+                    format!("{user}: `shadow_loss` must be in [0 dB, 200 dB]"),
+                );
+            }
         }
     }
 
@@ -798,12 +1675,22 @@ impl Validator {
             self.trajectory(p);
         }
 
+        let antennas = self.antennas(s);
         let mut mounts: BTreeMap<&str, Names<'_>> = BTreeMap::new();
         for p in &s.platforms {
+            let user = format!("platform \"{}\"", p.name.as_str());
             let scope = format!(" among the mounts of platform \"{}\"", p.name.as_str());
             let mut local = Names::default();
             for m in &p.mounts {
                 local.declare(self, &m.name, "mount", &scope);
+                let mount_user = format!("mount \"{}\" of {user}", m.name.as_str());
+                self.mount_antenna(&m.antenna, &antennas, &mount_user);
+                if let Some(l) = &m.lever_arm {
+                    self.body_vector(l.get_ref(), l.span(), &format!("{mount_user}: lever_arm"));
+                }
+            }
+            if let Some(a) = &p.airframe {
+                self.airframe(a, &user);
             }
             // A duplicate platform keeps the first platform's mounts.
             mounts.entry(p.name.as_str()).or_insert(local);
@@ -825,11 +1712,23 @@ impl Validator {
             }
         };
 
+        if let Some(i) = &s.truth.state_interval
+            && i.get_ref().get().as_ps() <= 0
+        {
+            self.error(i.span(), "truth.state_interval must be positive".to_owned());
+        }
+        let mut behaviors: BTreeMap<&str, &str> = BTreeMap::new();
+        for e in &s.emitters {
+            behaviors
+                .entry(e.name.as_str())
+                .or_insert(e.behavior.as_str());
+        }
         for e in &s.emitters {
             let user = format!("emitter \"{}\"", e.name.as_str());
             attachment(self, &e.platform, e.mount.as_ref(), &user);
             self.positive(&e.frequency, "the emitter frequency");
             self.iq_file(e, &user);
+            self.behavior(e, &behaviors, &antennas, &user);
         }
         for r in &s.receivers {
             let user = format!("receiver \"{}\"", r.name.as_str());

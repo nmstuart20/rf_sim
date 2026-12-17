@@ -58,16 +58,47 @@
 //! the transmitter's knots mapped from emission to receive time
 //! ([`iqsim_geo::light_time::solve_emit`]): a jerk discontinuity is never inside a
 //! fitted interval. Every split is logged ([`Split`]).
+//!
+//! # Antennas (prompt 10, contracts §15.6)
+//!
+//! With [`PathModel::antennas`], the trajectories are the antennas' phase centres and
+//! every sample carries the path's complex gain `c` ([`LinkAntennas::evaluate`]): the
+//! amplitude is multiplied by |c| and the phase gains arg c.
+//!
+//! - **Signed amplitude.** The fit carries `c` as a signed real amplitude times a
+//!   continuous phase branch: at each node the branch ψ or ψ + π that continues the
+//!   previous node's is taken, and the amplitude's sign follows. A real pattern that
+//!   passes through zero (a dipole's axis, a monopulse difference null) is then smooth,
+//!   with no π step in the phase.
+//! - **Residuals compare complex values.** Where the exact amplitude is at or above the
+//!   null floor `V_ref·10⁻²` (`V_ref` = Friis at the light-time range with both
+//!   antennas at peak gain, matched, unblocked, contracts §2), the amplitude error is
+//!   relative and the phase error is arg(fit / exact). Below the floor only the complex
+//!   error |fit − exact| is checked, against 10⁻⁵·V_ref: phase is never demanded at a
+//!   zero.
+//! - **Discontinuities.** A pattern region or a blockage flag ([`GainState`]) that
+//!   differs between two adjacent check points is bisected to the first sample in the
+//!   new state, and the interval is split there ([`SplitReason::Blockage`],
+//!   [`SplitReason::PatternRegion`]); no polynomial is fitted across a shadow step or a
+//!   pattern edge. So that narrow features are not stepped over, the direction in each
+//!   antenna frame may move at most [`ANGULAR_STEP_MAX_RAD`] between adjacent check
+//!   points ([`Residuals::angular_step`]); a feature narrower than that can still be
+//!   missed (a declared limit).
+//! - **Boundaries.** [`PathModel::boundaries`] are effective parameter changes at
+//!   receive or emission time; the latter are mapped to receive time like transmitter
+//!   knots. Each is a split ([`SplitReason::Boundary`]).
 
 use std::fmt;
 use std::sync::Arc;
 
+use iqsim_antenna::C64;
+use iqsim_antenna::link::{GainState, LinkAntennas};
 use iqsim_core::{
     AcqInstant, ClockMap, DelayPoly, NumericError, OffsetFrequency, Phase, PhasePoly, SampleIndex,
     SampleRate, TapResponse, TimeError, TruthTime,
 };
 use iqsim_geo::light_time::{self, LightTime};
-use iqsim_geo::{GeoError, Trajectory};
+use iqsim_geo::{GeoError, Trajectory, Vec3};
 
 use iqsim_worklist::AmplitudePoly;
 
@@ -82,6 +113,15 @@ pub const AMPLITUDE_BUDGET_REL: f64 = 1.1519e-3;
 pub const FIT_MARGIN: f64 = 4.0;
 /// Most halvings of one knot-free interval before the fit fails.
 pub const MAX_REFINE_DEPTH: u32 = 12;
+
+/// The null floor relative to V_ref (contracts §2): amplitude and phase are checked at
+/// or above it, the complex error below it.
+pub const NULL_FLOOR_REL: f64 = 1e-2;
+/// Complex-gain error bound below the null floor, relative to V_ref (contracts §2).
+pub const BELOW_FLOOR_ABS_REL: f64 = 1e-5;
+/// Largest move of the direction in an antenna frame between adjacent check points,
+/// radians (0.25°).
+pub const ANGULAR_STEP_MAX_RAD: f64 = 0.25 * core::f64::consts::PI / 180.0;
 
 /// Fit nodes in u ∈ [0, 1]: the degree-3 Chebyshev–Lobatto points.
 pub const NODES: [f64; 4] = [0.0, 0.25, 0.75, 1.0];
@@ -167,6 +207,29 @@ pub struct PathModel<'a> {
     pub filtered: Option<(&'a TapResponse, f64)>,
     /// Amplitude × range: `√(P·R₀)·λ/(4π)`, V·m.
     pub volts_m: f64,
+    /// The path's antennas, with `geometry` on their phase centres. `None`: isotropic
+    /// at the platform origins, gain exactly 1 (module docs).
+    pub antennas: Option<&'a LinkAntennas>,
+    /// Effective parameter changes that must be segment boundaries.
+    pub boundaries: &'a [Boundary],
+}
+
+/// Which end's clock a [`Boundary`] is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BoundarySide {
+    /// An emission instant (transmitter side): mapped to receive time by light time.
+    Emit,
+    /// A receive instant.
+    Receive,
+}
+
+/// An effective parameter change: no fitted interval may cross it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Boundary {
+    /// When it takes effect.
+    pub at: TruthTime,
+    /// On which clock.
+    pub side: BoundarySide,
 }
 
 /// Fit residuals (maximum over the check points).
@@ -187,6 +250,9 @@ pub struct Residuals {
     /// pulses and continuous sources the largest |f_inst − key| over the budget's
     /// tolerance (accepted at ≤ 1).
     pub response: f64,
+    /// Largest move of the direction in either antenna frame between adjacent check
+    /// points, over [`ANGULAR_STEP_MAX_RAD`] (accepted at ≤ 1; 0 without antennas).
+    pub angular_step: f64,
 }
 
 impl Residuals {
@@ -198,6 +264,7 @@ impl Residuals {
             coord_samples: self.coord_samples.max(o.coord_samples),
             amplitude_rel: self.amplitude_rel.max(o.amplitude_rel),
             response: self.response.max(o.response),
+            angular_step: self.angular_step.max(o.angular_step),
         }
     }
 
@@ -208,6 +275,7 @@ impl Residuals {
             && self.coord_samples <= DELAY_BUDGET_SAMPLES / FIT_MARGIN
             && self.amplitude_rel <= AMPLITUDE_BUDGET_REL / FIT_MARGIN
             && self.response <= 1.0
+            && self.angular_step <= 1.0
     }
 }
 
@@ -215,12 +283,13 @@ impl fmt::Display for Residuals {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "delay {:.3e} samples, phase {:.3e} rad, coordinate {:.3e} samples, amplitude {:.3e}, response {:.3e}",
+            "delay {:.3e} samples, phase {:.3e} rad, coordinate {:.3e} samples, amplitude {:.3e}, response {:.3e}, angular step {:.3e}",
             self.delay_samples,
             self.phase_rad,
             self.coord_samples,
             self.amplitude_rel,
-            self.response
+            self.response,
+            self.angular_step
         )
     }
 }
@@ -274,6 +343,13 @@ pub enum SplitReason {
     TransmitterKnot,
     /// The fit missed its budget; the interval was halved.
     Refine,
+    /// A blockage flag changes: the first sample in the new state.
+    Blockage,
+    /// A pattern region changes (a pattern edge or kink): the first sample in the new
+    /// region.
+    PatternRegion,
+    /// An effective parameter change ([`Boundary`]).
+    Boundary,
 }
 
 impl SplitReason {
@@ -283,6 +359,9 @@ impl SplitReason {
             Self::ReceiverKnot => "rx_knot",
             Self::TransmitterKnot => "tx_knot",
             Self::Refine => "refine",
+            Self::Blockage => "blockage",
+            Self::PatternRegion => "pattern_region",
+            Self::Boundary => "boundary",
         }
     }
 }
@@ -296,7 +375,8 @@ pub struct Split {
     pub reason: SplitReason,
     /// For a refinement: the residuals of the interval that was halved.
     pub residuals: Option<Residuals>,
-    /// For a refinement: that interval's first sample and length.
+    /// For a refinement, blockage or pattern-region split: the interval that was split
+    /// (first sample and length).
     pub interval: Option<(u64, u64)>,
 }
 
@@ -446,10 +526,87 @@ struct Eval {
     phase: Phase,
     /// Exact coordinate, Q32.32 bits (0 without a coordinate).
     coord: i128,
-    /// Amplitude, volts.
+    /// Amplitude magnitude, volts.
     amplitude: f64,
-    /// V_ref: the amplitude without the response (Friis at the light-time range).
+    /// V_ref: Friis at the light-time range with both antennas at peak gain, without
+    /// the response (contracts §2).
     v_ref: f64,
+    /// arg of the antenna gain, radians (0 without antennas).
+    psi: f64,
+    /// Where the gain may be discontinuous.
+    state: GainState,
+    /// Unit directions in the transmit and receive antenna frames.
+    dirs: Option<(Vec3, Vec3)>,
+}
+
+/// The exact model at one sample ([`PathModel::exact`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExactSample {
+    /// Delay, target samples.
+    pub delay_samples: f64,
+    /// Carrier phase, antenna phase included.
+    pub phase: Phase,
+    /// Amplitude magnitude, volts.
+    pub amplitude: f64,
+    /// V_ref at this sample's range, volts (the fit uses the block start's,
+    /// [`PathFit::v_ref`]).
+    pub v_ref: f64,
+    /// Pattern regions and blockage.
+    pub state: GainState,
+}
+
+/// Whether a fitted (signed amplitude, phase) meets the budgets against `exact`:
+/// relative amplitude and phase at or above the null floor `v_ref·10⁻²`, the complex
+/// error 10⁻⁵·`v_ref` below it (contracts §2; `v_ref` is the block's, as in
+/// [`PathFit::v_ref`]). Returns (amplitude residual over its budget, phase residual
+/// over its budget), each accepted at ≤ 1.
+pub fn gain_residuals(a_fit: f64, phase_fit: Phase, exact: &ExactSample, v_ref: f64) -> (f64, f64) {
+    let two_pi = 2.0 * core::f64::consts::PI;
+    let d = phase_fit.wrapping_sub(exact.phase).to_bits() as i64 as f64 / TWO_POW_64 * two_pi;
+    if exact.amplitude >= NULL_FLOOR_REL * v_ref && exact.amplitude > 0.0 {
+        let rel = (a_fit.abs() - exact.amplitude).abs() / exact.amplitude;
+        let d = if a_fit < 0.0 {
+            wrap_pi(d + core::f64::consts::PI)
+        } else {
+            d
+        };
+        (rel / AMPLITUDE_BUDGET_REL, d.abs() / PHASE_BUDGET_RAD)
+    } else {
+        let half = libm::sin(0.5 * d);
+        let diff = a_fit - exact.amplitude;
+        let err2 = diff * diff + 4.0 * (a_fit * exact.amplitude) * (half * half);
+        (
+            libm::sqrt(err2.max(0.0)) / (BELOW_FLOOR_ABS_REL * v_ref),
+            0.0,
+        )
+    }
+}
+
+/// `c` cycles as a phase, wrapped into [0, 1).
+fn cycles_to_phase(c: f64) -> Phase {
+    let f = c - libm::floor(c);
+    let bits = f * TWO_POW_64;
+    if bits >= TWO_POW_64 {
+        Phase::ZERO
+    } else {
+        Phase::from_bits(bits as u64)
+    }
+}
+
+/// The angle between two unit vectors, radians.
+fn angle_between(a: Vec3, b: Vec3) -> f64 {
+    2.0 * libm::asin(((a - b).norm() * 0.5).min(1.0))
+}
+
+/// `x` wrapped into (−π, π].
+fn wrap_pi(x: f64) -> f64 {
+    let two_pi = 2.0 * core::f64::consts::PI;
+    let y = x - two_pi * libm::floor(x / two_pi + 0.5);
+    if y <= -core::f64::consts::PI {
+        y + two_pi
+    } else {
+        y
+    }
 }
 
 impl PathModel<'_> {
@@ -476,7 +633,7 @@ impl PathModel<'_> {
         let tau = lt.tau_s;
         let f_inst = self.offset_hz - self.carrier_hz() * lt.tau_rate;
         let gain = self.fold.map_or(1.0, |h| h.magnitude(f_inst));
-        let phase = self
+        let mut phase = self
             .offset
             .phase_at(t)
             .wrapping_sub(carrier_phase(self.carrier_uhz, tau)?);
@@ -488,8 +645,19 @@ impl PathModel<'_> {
             }
             None => 0,
         };
-        let v_ref = self.volts_m / lt.range_m;
-        let amplitude = v_ref * gain;
+        let v_iso = self.volts_m / lt.range_m;
+        let mut amplitude = v_iso * gain;
+        let (mut v_ref, mut psi, mut state, mut dirs) = (v_iso, 0.0, GainState::default(), None);
+        if let Some(a) = self.antennas {
+            let g = a.evaluate(&lt);
+            let c: C64 = g.gain;
+            amplitude *= c.abs();
+            psi = if c == C64::ZERO { 0.0 } else { c.arg() };
+            phase = phase.wrapping_add(cycles_to_phase(psi / (2.0 * core::f64::consts::PI)));
+            v_ref = v_iso * a.reference_gain();
+            state = g.state;
+            dirs = Some((g.tx_dir_ant, g.rx_dir_ant));
+        }
         Ok(Eval {
             t: t.to_q64_64(),
             tau,
@@ -498,6 +666,21 @@ impl PathModel<'_> {
             coord,
             amplitude,
             v_ref,
+            psi,
+            state,
+            dirs,
+        })
+    }
+
+    /// The exact model at channel sample `n` (for validation against the fit).
+    pub fn exact(&self, clock: &dyn ClockMap, n: SampleIndex) -> Result<ExactSample, FitError> {
+        let e = self.eval(clock, n)?;
+        Ok(ExactSample {
+            delay_samples: e.tau * self.target_rate_hz(),
+            phase: e.phase,
+            amplitude: e.amplitude,
+            v_ref: e.v_ref,
+            state: e.state,
         })
     }
 
@@ -576,10 +759,56 @@ fn positions(us: &[f64], n: u64) -> Vec<u64> {
     v
 }
 
-/// The signed difference of two phases, radians.
-fn phase_error_rad(a: Phase, b: Phase) -> f64 {
-    let d = a.wrapping_sub(b).to_bits() as i64;
-    (d as f64 / TWO_POW_64 * 2.0 * core::f64::consts::PI).abs()
+/// The continuous antenna-phase branch ψ′ and the amplitude sign at each node, from
+/// each node's (ψ = arg c, |c|): ψ′ is ψ or ψ + π, whichever is within π/2 of the
+/// previous node's ψ′, and the sign is −1 with ψ + π (contracts §15.6). A node with
+/// zero amplitude has no phase: it keeps the previous ψ′ (review fix: arg 0 = 0 reset
+/// the branch to an arbitrary reference and could flip the sign of every later node).
+fn resolve_branch(nodes: impl Iterator<Item = (f64, f64)>) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let mut prev: Option<f64> = None;
+    for (psi, amplitude) in nodes {
+        let Some(p) = prev else {
+            out.push((psi, 1.0));
+            if amplitude > 0.0 {
+                prev = Some(psi);
+            }
+            continue;
+        };
+        if amplitude == 0.0 {
+            out.push((p, 1.0));
+            continue;
+        }
+        let d = wrap_pi(psi - p);
+        let (d, sign) = if d.abs() <= 0.5 * core::f64::consts::PI {
+            (d, 1.0)
+        } else {
+            (wrap_pi(d + core::f64::consts::PI), -1.0)
+        };
+        out.push((p + d, sign));
+        prev = Some(p + d);
+    }
+    // A leading zero node keeps its own ψ = 0, which is also in the exact phase that
+    // becomes D0, so the phase polynomial stays consistent.
+    out
+}
+
+/// What fitting one interval produced.
+enum Fitted {
+    /// A segment (accepted or not), boxed: it is far larger than a split.
+    Segment(Box<Segment>),
+    /// The gain state changes inside the interval: split at this block-local sample
+    /// (the first in the new state), for this reason.
+    Split(u64, SplitReason),
+}
+
+/// Why the gain changes between states `a` and `b`.
+fn state_reason(a: GainState, b: GainState) -> SplitReason {
+    if a.tx_blocked != b.tx_blocked || a.rx_blocked != b.rx_blocked {
+        SplitReason::Blockage
+    } else {
+        SplitReason::PatternRegion
+    }
 }
 
 /// Fits one interval `[first, first + n)` of the block starting at sample `n0`.
@@ -589,18 +818,53 @@ fn fit_interval(
     n0: SampleIndex,
     first: u64,
     n: u64,
-) -> Result<Segment, FitError> {
+) -> Result<Fitted, FitError> {
     let at = |j: u64| -> Result<Eval, FitError> { model.eval(clock, n0.checked_add(first + j)?) };
+    // Every check point is evaluated once; the nodes are among them.
+    let checks: Vec<(u64, Eval)> = positions(&CHECKS, n)
+        .into_iter()
+        .map(|j| at(j).map(|e| (j, e)))
+        .collect::<Result<_, _>>()?;
+
+    // A gain-state change between adjacent checks: bisect to the first sample in the
+    // new state and split there (module docs).
+    for w in checks.windows(2) {
+        let ((mut lo, a), (mut hi, b)) = (w[0], w[1]);
+        if a.state != b.state {
+            let mut right = b.state;
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                let s = at(mid)?.state;
+                if s == a.state {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                    right = s;
+                }
+            }
+            return Ok(Fitted::Split(first + hi, state_reason(a.state, right)));
+        }
+    }
+
     let nodes = positions(&NODES, n);
     let evals = nodes
         .iter()
-        .map(|&j| at(j))
+        .map(|&j| match checks.iter().find(|(k, _)| *k == j) {
+            Some(&(_, e)) => Ok(e),
+            None => at(j),
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let e0 = evals[0];
     let f_s = model.target_rate_hz();
     let f_e = model.carrier_hz();
     let xs: Vec<f64> = nodes.iter().map(|&j| j as f64).collect();
     let dt = |e: &Eval| (e.t - e0.t) as f64 / TWO_POW_64 / 1e12;
+
+    // The antenna phase branch and the amplitude sign at each node (module docs):
+    // ψ′ continues the previous node's branch, and the amplitude takes the sign that
+    // goes with it.
+    let two_pi = 2.0 * core::f64::consts::PI;
+    let branch = resolve_branch(evals.iter().map(|e| (e.psi, e.amplitude)));
 
     // Delay. The fitted cubic must stay inside ±(2³¹ − 1) samples over the whole
     // interval, interior extrema included (review fix: node checks alone missed an
@@ -619,10 +883,18 @@ fn fit_interval(
     d[0] = e0.tau * f_s;
     let delay = DelayPoly::from_f64_differences(d, n)?;
 
-    // Phase: the variation in f64, D0 exact.
+    // Phase: the variation in f64 (antenna branch included), D0 exact.
     let ys: Vec<f64> = evals
         .iter()
-        .map(|e| model.offset_hz * dt(e) - f_e * (e.tau - e0.tau))
+        .zip(&branch)
+        .map(|(e, &(psi, _))| {
+            let v = model.offset_hz * dt(e) - f_e * (e.tau - e0.tau);
+            if model.antennas.is_some() {
+                v + (psi - branch[0].0) / two_pi
+            } else {
+                v
+            }
+        })
         .collect();
     let mut d = forward_differences(interpolate(&xs, &ys));
     d[0] = 0.0;
@@ -648,17 +920,27 @@ fn fit_interval(
         None => None,
     };
 
-    // Amplitude: f32 cubic in the kernel's x.
+    // Amplitude: a signed f32 cubic in the kernel's x.
+    let signed: Vec<f64> = evals
+        .iter()
+        .zip(&branch)
+        .map(|(e, &(_, sign))| {
+            if sign < 0.0 {
+                -e.amplitude
+            } else {
+                e.amplitude
+            }
+        })
+        .collect();
     let inv_len = (1.0 / n as f64) as f32;
-    let amplitude = if evals.iter().all(|e| e.amplitude == e0.amplitude) {
-        AmplitudePoly::constant(e0.amplitude as f32, n)
+    let amplitude = if signed.iter().all(|&v| v == signed[0]) {
+        AmplitudePoly::constant(signed[0] as f32, n)
     } else {
         let xa: Vec<f64> = nodes
             .iter()
             .map(|&j| f64::from((j as f32) * inv_len))
             .collect();
-        let ya: Vec<f64> = evals.iter().map(|e| e.amplitude).collect();
-        let a = interpolate(&xa, &ya);
+        let a = interpolate(&xa, &signed);
         AmplitudePoly {
             c: a.map(|v| v as f32),
             inv_len,
@@ -685,27 +967,47 @@ fn fit_interval(
     };
     let key_hz = offset_uhz as f64 * 1e-6;
 
-    // Residuals against the exact model.
+    // Residuals against the exact model. The null floor and the below-floor bound use
+    // V_ref at the block start (contracts §2).
+    let v_ref = model.eval(clock, n0)?.v_ref;
     let mut residuals = Residuals::default();
-    let mut prev_f: Option<f64> = None;
-    for j in positions(&CHECKS, n) {
-        let e = at(j)?;
+    let mut prev: Option<&Eval> = None;
+    for (j, e) in &checks {
+        let j = *j;
         let mut r = Residuals {
             delay_samples: (delay.eval(j)?.to_samples_f64() - e.tau * f_s).abs(),
-            phase_rad: phase_error_rad(phase.eval(j)?, e.phase),
             ..Residuals::default()
         };
         if let (Some(c), Some(m)) = (&coord, model.coord) {
             let units = (c.at(j)? - e.coord) as f64 / TWO_POW_32;
             r.coord_samples = (units * f_s / m.rate_hz()).abs();
         }
-        // Relative above the null floor; below it the absolute bound 10⁻⁵·V_ref
+        // Complex comparison (module docs). At or above the null floor: relative
+        // amplitude and arg(fit/exact); below it the absolute bound 10⁻⁵·V_ref
         // (contracts §2), expressed as the relative budget of an amplitude at
-        // 10⁻⁵/budget·V_ref (review fix: a deep-stopband value that underflows f32 is
-        // a 100 % relative error but no error at all against V_ref).
-        let scale = e.amplitude.max(1e-5 / AMPLITUDE_BUDGET_REL * e.v_ref);
-        if scale > 0.0 {
-            r.amplitude_rel = (f64::from(amplitude.eval(j)) - e.amplitude).abs() / scale;
+        // 10⁻⁵/budget·V_ref (review fix, prompt 9: a deep-stopband value that underflows
+        // f32 is a 100 % relative error but no error at all against V_ref).
+        let a_fit = f64::from(amplitude.eval(j));
+        let d_phase = {
+            let bits = phase.eval(j)?.wrapping_sub(e.phase).to_bits() as i64;
+            bits as f64 / TWO_POW_64 * two_pi
+        };
+        if e.amplitude >= NULL_FLOOR_REL * v_ref && e.amplitude > 0.0 {
+            r.amplitude_rel = (a_fit.abs() - e.amplitude).abs() / e.amplitude;
+            let d = if a_fit < 0.0 {
+                wrap_pi(d_phase + core::f64::consts::PI)
+            } else {
+                d_phase
+            };
+            r.phase_rad = d.abs();
+        } else {
+            let half = libm::sin(0.5 * d_phase);
+            let diff = a_fit - e.amplitude;
+            let err2 = diff * diff + 4.0 * (a_fit * e.amplitude) * (half * half);
+            let scale = BELOW_FLOOR_ABS_REL / AMPLITUDE_BUDGET_REL * v_ref;
+            if scale > 0.0 {
+                r.amplitude_rel = libm::sqrt(err2.max(0.0)) / scale;
+            }
         }
         match (model.filtered, model.fold) {
             (Some((_, tol)), _) => r.response = (e.f_inst - key_hz).abs() / tol,
@@ -713,16 +1015,20 @@ fn fit_interval(
             // σ/8 between adjacent check points (review fix: a sweep across a sharp
             // transition could vanish between checks).
             (None, Some(h)) => {
-                if let Some(p) = prev_f {
-                    r.response = (e.f_inst - p).abs() / (0.125 * h.sigma_hz());
+                if let Some(p) = prev {
+                    r.response = (e.f_inst - p.f_inst).abs() / (0.125 * h.sigma_hz());
                 }
-                prev_f = Some(e.f_inst);
             }
             (None, None) => {}
         }
+        if let (Some((tx, rx)), Some((ptx, prx))) = (e.dirs, prev.and_then(|p| p.dirs)) {
+            r.angular_step =
+                angle_between(tx, ptx).max(angle_between(rx, prx)) / ANGULAR_STEP_MAX_RAD;
+        }
+        prev = Some(e);
         residuals = residuals.max(r);
     }
-    Ok(Segment {
+    Ok(Fitted::Segment(Box::new(Segment {
         first,
         len: n,
         delay,
@@ -731,10 +1037,11 @@ fn fit_interval(
         amplitude,
         offset_uhz,
         residuals,
-    })
+    })))
 }
 
-/// Fits `[first, first + n)`, halving on a missed budget (module docs).
+/// Fits `[first, first + n)`, splitting at gain-state changes and halving on a missed
+/// budget (module docs). State splits do not count toward the refinement depth.
 #[allow(clippy::too_many_arguments)]
 fn fit_refined(
     model: &PathModel<'_>,
@@ -746,7 +1053,19 @@ fn fit_refined(
     out: &mut Vec<Segment>,
     splits: &mut Vec<Split>,
 ) -> Result<(), FitError> {
-    let seg = fit_interval(model, clock, n0, first, n)?;
+    let seg = match fit_interval(model, clock, n0, first, n)? {
+        Fitted::Segment(seg) => *seg,
+        Fitted::Split(at, reason) => {
+            splits.push(Split {
+                at,
+                reason,
+                residuals: None,
+                interval: Some((first, n)),
+            });
+            fit_refined(model, clock, n0, first, at - first, depth, out, splits)?;
+            return fit_refined(model, clock, n0, at, first + n - at, depth, out, splits);
+        }
+    };
     if seg.residuals.accepted() {
         out.push(seg);
         return Ok(());
@@ -783,8 +1102,11 @@ fn fit_refined(
 pub struct PathFit {
     /// Segments tiling `[0, len)`.
     pub segments: Vec<Segment>,
-    /// Every split, knots first, then refinements in the order they happened.
+    /// Every split: knots and boundaries first, then state splits and refinements in
+    /// the order they happened.
     pub splits: Vec<Split>,
+    /// The link's V_ref at the block's first sample, volts (contracts §2).
+    pub v_ref: f64,
 }
 
 impl PathFit {
@@ -826,6 +1148,24 @@ pub fn fit_path(
             cuts.push((c, SplitReason::TransmitterKnot));
         }
     }
+    for b in model.boundaries {
+        let at = AcqInstant::from_truth_time(b.at);
+        let rx_at = match b.side {
+            // Only inside the block: the boundary list spans the whole run, and an
+            // instant before the receiver clock's start has no sample (review fix).
+            BoundarySide::Receive if t_lo < at && at <= t_hi => Some(at),
+            BoundarySide::Receive => None,
+            BoundarySide::Emit if e_lo <= at && at <= e_hi => {
+                Some(light_time::solve_emit(&*geo.rx, &*geo.tx, at)?.rx.instant)
+            }
+            BoundarySide::Emit => None,
+        };
+        if let Some(t) = rx_at
+            && let Some(c) = local(t)?
+        {
+            cuts.push((c, SplitReason::Boundary));
+        }
+    }
     cuts.sort_by_key(|&(c, r)| (c, r as u8));
     cuts.dedup_by_key(|c| c.0);
     let mut splits: Vec<Split> = cuts
@@ -853,12 +1193,36 @@ pub fn fit_path(
             &mut splits,
         )?;
     }
-    Ok(PathFit { segments, splits })
+    let v_ref = model.eval(clock, n0)?.v_ref;
+    Ok(PathFit {
+        segments,
+        splits,
+        v_ref,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review regression: a node where the gain is exactly zero keeps the branch, so
+    /// a real gain changing sign through a zero node stays one smooth signed cubic.
+    #[test]
+    fn zero_nodes_keep_the_phase_branch() {
+        let pi = core::f64::consts::PI;
+        // ψ = 1.7 on one side of the zero, 1.7 − π on the other: a sign change. A
+        // reset to ψ = 0 at the zero node would see 1.7 − π as within π/2 and keep the
+        // sign.
+        let b = resolve_branch([(1.7, 1.0), (1.7, 0.5), (0.0, 0.0), (1.7 - pi, 0.5)].into_iter());
+        let signs: Vec<f64> = b.iter().map(|x| x.1).collect();
+        assert_eq!(signs, [1.0, 1.0, 1.0, -1.0]);
+        for (psi, _) in &b {
+            assert!((psi - 1.7).abs() < 1e-15, "{b:?}");
+        }
+        // A leading zero node keeps ψ = 0 and does not pin the branch.
+        let b = resolve_branch([(0.0, 0.0), (2.0, 1.0), (2.1, 1.0)].into_iter());
+        assert_eq!(b, [(0.0, 1.0), (2.0, 1.0), (2.1, 1.0)]);
+    }
 
     #[test]
     fn carrier_phase_is_the_exact_fraction() {

@@ -1,0 +1,101 @@
+# Scheduled emissions and causal links (prompt 11): a ground "radar" sends a 1 µs
+# pulse at 1030 MHz every 2.5 ms; an aircraft "beacon" answers each pulse it hears
+# above -74 dBm with a 450 ns pulse at 1090 MHz, 3 µs after the arrival. A receiver
+# site hears both on two channels. The truth record lists every emission, the
+# interrogation each reply answers, the arrivals at each stream and entity states
+# every 5 ms. These are generic library behaviors, not the SSR and Mode A/C models.
+# Lint it with: sim lint examples/behavior.toml
+# Run it with:  sim run --offline examples/behavior.toml --out /tmp/behavior
+# Replay with:  sim replay /tmp/behavior/run/manifest.json
+
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 11
+run_mode = "offline"
+
+[metadata]
+name = "behavior"
+description = "A periodic pulsed emitter and a responder, seen by a two-channel receiver."
+
+[render]
+duration = "20 ms"
+block = "1 ms"
+
+[truth]
+state_interval = "5 ms"
+
+[[platforms]]
+name = "radar_site"
+position = { lat = 51.0, lon = -1.15, alt = "80 m MSL" }
+
+[[platforms]]
+name = "rx_site"
+position = { lat = 51.0, lon = -1.0, alt = "60 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic" }]
+
+# 15 km west of the radar at FL100, heading east at 250 kt.
+[[platforms]]
+name = "aircraft"
+position = { lat = 51.0, lon = -1.364, alt = "FL100" }
+
+[platforms.trajectory]
+kind = "maneuvers"
+heading = "90 deg"
+speed = "250 kt"
+
+[[platforms.trajectory.maneuvers]]
+kind = "straight"
+duration = "1 s"
+
+[[emitters]]
+name = "radar"
+platform = "radar_site"
+frequency = "1030 MHz"
+power = "50 dBm"
+behavior = "periodic"
+waveform = "pulse"
+pulse = { width = "1 us", rise = "50 ns", fall = "50 ns" }
+periodic = { interval = "2.5 ms", start = "0.2 ms" }
+
+[[emitters]]
+name = "beacon"
+platform = "aircraft"
+frequency = "1090 MHz"
+power = "54 dBm"
+behavior = "responder"
+waveform = "pulse"
+pulse = { width = "450 ns", rise = "50 ns", fall = "100 ns" }
+responder = { source = "radar", delay = "3 us", sensitivity = "-74 dBm" }
+
+[[receivers]]
+name = "rx"
+platform = "rx_site"
+mount = "mast"
+
+[[receivers.channels]]
+name = "uplink"
+center_frequency = "1030 MHz"
+sample_rate = "8 MS/s"
+bandwidth = "6 MHz"
+front_end = { gain = "20 dB", noise_figure = "5 dB" }
+adc = { full_scale = "-20 dBm", bits = 16 }
+sinks = ["recording"]
+
+[[receivers.channels]]
+name = "downlink"
+center_frequency = "1090 MHz"
+sample_rate = "8 MS/s"
+bandwidth = "6 MHz"
+front_end = { gain = "20 dB", noise_figure = "5 dB" }
+adc = { full_scale = "-20 dBm", bits = 16 }
+sinks = ["recording"]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"
+resources = ["scratch_disk"]
+
+[[resources]]
+name = "scratch_disk"
+kind = "disk"
+capacity = "400 MB/s"

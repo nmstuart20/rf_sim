@@ -10,6 +10,7 @@ publish.workspace = true
 iqsim-core.workspace = true
 iqsim-units.workspace = true
 iqsim-geo.workspace = true
+libm.workspace = true
 
 [lints]
 workspace = true

@@ -765,3 +765,286 @@ Append one entry per prompt. Newest at the bottom. Each entry covers what was bu
   - **P2, light-time first guess outside the span.** It is now clamped into the moving endpoint's span.
 - I also found and fixed a cost problem while fixing the above: activity tests built tables at every segment offset, and the LEO test took 9 minutes. They now use the nominal tables with a one-sample margin.
 - It found no issues in the work-list monotonicity check, the kernel's segment handling, per-segment culling and headroom, the trajectory fingerprints or the truth record.
+
+## Prompt 10: Antennas, mounts and airframe blockage (2026-12-12)
+
+**Built** (contracts §15)
+
+- `iqsim-antenna` (pattern library written by Codex CLI to my spec in a separate git worktree, reviewed, two call-site adaptations only):
+  - `C64`, `CVec3`, `FieldGain` (θ̂/φ̂ field, |E|² = realized gain), `spherical`, and `coupling` (bilinear, no conjugate, reciprocity).
+  - The `Pattern` trait (`field`, `peak_gain`, `polarization_agnostic`, `region`) and `PatternGrid` with the `iqsim-pattern v1` text format.
+  - The parametric library: isotropic, short and half-wave dipoles, monopole and blade over an infinite or finite ground plane, SSR sum/difference/control, Airy dish, `cos^q` patch (linear or circular), and weighted arrays of any element. Normalisations are computed once by fixed-order quadratures.
+  - `Airframe` (solid cylinders and convex plates, ray tests in body coordinates, a constant shadow loss).
+  - `link` (mine): `Installation`, `LinkAntennas::evaluate(&LightTime)`. Directions go ECI → ECEF → body → antenna, TX at the emission instant and RX at the receive instant; both fields are coupled in ECI; blockage applies per end; `GainState` holds the regions and blocked flags.
+- `iqsim-geo::trajectory::Mounted`: a phase centre at a body-frame lever arm (p + q·l, v + q·(ω × l), a + q·(ω × (ω × l))).
+- `iqsim-runtime`:
+  - `antenna`: resolves `[[antennas]]`, mounts and airframes into the resolved scenario. Pattern grids are keyed by file SHA-256, and airframe files are read and validated once. `MountPlan` turns a resolved mount into an `Installation` at a carrier.
+  - `scene`: a non-origin end is wrapped as `Lookback(Mounted(platform))`, and its `LinkAntennas` are kept unless both ends are trivial.
+  - `geometry`:
+    - the exact model multiplies the amplitude by |c| and adds arg c to the phase;
+    - gain-state changes between checks are bisected to a split (`blockage`, `pattern_region`);
+    - the antenna phase is taken on a continuous branch with a signed amplitude, so nulls are smooth sign changes;
+    - residuals are complex, with the null floor at 10⁻² of the block-start V_ref and phase unchecked below it;
+    - a new angular-step residual (≤ 0.25° per check step);
+    - a general `Boundary { at, side: Emit | Receive }` list (`boundary` splits).
+    - `PathModel::exact` and `gain_residuals` expose the exact model for dense validation.
+  - `offline`: truth schema 3 (per-link `antennas` and `geometry_fit.v_ref_volts`); pattern and airframe files registered as assets. `RESOLVER_VERSION` 4. `iqsim-contracts`: `AssetKind::Airframe`.
+- `iqsim-scenario`:
+  - `[[antennas]]`, mount `lever_arm` and `orientation`, and `platforms.airframe` (inline or a file);
+  - `parse_airframe` and `validate_airframe_file`;
+  - lint for every field (contracts §11.4). A mount's antenna must now resolve (`isotropic` is built in).
+  - The schema is regenerated.
+- `examples/antennas.toml` (+ `examples/airframes/narrowbody.toml`): a belly blade on an airframe, an SSR sum pattern on a 12 m mast, and a vertical half-wave dipole. `sim lint`, `sim run` and `sim replay` pass. Truth shows co-polarized links (0 dB mismatch), 25.3 dBi SSR gain at 8.5° elevation, and a π coupling phase on the dipole link.
+- Tests:
+  - antenna 18 (Codex: directivity, polarization, grid, airframe) and 3 link unit tests;
+  - geo 3 (`Mounted` against finite differences in a turn);
+  - scenario 2 new, 1 updated;
+  - runtime 6 in `tests/antennas.rs`, 1 in `tests/antenna_assets.rs`, and updated geometry and moving tests.
+
+  Measured:
+  - **Directivity** (Codex, independent quadratures): every pattern within 4.4·10⁻⁷ relative of its closed form or of 4π. Short and half-wave dipoles, the λ/4 monopole (3.2818), the patch 2(q+1) and the dish mean gain are exact forms; 2-, 4- and 8-element broadside array peaks equal N within 9·10⁻¹³.
+  - **Polarization:** linear → circular −3.0103 dB at any roll, co-polar 0 dB, crossed linear and opposite hands below 10⁻²⁹. Through the full link chain: two vertical dipoles 10 km apart give |c| = 1.5; a horizontal receive dipole is cross-polarized (p < 10⁻¹²).
+  - **Lever arm:** a 20 m arm toward the receiver shortens the fitted delay by 20 m/c (66.71 ns) within 10⁻⁴ samples; a sideways arm changes it by < 10⁻³ samples.
+  - **Banked turn:** in a 30° left bank, the fuselage hides a site 20 km abeam (8.5° below the horizon) on the inside of the turn from a belly blade. A top blade loses a site on the outside. The belly blade keeps the outside site. The blocked link's amplitude falls by more than 20 dB, and so does the rendered power.
+  - **Blockage boundary:** the block where the site disappears splits at a pattern region (the ray crosses the blade's ground plane, sample 264) and then at `blockage` (sample 267). Sample 267 is the first blocked sample. Every sample of the block meets every budget, and output is identical across 1, 3 and 8 threads.
+  - **Monopulse null:** an aircraft crossing an SSR difference beam at 20 km. The exact gain dips to 4·10⁻⁸ V. The fitted signed amplitude changes sign inside one 1 ms block with no split, and every sample is within 2·10⁻⁶ of its budgets.
+  - **Zenith null:** a vertical ground dipole and a belly blade, with the aircraft directly overhead. Both patterns are zero there. The 20 blocks around it meet the complex below-floor bound at every sample with a margin over 10⁶.
+  - **Boundaries:** an emission-time boundary cuts at the first sample whose emission instant is at or after it; a receive-time one cuts at its own sample.
+  - **Assets:** a grid and an airframe file register as `antenna_pattern` and `airframe`. Replay rejects one changed pattern value, a changed airframe and a missing airframe before rendering. A malformed grid fails resolution.
+
+**Golden hashes (re-blessed with `cargo xtask bless`, each explained)**
+
+- `runtime/minimal_truth`, `runtime/moving_truth`, `runtime/iq_file_truth`: truth schema 3. Each link gains `antennas` (`path_gain_db` 0, null mounts), `geometry_fit.max_residuals.angular_step` (0) and `geometry_fit.v_ref_volts`. I diffed the old and new `iq_file` truth field by field: nothing else changed.
+- **No sample hash changed.** Isotropic origin mounts take the prompt 9 path unchanged (no `Mounted` wrapper, no antenna evaluation), and the old and new example sample files are byte-identical. The new null-floor rule (phase unchecked below 10⁻²·V_ref) changed no refinement in the existing examples.
+
+**Contracts changed** (numeric contract still version 0)
+
+- New §15: antenna frame and field convention, the parametric library and its approximations, the grid format, mounts and phase centres, coupling, airframe blockage, and the gain in the fitter.
+- §2: the V_ref formula with peak gains, logged per path.
+- §6: resolver 4, truth schema 3, and the new asset kinds.
+- §9: placements.
+- §11.4: the antenna, mount and airframe fields and their lint; `sim run` applies antennas.
+- §12.3: lever arms are used.
+- §14.1, §14.3, §14.4: phase centres, the amplitude model, complex residuals, the angular step, boundaries and the new split reasons.
+
+**Decisions and deviations**
+
+- **The prompt's banked-turn wording versus the physics.** The prompt says a belly antenna "loses sight of a ground site on the outside of a banked turn". A bank toward the inside of the turn points the belly toward the *outside*, so a belly blade loses a site on the *inside* (the low-wing side) once the bank exceeds the depression angle; a top antenna loses the outside one. The test checks all three cases, and I confirmed them by diagnosis before writing the assertions. Tell me if the prompt meant something else.
+- **Phase centres via a trajectory wrapper** (`Lookback(Mounted(platform))`), so light time, knots and fingerprints stay untouched. α × l is omitted from the acceleration (declared).
+- **Signed amplitude through nulls** instead of a π phase jump, with the branch restarted in each interval.
+- **Blockage is a hard step** (default 20 dB), not band-limited, and placed at the first sample of the new state. Diffraction around the airframe is not modelled.
+- **Discontinuities are found by bisection between checks**, with a 0.25° angular-step residual so that narrow features cannot hide between checks; anything narrower is a declared limit. Patterns declare smooth regions (`Pattern::region`); there are no explicit boundary surfaces.
+- **Isotropic is polarization-agnostic**, so isotropic mounts change nothing. An agnostic end keeps its own complex amplitude (an array factor for an array of isotropic elements). With one agnostic end the partner's pattern phase and sign are dropped, so its zeros become kinks the fitter refines around (declared).
+- **V_ref is the block start's** in the fitter (§2). Truth logs its [min, max] per path, not per block, to keep the record small.
+- **Patterns are built at the emitter's carrier**, and both ends of a path use it. A wideband emitter's pattern does not vary across its band.
+- **Velocity aberration** (≤ |v|/c) is not modelled.
+- The runtime passes no `Boundary` list yet; behaviour (prompt 11 on) will. The API and its emission/receive mapping are tested.
+- Unknown mount antennas are now lint errors. One existing lint test used undeclared antennas ("iso", "dipole") and now uses `isotropic`.
+
+**Dependencies**
+
+- No new external crates. `iqsim-antenna` gains `libm` (already a workspace dependency, MIT). No new internal edges: runtime → antenna already existed (`cargo xtask deps` passes).
+
+**Open questions**
+
+- **Gain steps in the band-limited model.** A blockage step is applied at sample resolution. A truly band-limited step would need an edge-table treatment of amplitude steps, as for pulse edges. Is that wanted, or is the declared approximation enough until terrain diffraction (prompt 22)?
+- **SSR model fidelity.** The analytic SSR beam is a stand-in. Prompt 12 (scan, monopulse) may want measured LVA grids, which `grid` already supports.
+- **Per-link pattern frequency.** Should a receiver's pattern use the channel centre, not the emitter carrier? They differ only for out-of-band emitters.
+
+**Independent review**
+
+- Codex wrote the `iqsim-antenna` pattern library (complex, jones, pattern, parametric, airframe, and their 18 tests) to my spec in a separate git worktree. I reviewed it and brought it in unchanged. The two call sites I adapted were in the runtime (its dipole constructors return `Result`).
+- The Codex read-only review stopped at its usage limit before reporting anything. At the user's request I did the review myself, against the same brief: the fitter, the link chain, `Mounted`, resolution and assets, lint, the patterns, and whether the tests fail when the feature is broken. Findings, each fixed with a regression test unless noted:
+  - **P1, unmounted ends blocked by their own airframe.** An emitter or stream without a mount on a platform with an airframe was an isotropic point at the platform origin, inside the fuselage cylinder, so every ray lost the shadow loss (−20 dB on every link). Origin ends now ignore the airframe, and a mount whose phase centre is inside a cylinder is a resolution error (on the surface is fine). The test fails on the old code (it showed `tx_blocked` and −20 dB).
+  - **P1, SSR polarization flip at the zenith.** The SSR used the *unit* transverse projection of x̂, which flips sign through the zenith while |E| is near −26 dB of the peak voltage. That is a gain step: 1 ms blocks refine to sample resolution, but with long blocks the 12-halving limit cannot reach a sample, so an overflight would fail with `FitError::Budget`. The field is now the unnormalised projection (|E| ∝ cos el, zero overhead), renormalised. The independent 4π integral still holds, and a new test checks that the field is continuous through the zenith.
+  - **P2, an agnostic array lost its phase.** An array of isotropic elements is agnostic, and c was √(G_tx·G_rx), which dropped its array factor's phase and sign. Agnostic ends now keep their own complex amplitude; the isotropic antenna is unchanged (A = 1, bit-identical).
+  - **P3, a zero-gain node reset the phase branch** to ψ = 0, which can flip the sign of later nodes (for ψ beyond ±π/2). The checks would catch it and refine, so it cost segments rather than accuracy. A zero node now keeps the branch (unit test with ψ = 1.7).
+  - **Defensive, no bug.** Receive-side boundaries outside the block are now skipped before any clock lookup, as Emit-side ones were. With the ideal clock the old lookup was harmless: instants before its epoch map to sample 0, which is filtered.
+  - Also fixed earlier in my pass: the fitter's null floor now uses the block-start V_ref (§2); two identical match arms in `link.rs` were merged; the example's description had claimed a blockage its geometry does not produce.
+- **No issues found** in:
+  - `Mounted` kinematics (ω relative to ECEF in body axes, checked against finite differences);
+  - the ECI → ECEF → body → antenna chain and its instants (checked end to end by the co- and cross-polarized dipole tests and by the wall blockage test);
+  - state-split termination (a split is strictly inside its interval);
+  - consistency of the signed amplitude with the phase D0 and the residuals;
+  - grid keying and replay verification of asset files;
+  - the lint coverage against §11.4;
+  - region numbering against field discontinuities (monopole horizon, dish and patch back hemisphere, SSR elevation kinks and rear zones, grid cells).
+- The runtime tests would fail with the feature broken (by inspection of their assertions; the two regressions above were also run against the old code where noted): with gains ignored, the null and blockage tests fail their depth and amplitude assertions; with lever arms ignored, the delay test fails.
+
+## Prompt 11: Behavior engine and truth log (2026-12-15)
+
+**Built** (contracts §4, §16)
+
+- `iqsim-core::commit`: `CommitBoundary` (C, `reserve`, `reserve_ceil` onto the 1 ps grid, `effective = max(requested, C)`) and `StreamKind::Behavior` (code 2) in the Philox registry.
+- `iqsim-behavior` (from an empty crate):
+  - `Engine`: a discrete-event engine. Events are ordered by `(time, lane, id, seq)`: at equal times commands come first, ordered by ingress sequence, then entity events, ordered by entity id and per-entity scheduling sequence. Handlers (`Behavior::handle`) see only their state, the event and a `Ctx` (time, timers, `emit`, link queries, Philox streams).
+  - Lookahead: `advance` checks the latency budget, reserves `[C, until)` at the shared boundary and only then processes events before `until`. `emissions_for(rx, from, to)` hands a block every emission whose arrival window meets it. The window comes from two link queries (first pulse start, last pulse end), the target's filter lead and lag, and a 1 µs margin. It refuses below the horizon `to + lead`, so a block can never be built from an incomplete set. `retire` drops emissions that can no longer reach any receiver.
+  - Admission: `admit` (atomic; t_eff = max(requested, C); next ingress sequence; unknown targets rejected but numbered and logged) and `insert_logged` (replay with logged t_eff and ingress, never recomputed). Command: `SetEnabled`.
+  - `LinkQuery` / `LinkRequest` / `LinkReport` (arrival, delay, range, free-space factor, TX/RX gain, polarization, shadow, blocked flags, received power), a trait implemented by the runtime.
+  - `TruthLog`: emissions with causes and triggers, arrivals, receptions, admissions, applied commands and entity states at a configurable interval.
+  - Library: `Periodic` and `Responder` (generic vehicles; see Decisions).
+- `iqsim-runtime`:
+  - `link::LinkModel`: the link query over the renderer's own geometry. It solves light time forward from the emission (`solve_emit`) between phase centres, evaluates `LinkAntennas` and gives P·(λ/4πR)²·|c|².
+  - `pipeline::Pipeline`: the v1 commit actor, block-major. Per block it takes every stream's acquisition interval, advances behavior to the largest horizon, builds each rendered stream's work list with its emissions, renders, runs the chain or port, and retires. `status()` reports C, the behavior horizon and per-stream render progress separately. `admit` and `insert_logged` pass through.
+  - `scene`: `StaticWaveform::Scheduled { entity }` and `build_block_with(b, emissions)`. Per block, the entity's emissions become one pulse train whose coordinate origin is the block's first acquisition floored to the sample grid (after review; see below), and an empty block is not fitted. `block_span`.
+  - `plan`: behaviors, pulses, schedules, responders, emitter entity ids (collisions rejected) and `truth_state_interval_ps`; `RESOLVER_VERSION` 5; `RunPlan.emitters`.
+  - `offline`: `render_all` now drives the `Pipeline`; truth schema 4 adds the `behavior` section (`behavior_record`); `RunError::Behavior`.
+- `iqsim-scenario`: emitter `pulse`, `periodic` and `responder` tables, top-level `[truth] state_interval`, and lint for all of them (§11.4). The schema is regenerated.
+- `examples/behavior.toml`: a ground radar (1 µs pulse at 1030 MHz every 2.5 ms) and an aircraft responder (450 ns at 1090 MHz, 3 µs after each arrival above −74 dBm), heard by a two-channel receiver. `sim lint`, `sim run` (0.48 s for 20 ms of two 8 MS/s channels, release) and `sim replay` pass.
+- Tests:
+  - behavior: 8 (`tests/engine.rs`) and 1 unit test (emission extents);
+  - core: 2 (commit) and the registry;
+  - scenario: 1 new (behaviors and tables, 19 messages), the examples list;
+  - runtime: 8 in `tests/behavior.rs` (4 of them added after the review), and 1 rejection case added to `validation.rs`.
+
+  Measured:
+  - **Tie ordering:** six insertion orders of three entities, with same-instant timers, give identical truth and the order (time, entity, scheduling). Commands at equal times precede entity events and follow ingress order.
+  - **Lookahead, engine level (adversarial):** 5 ms and ≈10 ms paths, a three-stage reply chain (replies made milliseconds after their cause), 250 µs blocks and leads and lags on two receivers. Every emission whose exact footprint meets a block is in that block's set (> 200 block/emission pairs checked), and a request 1 ps short of the horizon fails.
+  - **Lookahead, through the renderer:** 30 ms with 4.7 ms and 9.3 ms paths, a 0.7 ms interval, 20–30 µs pulses and 250 µs blocks. Every block rendered from the engine's set is bit-identical, on both channels, to the same block rendered with every emission of the run. A mutation (windows ignoring emission duration) fails both lookahead tests.
+  - **Commit boundary:** a command requested for 2 ms after behavior reached 10 ms takes effect at C = 10 ms and runs before the entity's own 10 ms event. Committed emissions are untouched. A stale boundary, an over-budget advance and a logged admission behind C are refused.
+  - **Command causality (validation table):** in the pipeline, a disable requested for 2 ms is admitted after block 32 (C ≈ 8 ms, render progress 32 000 samples on both streams). Emissions before C are identical to the baseline. Every sample stays identical until the first suppressed interrogation would arrive, so the interrogations in flight at C are still rendered. The logged admission, inserted before the run, replays to identical samples and truth. At engine level, live admission and replay with 250 µs, 3 ms and 20 ms advance steps give identical truth.
+  - **Determinism:** `examples/behavior.toml` gives identical sample, truth and deterministic-manifest hashes with 1 and 5 threads, and replays.
+  - **Truth against IQ:** 8 interrogations at 0.2 + 2.5k ms, each answered exactly 3 µs after its reception. Every pulse sits at the truth arrival sample, > 30 dB above the noise, with nothing in the 26 samples before it. Received power at the aircraft is −66 dBm.
+  - **Link model:** the receive-side solution at the reported arrival returns the emission instant within 2 ps; power equals Friis with the reported gains to 10⁻¹²; a mounted dipole's gain equals the antenna module's own evaluation.
+
+**Golden hashes (re-blessed with `cargo xtask bless`, each explained)**
+
+- `runtime/minimal_truth`, `runtime/moving_truth`, `runtime/iq_file_truth`: truth schema 4, which adds the `behavior` section (empty for always-on emitters). I checked each new truth file: deleting the section and setting the schema back to 3 reproduces the old digest byte for byte.
+- **No sample hash changed.** Always-on links take the old path, and the pipeline renders them identically.
+- New: `runtime/behavior_truth`, `runtime/behavior_rx_uplink`, `runtime/behavior_rx_downlink`.
+
+**Contracts changed** (numeric contract still version 0)
+
+- §4: ordering settled (commands first at equal times, by ingress sequence; then entity id, then per-entity sequence); latency defaults; the implementation note.
+- New §16: engine, ordering and boundary; emissions, windows, lookahead and the pipeline; the link query; library behaviors; truth schema 4.
+- §1.5: `StreamKind::Behavior`, emitter entity ids.
+- §6: resolver 5, truth schema 4.
+- §9: placement.
+- §11.4: behavior fields and lint; what `sim run` supports.
+
+**Decisions and deviations**
+
+- **Generic `periodic` and `responder` behaviors.** The prompt asks for causal links and emissions wired into rendering but defines no behavior before prompt 12. I added the two smallest generic behaviors that exercise scheduling, link-budget reception and causal links end to end. They draw no random numbers and are not SSR or Mode A/C models. Tell me if you would rather keep them test-only.
+- **The link query is a trait in `iqsim-behavior`, implemented by the runtime.** `iqsim-behavior` does not depend on `iqsim-antenna` (the fixed graph), so this avoids a new edge and keeps behavior and rendering on one geometry.
+- **Emissions happen at the handler's time.** A delayed reply is a timer, then an emission. So every emission at t_e < H exists once events before H are processed, and a command at C can still suppress a reply that is scheduled but not yet emitted.
+- **Arrival windows use the exact link-query light time**, not a static maximum-delay bound. That is tighter and cannot be wrong for any geometry; the renderer's precise activity test still runs inside.
+- **Event ids are per entity**, so truth does not depend on insertion order, admission timing or advance chunking. The first version used a global scheduling counter, and the replay test caught it.
+- **Block-major offline pipeline.** All streams advance block by block through one commit actor. Before this, each stream ran to the end in turn, which cannot share behavior or a boundary.
+- **Latency budget** = one block + the largest stream filter lead + 100 ms depth, measured from the start of the block being rendered. A fixed 100 ms would have rejected blocks longer than 100 ms. Without the lead, a narrow filter would have been rejected too (review finding 5).
+- **Emission parameters.** Each emission keeps its own carrier and power. The scene scales amplitude by √(P_e/P_emitter) but rejects a carrier that differs from the emitter's. Per-emission carriers come with runtime frequency changes (prompt 16).
+- **Truth covers behavior up to the final horizon** (last block end plus the largest lead), recorded as `processed_ps`. Streams without sinks still take part in the horizons, so truth does not depend on which streams render.
+- **Lint skips library-path behaviors and waveforms** (containing `/` or `.`), as before; resolution rejects them.
+- **No durable event log yet**: admission returns the record, and logging, fsync and acks arrive with prompt 16. Continuous (`always_on`) emitters are not engine entities, so commands to them are rejected rather than ignored.
+
+**Dependencies**
+
+- No new crates and no new internal edges (`cargo xtask deps` passes). `iqsim-behavior` still depends only on core, units, contracts, scenario and geo.
+
+**Independent review (Codex CLI, read-only) and fixes**
+
+Codex reviewed the whole change and reported 9 findings. Each fix has a regression test, and each test was checked to fail without its fix.
+
+1. **P1, trajectory span.** Link queries can look past the render end: the last emissions, plus their pulse length, plus the light time. A moving responder 4.7 ms away from an interrogation made at 9.9 ms failed the run with an out-of-span error. Fix: with scheduled emitters, trajectories now extend by the longest pulse plus 2 s (`BEHAVIOR_SPAN_MARGIN_PS`, §16.3). Test: `link_queries_past_the_render_end_stay_inside_the_trajectories` (it failed before the fix with exactly that error).
+2. **P1, overlapping edges.** `EmissionSpec::extent` accepted a rise lasting past the fall start, and the renderer would then draw past the end the windows were computed from. Fix: it now requires `start + rise ≤ fall_start` and edges of 0 to 1 ms (`MAX_EDGE_PS`). Resolution checks the same. Test: the unit test in `emission.rs`.
+3. **P2, receive-side dependencies past C.** A link report computed at emission time describes the receiver at arrival, which can be after C. No change in v1: trajectories, mounts and antennas are fixed, and `SetEnabled` is read when the reception is handled. The rule for prompt 16 commands that change geometry or gains is now written in §16.1, and listed in the open questions below.
+4. **P2, scene origin.** The coordinate origin of a scheduled link was the earliest emission handed to the block, so a pulse's floored Q32.32 coordinate could depend on which other emissions were in the set. Fix: the origin is now the block's first acquisition, floored to the sample grid, so it is independent of the set and consistent across blocks (§16.2). Test: `windowed_work_lists_equal_exhaustive_ones` compares work lists field for field. It fails at block 21 with the old origin, while the sample-level test did not catch it.
+5. **P2, budget for CW-only scenarios.** A 1 kS/s antenna port at 900 Hz (≈ 120 ms response) exceeded the 100 ms depth with no behavior at all. Fix: the budget includes the largest filter lead. Test: `a_long_filter_lead_does_not_exceed_the_latency_budget` (it fails with `LatencyBudget` if the lead is removed).
+6. **P2, no streams.** A lint-clean scenario with emitters but no receiver channel or antenna port ran zero blocks and produced an empty truth log. Fix: behavior now runs over the render duration in nominal blocks. Test: `behavior_runs_without_any_stream`.
+7. **P3, replay state.** `insert_logged` consumed an ingress number before rejecting an invalid record, and `u64::MAX` overflowed. Fix: every check now runs before any state changes, with checked increments (also in `admit`). Test: added to the replay engine test.
+8. **P3, lint versus resolution.** Lint accepted a 20 ns width with the default 50 ns rise, and edges over the renderer's 1 ms limit. Fix: lint checks the effective defaults and the 1 ms limit (§11.4). The schema was regenerated (doc text only). Test: 3 new messages in `behaviors_and_their_tables`.
+9. **P3, test bug.** The command-causality test compared complex sample counts against interleaved `f32` vectors, so it checked only half the span. Fixed. The full span is unchanged.
+
+Codex also suggested a near-zero-delay lookahead case with filter lead, a clock offset and a partial last block. `windowed_work_lists_equal_exhaustive_ones` now covers it (all 16 stream-blocks busy). The behavior goldens did not change through any of these fixes.
+
+**Open questions**
+
+- Commands that change geometry, antennas or gains (prompt 16) must respect the §16.1 receive-side rule: either re-query receptions at their arrival, or hold the change until every in-flight arrival it affects. Which one?
+- Should `always_on` emitters become engine entities, so enable/disable and parameter commands produce `Boundary` splits in the continuous paths (the prompt 10 API)? I left that for prompt 16.
+- Antenna selection per pulse: SSR P2 radiates on the control pattern (prompt 12). An emission currently has one antenna. Prompt 12 can either add a per-pulse antenna or model the control channel as a second entity.
+- The truth log is JSON for now; Parquet comes with prompt 13.
+
+## Prompt 12: SSR interrogator and Mode A/C transponder (2026-12-16)
+
+**Built** (contracts §17; §6, §9, §11.4, §15.4, §16.4 updated)
+
+- `iqsim-waveform::mode_ac`: the standard Mode A/C timings as integer-ps constants, each citing ICAO Annex 10 Vol IV §3.1.1 in a comment. Also linear-edge pulses placed by their half-amplitude points (`LinearPulse`), parameterized edges (`Edges`, checked: each edge 0–1 µs, rise + fall ≤ 2 × duration), the interrogation sum (P1, P3) and control (P2) layouts for Modes A and C, `ReplyBits` (squawk ↔ the 12 code bits, slot positions), the reply layout (F1, code pulses, F2, SPI), and `decode_reply`.
+- `iqsim-antenna::link::Scan`: an installation can rotate about body z with a period and a start azimuth. The angle comes from the exact instant (integer ps mod period plus the fraction), so whole turns repeat exactly. `Installation::view` evaluates it at the emission instant (TX) or receive instant (RX), so the link query and the renderer see the same rotating beam.
+- `iqsim-behavior`:
+  - Engine: `EntitySpec.aux_antennas` (channels 1, 2, …), `Ctx::emit_on(channel, …)`, `Ctx::antenna_on`, `Emission.channel`; `LinkQuery::pressure_altitude_ft` (default: an error) and `Ctx::pressure_altitude_ft`.
+  - `mode_ac::SsrInterrogator`: PRI from the PRF, a stagger pattern, Philox jitter, the Mode A/C interlace, P1/P3 on the sum channel and P2 on the control channel; `SetEnabled`.
+  - `mode_ac::ModeAcTransponder`: P1/P3 vs MTL, SLS at P2 (suppress at P2 ≥ P1, always reply at P1 − P2 ≥ 9 dB, a linear-in-dB reply probability in between, drawn from Philox), a 35 µs suppression window, dead time after each reply, a reply at P3 + 3 µs + Philox jitter, Mode A squawk with SPI inside ident windows, Mode C from Gillham of the platform's pressure altitude (framing pulses only without altitude), and per-reason counters in its state.
+- `iqsim-scenario`: `[emitters.ssr_interrogator]` and `[emitters.mode_ac_transponder]` tables with defaults matching typical equipment, plus lint (§11.4). The schema is regenerated.
+- `iqsim-runtime`:
+  - `plan`: `ResolvedInterrogator` and `ResolvedTransponder` (defaults, a check through the behavior configs, and a per-unit carrier offset drawn at resolution); `RESOLVER_VERSION` 6.
+  - The interrogator becomes two scene emitters: the sum on its mount with the scan, and `<name>.control`, which uses the same mount and scan with the control antenna and power. `RunPlan.channels` and `channel_name` map them back.
+  - `StaticWaveform::Scheduled { entity, channel }`; `LinkModel` answers pressure altitude through the run's `AltitudeModel`; the pipeline builds the new entities with their auxiliary antennas.
+  - Truth: emissions carry `channel` when it is not 0.
+- `examples/mode_ac.toml`: an LVA-type SSR (2.4° sum and control patterns, 4.8 s scan starting at 27°, 400 Hz with a three-step stagger and ±5 µs jitter, A/C interlace), two aircraft at FL100 and FL180 (squawks 4321 with ident, and 7000), and a receiver with 1030 and 1090 MHz channels. `sim lint`, `sim run` (0.9 s for 120 ms of two 10 MS/s channels, release) and `sim replay` pass.
+- Tests:
+  - waveform: 4 unit tests (layouts, one-hot code positions, code round trip, decoder);
+  - antenna: 1 (scan pointing);
+  - behavior: 16 in `tests/mode_ac.rs` (6 of them added after the review);
+  - scenario: 1 new (`mode_ac_tables`, 19 + 10 messages) and the examples list;
+  - runtime: 5 in `tests/mode_ac.rs` (1 added after the review).
+
+  Measured:
+  - **Standard timing (engine):** every P1/P2/P3 and reply pulse has its half-amplitude leading edge and duration exactly as specified (0.8 µs; 2, 8 and 21 µs; 0.45 µs on the 1.45 µs grid; 20.3 µs; SPI at +4.35 µs). The reply's F1 sits 3 µs ± jitter after P3, and the jitter stays within its bound and matches the Philox draws.
+  - **Sidelobes (engine):** P2 at 0 dB or +3 dB relative to P1 gives 0 replies out of 8. P2 9 or 20 dB below gives 8 out of 8. Between those, every decision matches its draw, `u < margin/9`.
+  - **Suppression and dead time (engine):** a second interrogator 20 µs after a suppressing pair is blocked, and one 60 µs after is answered. Interrogations 80 µs apart lose the second to the 100 µs dead time; 200 µs apart, both are answered; with zero dead time, both are answered.
+  - **MTL boundary:** −74.0 dBm replies; −74.1 dBm does not.
+  - **Through the runtime, with the real rotating patterns:** in 120 ms the beam sweeps both aircraft. Out of 48 interrogations, ac1 made 15 replies and ac2 made 15. Every reply was made with the beam within 2° of the aircraft. Every interrogation that arrived above MTL with a margin of at least 9 dB was answered. More than 20 sidelobe interrogations per aircraft arrived above MTL with P2 ≥ P1 and were suppressed. Codes decode to the squawks, SPI is present only for ac1, and Mode C replies carry the Gillham code of FL100 and FL180.
+  - **IQ against truth:** every interrogation and reply pulse at ≥ 30 dB SNR was timed in the rendered receiver output (138 uplink and 201 downlink pulses; garbled reply pairs skipped). Each half-amplitude leading edge is within 15 ns of truth arrival + group delay (σ ≈ 4 ns), and each width is within 20 ns of the nominal width; the test tolerances are 20 ns and 30 ns. Pulses too weak to time are the sum pattern's back-lobe P1/P3.
+  - **Determinism:** identical sample, truth and deterministic-manifest hashes with 1 and 6 threads, and replay passes. Carrier offsets are reproducible per seed, differ between units and between seeds, and stay within the spread.
+
+**Golden hashes**
+
+- New: `runtime/mode_ac_truth`, `runtime/mode_ac_rx_uplink`, `runtime/mode_ac_rx_downlink`. I blessed them on the new test, then re-blessed them with `cargo xtask bless` after the review fixes. Per-pulse link queries moved replies by 1–5 ps: the aircraft closes at ≈ 64 m/s, so P3's light time is 2 ps (Mode A) or 5 ps (Mode C) shorter than P1's. Rounding the reply time once removed ½ ps more. In the IQ, the downlink changed, and one uplink sample changed by 1 LSB, one sample before an ac2 reply: the reply's leakage into the 1030 MHz channel. Interrogation emissions and all counters are unchanged.
+- **No existing golden changed.** The new resolved-scenario keys are omitted when absent, `channel` appears in truth only when it is not 0, and the earlier links render unchanged.
+
+**Contracts changed** (numeric contract still version 0)
+
+- New §17: pulses and layouts, scan, interrogator, transponder, tests.
+- §6: resolver 6 (truth and manifest schemas unchanged).
+- §9: placement, the new internal edge, and `libm` in iqsim-behavior.
+- §11.4: lint for the new tables; what `sim run` supports.
+- §15.4: scanning installations.
+- §16.4: channels and auxiliary antennas; the pressure-altitude query.
+
+**New dependencies**
+
+- **Internal edge iqsim-behavior → iqsim-waveform (design change).** The transponder needs the same pulse layouts and code tables that rendering uses. Duplicating them in behavior would let the decision logic and the radiated waveform drift apart. iqsim-waveform depends only on core and worklist, so no cycle is possible; `cargo xtask deps` passes.
+- `libm` in iqsim-behavior: already a workspace dependency (MIT/Apache-2.0, no transitive dependencies). It is used for log10 of the SLS margin, so behavior stays off std transcendentals.
+
+**Decisions and deviations**
+
+- **P2 is a separate emission on a second channel**, made at the same instant as P1/P3. A single emission carries one antenna and one link, but P2 radiates on the control pattern. The scene renders each (entity, channel) as its own link, and the truth names it `<emitter>.control`.
+- **The scan is configured on the interrogator table but applied to the mount plan of both channels.** Rotation is a property of the installation, and the control antenna shares the sum antenna's phase centre and turret. A control antenna on a separate mount is not supported (lint requires the interrogator's mount; the control channel copies it).
+- **SLS in the 0–9 dB band.** The standard fixes the endpoints only: suppress at P2 ≥ P1, reply at P1 − P2 ≥ 9 dB. In between, a reply probability that rises linearly in dB (one Philox draw per decision) is my choice. Tell me if you would rather use a hard threshold.
+- **Decisions at the half-amplitude arrivals:** SLS at P2, then the reply decision at P3. Suppression and dead time block a pair when they extend past its P1. This is a link-level model: no pulse-shape or garble decoding (§17.4).
+- **Defaults:** scan 4.8 s, start azimuth 0, interlace A/C, control power = emitter power, MTL −74 dBm, reply delay 3 µs, reply jitter ±50 ns, dead time 100 µs, suppression 35 µs, carrier spread ±1 MHz, ident 18 s, interrogation and reply edges 75/100 ns.
+- **Carrier offset at resolution.** The offset is drawn once per unit from Philox (instance 2) and recorded in the resolved scenario. The emitter's carrier is therefore fixed for the run and the scene builder needs no per-emission carrier.
+- **Mode C without altitude** (altitude reporting off, or outside the Gillham range) sends framing pulses only and is counted. It is not suppressed.
+- **`interrogators` omitted = every SSR, `[]` = none.** The field is `Option<Vec<…>>`, so the two cases are distinct.
+- **Citations.** I confirmed these values from secondary sources: the reply delay (3.1.1.7.10, 3 ± 0.5 µs with 0.1 µs jitter), the suppression window (35 ± 10 µs) and the MTL (nominally −71 dBm, limits −69 to −77 dBm). The sources are a reproduction of Annex 10 Vol IV §3.1.1, an ICAO APAC SURICG-9 information paper, FAA TSO-C74c, 14 CFR 43 App. F, MIT LL ATC-9 and DTIC ADA010473. The Codex review gave different sub-paragraphs for pulse shapes, suppression and dead time than mine, and neither set could be checked against a primary text (the copy it cited refused automated fetches). So those constants now cite the enclosing paragraph (3.1.1.4 or 3.1.1.7) and its subject. Annex 10 Vol IV Amendment 92 applies from June 2026. Every paragraph number must be checked against the edition in force.
+- **Default MTL −74 dBm.** This is more sensitive than the standard's nominal −71 dBm but inside its limits, for typical equipment. The constant's comment used to call −74 dBm nominal; the review corrected that.
+
+**Open questions**
+
+- A runtime squawk, ident and altitude-reporting command belongs to prompt 16 (`SetEnabled` already works for both behaviors).
+- Should the transponder model pulse-level decoding of overlapping interrogations, and garbling between replies at the receiver? That is beyond link level; today replies simply sum in the IQ.
+- Is a control antenna on a separate mount (a different phase centre) needed?
+
+**Codex review** (read-only, after the first CI pass; every finding fixed, each with a regression test)
+
+- **P1, per-pulse link budgets.** P1, P2 and P3 used the link at the interrogation's emission instant, so a beam or geometry change between P1 and P3 was invisible. Fix: each pulse gets its own link query at its own emission instant (`ModeAcTransponder::pulse_at`). Test: a beam that fades between P1 and P3 leaves P3 below MTL and gets no reply; before the fix it was answered.
+- **P1, reply delay ± jitter.** Lint accepted `reply_delay = "2.5 us"` with the default ±50 ns jitter, which allows 2.45 µs. Fix: lint and `TransponderConfig::check` require delay ± jitter (defaults included) within 3 ± 0.5 µs.
+- **P1, PRI overflow.** Only the shortest interval was checked, so a huge stagger overflowed the interval sum. Fix: PRF ≥ 0.1 Hz, and every stagger entry and the jitter within ±1/prf, in lint and in `InterrogatorConfig::check` (PRI ≤ 10 s). Every interval then stays within 30 s.
+- **P1, lint panic.** `rise = "9223372036854775807 ps"` overflowed `r + f` inside lint. Fix: the sum is computed in i128. Lint tests cover these three values.
+- **P2, equal-time suppression.** A suppressing P2 at exactly another pair's P3 lost to the reply if the reply's decision had been scheduled first. Fix: the decision runs at t_P3 + 1 ps, and suppression is a list of windows [start, end). A window counts when start ≤ t_P3 and end > t_P1. Test: P2 1 ps before or exactly at P3 suppresses, 1 ps after does not. Deciding at t_P3 instead fails the test (mutation-checked).
+- **P2, phantom dead time.** A reply cancelled by a disable still set dead time. Fix: a planned reply only holds `busy_until`, which is cleared on cancel; dead time starts when a reply is radiated, and so do the reply and altitude counters. Test: disable between P3 and F1, re-enable 20 µs later, and the next interrogation is answered.
+- **P2, `interrogators = []`** meant every SSR. Fix: `Option`; omitted = all, `[]` = none. A runtime test resolves both.
+- **P2, interrogator carrier unchecked.** A 915 MHz SSR could trigger a transponder, because reception has no frequency selectivity. Fix: 1030 ± 0.2 MHz in lint and config check (and 1090 ± 3 MHz in the transponder check).
+- **P2, generic responder and P2.** With an SSR as its source, a zero-delay `responder` could answer the control emission before P2 arrived. Fix: the responder answers only its source's primary channel (§16.4). Test: one reply per interrogation, each caused by the sum emission.
+- **P3:** the reply time was rounded twice, 1 ps early with odd rises; it is now rounded once, and the test is now exact (≤ ½ ps). Lint now also checks a positive MTL and ident-window end overflow. Citations and the MTL wording are fixed (see Citations above). A one-hot test now pins all 12 code positions to independently written values, since the round trip could not catch a permutation shared by encoder and decoder. Boundary tests were added: the exact end of the dead time (P1 at the end answered, 1 ps earlier not) and the coincident P2/P3 above.
+- Codex found no issue in: the layouts, slot order, X slot, SPI and Gillham mapping, half-amplitude conversion, sum/control association, scan direction and instants, multi-channel windows, lookahead, retirement, scene channel filtering, Philox keying, determinism, carrier offsets, or replay.
+

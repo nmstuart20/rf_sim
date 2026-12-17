@@ -38,6 +38,9 @@
 //! - [`response`]: pre-sampling tap responses H_rx / B_out ([`TapResponse`]) and their
 //!   content identity ([`TapResponseId`]).
 //!
+//! Prompt 11 added [`commit`]: the shared exclusive commit boundary
+//! ([`CommitBoundary`], contracts §4).
+//!
 //! See `docs/contracts.md` §1, §2, §3, §5 and §10 for the contracts these types implement.
 //!
 //! Dependencies: no iqsim crates.
@@ -47,6 +50,7 @@
 pub mod amplitude;
 mod block;
 mod clock;
+pub mod commit;
 mod error;
 mod fixed;
 mod log;
@@ -71,6 +75,7 @@ pub use clock::{
     AcqInstant, ClockMap, ClockMapId, IdealClockMap, IdealTimestampClock, ReportedTime,
     TimestampClock,
 };
+pub use commit::{CommitBoundary, Reservation};
 pub use error::{NumericError, TimeError};
 pub use fixed::{
     DELAY_FRAC_BITS, Delay, POLY_EXTRA_BITS, Phase, f32_to_i64_ties_even, f64_to_i64_ties_even,

@@ -1,0 +1,120 @@
+# Antennas, mounts and airframe blockage (prompt 10): an aircraft radiates CW from a
+# belly blade mounted on an airframe with blockage primitives (a fuselage cylinder,
+# wing and fin plates), 20 km west of a site and flying toward it. The site receives
+# on an SSR sum pattern looking west, mounted on a 12 m mast, and its antenna port
+# listens on a vertical half-wave dipole. Gains, polarization and blockage of each
+# link are in run/truth.json (links[].antennas).
+# Lint it with: sim lint examples/antennas.toml
+# Run it with:  sim run --offline examples/antennas.toml --out /tmp/antennas
+# Replay with:  sim replay /tmp/antennas/run/manifest.json
+
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 11
+run_mode = "offline"
+
+[metadata]
+name = "antennas"
+description = "A belly blade on an airframe, seen by an SSR pattern and a dipole."
+
+[render]
+duration = "20 ms"
+block = "1 ms"
+
+[[antennas]]
+name = "belly-blade"
+kind = "blade"
+ground_radius = "1.5 m"
+
+[[antennas]]
+name = "ssr-sum"
+kind = "ssr"
+beamwidth = "2.4 deg"
+elevation_peak = "3 deg"
+elevation_cutoff = "-5 deg"
+channel = "sum"
+
+[[antennas]]
+name = "dipole"
+kind = "half_wave_dipole"
+
+# Antenna z points west (yaw 270°, pitch 90°), antenna x up. The dipole's axis
+# (antenna z) points up (roll 180°).
+[[platforms]]
+name = "site"
+position = { lat = 51.0, lon = -1.0, alt = "60 m MSL" }
+mounts = [
+  { name = "ssr", antenna = "ssr-sum", lever_arm = { z = "-12 m" }, orientation = { yaw = "270 deg", pitch = "90 deg" } },
+  { name = "mast", antenna = "dipole", lever_arm = { x = "30 m", z = "-8 m" }, orientation = { roll = "180 deg" } },
+]
+
+# 20 km west of the site at FL100, heading east at 250 kt, rolling into a 30° left
+# turn after 2 ms (the roll takes seconds; this short run sees only its start).
+[[platforms]]
+name = "aircraft"
+position = { lat = 51.0, lon = -1.285, alt = "FL100" }
+mounts = [{ name = "belly", antenna = "belly-blade", lever_arm = { x = "2 m", z = "2 m" } }]
+airframe = { path = "airframes/narrowbody.toml" }
+
+[platforms.trajectory]
+kind = "maneuvers"
+heading = "90 deg"
+speed = "250 kt"
+
+[[platforms.trajectory.maneuvers]]
+kind = "straight"
+duration = "2 ms"
+
+[[platforms.trajectory.maneuvers]]
+kind = "turn"
+bank = "30 deg"
+direction = "left"
+by = "45 deg"
+
+[[emitters]]
+name = "cw"
+platform = "aircraft"
+mount = "belly"
+frequency = "1090.2 MHz"
+power = "40 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "ssr"
+
+[[receivers.channels]]
+name = "ch0"
+center_frequency = "1090 MHz"
+sample_rate = "4 MS/s"
+bandwidth = "3 MHz"
+front_end = { gain = "30 dB", noise_figure = "5 dB" }
+adc = { full_scale = "-30 dBm", bits = 16 }
+sinks = ["recording"]
+
+[[antenna_ports]]
+name = "port"
+platform = "site"
+mount = "mast"
+center_frequency = "1090 MHz"
+sample_rate = "4 MS/s"
+bandwidth = "3 MHz"
+full_scale = "-40 dBm"
+sinks = ["port_recording"]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"
+resources = ["scratch_disk"]
+
+[[sinks]]
+name = "port_recording"
+kind = "sigmf"
+resources = ["scratch_disk"]
+
+[[resources]]
+name = "scratch_disk"
+kind = "disk"
+capacity = "400 MB/s"

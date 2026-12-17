@@ -1,0 +1,13 @@
+# A narrow-body airliner as blockage primitives (contracts §15.5), body frame:
+# x forward, y right, z down, origin at the fuselage axis below the wing root.
+fuselage = { radius = "2 m", front = { x = "18 m" }, back = { x = "-20 m" } }
+shadow_loss = "20 dB"
+
+[[plates]] # right wing, at the fuselage axis
+corners = [{ x = "4 m", y = "1.9 m" }, { x = "-3 m", y = "1.9 m" }, { x = "-7 m", y = "17 m" }, { x = "-5 m", y = "17 m" }]
+
+[[plates]] # left wing
+corners = [{ x = "4 m", y = "-1.9 m" }, { x = "-3 m", y = "-1.9 m" }, { x = "-7 m", y = "-17 m" }, { x = "-5 m", y = "-17 m" }]
+
+[[plates]] # fin
+corners = [{ x = "-14 m", z = "-1.9 m" }, { x = "-20 m", z = "-1.9 m" }, { x = "-22 m", z = "-9 m" }, { x = "-18 m", z = "-9 m" }]

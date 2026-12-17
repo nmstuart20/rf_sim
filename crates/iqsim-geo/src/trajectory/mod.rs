@@ -25,6 +25,7 @@ pub mod attitude;
 mod earth;
 mod flight;
 mod lookback;
+mod mounted;
 pub mod piece;
 pub mod profile;
 mod route;
@@ -49,6 +50,7 @@ pub use flight::{
     TurnRate, Waypoint,
 };
 pub use lookback::{Lookback, MAX_LOOKBACK};
+pub use mounted::Mounted;
 
 /// The kinematic state of a platform at one instant.
 #[derive(Clone, Copy, Debug, PartialEq)]

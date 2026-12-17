@@ -1,6 +1,7 @@
 //! Waveform generation and immutable signal tables.
 //! Per the plan section "Emitters, behaviors and waveforms", this crate owns
 //! analytic pulse envelopes, continuous native-rate signals, and IQ-file sources.
+//! [`mode_ac`] lays out SSR Mode A/C interrogation and reply pulse trains.
 //! Tap-specific filtering and fractional-delay tables support deterministic rendering.
 //!
 //! Dependencies: iqsim-core, iqsim-units.
@@ -9,6 +10,7 @@
 
 pub mod continuous;
 pub mod edge;
+pub mod mode_ac;
 
 pub use continuous::{
     ContinuousError, ContinuousSource, EndPolicy, MemorySource, ResampleKernel, ResampleKey,

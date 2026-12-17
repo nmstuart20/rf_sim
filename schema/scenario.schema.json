@@ -11,6 +11,13 @@
         "$ref": "#/$defs/AntennaPort"
       }
     },
+    "antennas": {
+      "description": "Antenna definitions that mounts refer to (`isotropic` is built in).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AntennaSpec"
+      }
+    },
     "emitters": {
       "description": "RF emitters.",
       "type": "array",
@@ -78,6 +85,10 @@
       "items": {
         "$ref": "#/$defs/Sink"
       }
+    },
+    "truth": {
+      "description": "Truth-log settings (privileged output, never consumer-visible).",
+      "$ref": "#/$defs/TruthSpec"
     },
     "world": {
       "description": "Earth model: geoid grid and local atmosphere (MSL heights, flight levels and\nMode C altitude).",
@@ -151,6 +162,32 @@
       },
       "additionalProperties": false
     },
+    "AirframeSpec": {
+      "description": "Airframe blockage primitives (contracts §15.5): inline, or a TOML file with the same\nfields (`fuselage`, `plates`, `shadow_loss`).",
+      "type": "object",
+      "properties": {
+        "fuselage": {
+          "description": "The fuselage cylinder.",
+          "$ref": "#/$defs/FuselageSpec"
+        },
+        "path": {
+          "description": "A TOML file with the airframe, relative to the scenario file. Excludes the inline\nfields.",
+          "type": "string"
+        },
+        "plates": {
+          "description": "Flat convex plates (wings, tail).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlateSpec"
+          }
+        },
+        "shadow_loss": {
+          "description": "Loss of a blocked ray (default 20 dB).",
+          "$ref": "#/$defs/Gain"
+        }
+      },
+      "additionalProperties": false
+    },
     "Altitude": {
       "description": "A altitude with a unit (m, km, ft, nmi, FL), written as a string, e.g. \"35000 ft MSL\". Units are case-sensitive.",
       "type": "string",
@@ -173,6 +210,61 @@
         "3 deg/s"
       ],
       "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:deg/s|°/s|rad/s)\\s*$"
+    },
+    "AntennaKind": {
+      "description": "Antenna models (contracts §15.3).",
+      "oneOf": [
+        {
+          "description": "Isotropic, polarization-agnostic.",
+          "type": "string",
+          "const": "isotropic"
+        },
+        {
+          "description": "Short (Hertzian) dipole along antenna z.",
+          "type": "string",
+          "const": "short_dipole"
+        },
+        {
+          "description": "Half-wave dipole along antenna z.",
+          "type": "string",
+          "const": "half_wave_dipole"
+        },
+        {
+          "description": "Monopole of a given height along antenna z over a ground plane.",
+          "type": "string",
+          "const": "monopole"
+        },
+        {
+          "description": "Quarter-wave blade (monopole) along antenna z over a ground plane.",
+          "type": "string",
+          "const": "blade"
+        },
+        {
+          "description": "SSR large-vertical-aperture antenna: boresight antenna z, up antenna x.",
+          "type": "string",
+          "const": "ssr"
+        },
+        {
+          "description": "Parabolic dish (uniform circular aperture), boresight antenna z.",
+          "type": "string",
+          "const": "dish"
+        },
+        {
+          "description": "Patch with a cos^q θ power pattern, boresight antenna z.",
+          "type": "string",
+          "const": "patch"
+        },
+        {
+          "description": "Element pattern × array factor.",
+          "type": "string",
+          "const": "array"
+        },
+        {
+          "description": "A complex θ/φ pattern grid read from a file.",
+          "type": "string",
+          "const": "grid"
+        }
+      ]
     },
     "AntennaPort": {
       "description": "An antenna-port output: the field at an antenna, band-limited by B_out, with\nno virtual-receiver effects (contracts §5).",
@@ -227,6 +319,113 @@
         "bandwidth"
       ]
     },
+    "AntennaSpec": {
+      "description": "An antenna definition (contracts §15.3). Which fields apply depends on `kind`;\n`sim lint` rejects the others. Physical sizes are in length units: the pattern is\nbuilt at each link's carrier.",
+      "type": "object",
+      "properties": {
+        "beamwidth": {
+          "description": "SSR azimuth 3 dB beamwidth (ssr: required).",
+          "$ref": "#/$defs/Angle"
+        },
+        "channel": {
+          "description": "SSR channel (ssr; default `sum`).",
+          "$ref": "#/$defs/SsrChannelSpec"
+        },
+        "control_fill": {
+          "description": "SSR control-pattern level toward boresight relative to its peak (ssr; default\n−15 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "diameter": {
+          "description": "Dish diameter (dish: required).",
+          "$ref": "#/$defs/Distance"
+        },
+        "efficiency": {
+          "description": "Dish aperture efficiency, 0 < η ≤ 1 (dish; default 0.6).",
+          "type": "number",
+          "format": "double"
+        },
+        "element": {
+          "description": "Array element antenna (array: required; not itself an array).",
+          "$ref": "#/$defs/LibraryRef"
+        },
+        "elements": {
+          "description": "Array element positions and weights (array: at least one).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArrayElementSpec"
+          }
+        },
+        "elevation_cutoff": {
+          "description": "SSR lower elevation cutoff (ssr; default −5°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "elevation_peak": {
+          "description": "SSR elevation of the beam peak (ssr; default 3°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "exponent": {
+          "description": "Patch power-pattern exponent q in cos^q θ (patch; default 2).",
+          "type": "number",
+          "format": "double"
+        },
+        "ground_radius": {
+          "description": "Ground-plane radius (monopole, blade; default: infinite ground plane).",
+          "$ref": "#/$defs/Distance"
+        },
+        "height": {
+          "description": "Monopole height (monopole: required).",
+          "$ref": "#/$defs/Distance"
+        },
+        "kind": {
+          "description": "The antenna model.",
+          "$ref": "#/$defs/AntennaKind"
+        },
+        "name": {
+          "description": "Name, referenced by mounts and arrays (not `isotropic`, which is built in).",
+          "$ref": "#/$defs/Ident"
+        },
+        "path": {
+          "description": "Pattern file in the `iqsim-pattern v1` format, relative to the scenario file\n(grid: required).",
+          "type": "string"
+        },
+        "polarization": {
+          "description": "Polarization (dish, patch; default `vertical`).",
+          "$ref": "#/$defs/PolarizationSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "ArrayElementSpec": {
+      "description": "One array element: position in the antenna frame and complex weight.",
+      "type": "object",
+      "properties": {
+        "gain": {
+          "description": "Weight magnitude (default 0 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "phase": {
+          "description": "Weight phase (default 0°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "x": {
+          "description": "Position along antenna x (default 0).",
+          "$ref": "#/$defs/Distance"
+        },
+        "y": {
+          "description": "Position along antenna y (default 0).",
+          "$ref": "#/$defs/Distance"
+        },
+        "z": {
+          "description": "Position along antenna z (default 0).",
+          "$ref": "#/$defs/Distance"
+        }
+      },
+      "additionalProperties": false
+    },
     "AttitudeSpec": {
       "description": "A fixed attitude relative to local north-east-down.",
       "type": "object",
@@ -242,6 +441,25 @@
         "roll": {
           "description": "Roll, right wing down positive (default 0°).",
           "$ref": "#/$defs/Angle"
+        }
+      },
+      "additionalProperties": false
+    },
+    "BodyVector": {
+      "description": "A vector in a platform's body frame (x forward, y right, z down).",
+      "type": "object",
+      "properties": {
+        "x": {
+          "description": "Forward (default 0).",
+          "$ref": "#/$defs/Distance"
+        },
+        "y": {
+          "description": "Right (default 0).",
+          "$ref": "#/$defs/Distance"
+        },
+        "z": {
+          "description": "Down (default 0).",
+          "$ref": "#/$defs/Distance"
         }
       },
       "additionalProperties": false
@@ -402,6 +620,14 @@
         }
       ]
     },
+    "Distance": {
+      "description": "A distance with a unit (m, km, ft, nmi), written as a string, e.g. \"20 nmi\". Units are case-sensitive.",
+      "type": "string",
+      "examples": [
+        "20 nmi"
+      ],
+      "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:m|km|ft|nmi)\\s*$"
+    },
     "Duration": {
       "description": "A duration with a unit (s, ms, us, µs, ns, ps), written as a string, e.g. \"20.3 us\". Units are case-sensitive.",
       "type": "string",
@@ -415,7 +641,7 @@
       "type": "object",
       "properties": {
         "behavior": {
-          "description": "Behavior from the library (placeholder reference).",
+          "description": "Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with\n[`Self::periodic`]), `responder` (with [`Self::responder`]),\n`ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`\n(with [`Self::mode_ac_transponder`]).",
           "$ref": "#/$defs/LibraryRef"
         },
         "frequency": {
@@ -426,6 +652,10 @@
           "description": "The recording an `iq_file` waveform plays (required exactly when\n`waveform = \"iq_file\"`).",
           "$ref": "#/$defs/IqFileSpec"
         },
+        "mode_ac_transponder": {
+          "description": "A Mode A/C transponder's settings (required exactly when\n`behavior = \"mode_ac_transponder\"`).",
+          "$ref": "#/$defs/ModeAcTransponderSpec"
+        },
         "mount": {
           "description": "The mount the emitter radiates from (default: the platform origin).",
           "$ref": "#/$defs/Ident"
@@ -433,6 +663,10 @@
         "name": {
           "description": "Unique entity name.",
           "$ref": "#/$defs/Ident"
+        },
+        "periodic": {
+          "description": "Schedule of a `periodic` emitter (required exactly when\n`behavior = \"periodic\"`).",
+          "$ref": "#/$defs/PeriodicSpec"
         },
         "platform": {
           "description": "The platform carrying the emitter.",
@@ -442,8 +676,20 @@
           "description": "Transmit power at the antenna input.",
           "$ref": "#/$defs/Power"
         },
+        "pulse": {
+          "description": "The pulse a `pulse` waveform transmits per emission (required exactly when\n`waveform = \"pulse\"`).",
+          "$ref": "#/$defs/PulseSpec"
+        },
+        "responder": {
+          "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
+          "$ref": "#/$defs/ResponderSpec"
+        },
+        "ssr_interrogator": {
+          "description": "An SSR interrogator's settings (only with `behavior = \"ssr_interrogator\"`;\nevery field has a default except `prf`, so the table is required).",
+          "$ref": "#/$defs/SsrInterrogatorSpec"
+        },
         "waveform": {
-          "description": "Waveform: the built-in `cw`, the built-in `iq_file` (with [`Self::iq_file`]), or\na library reference (not resolved yet).",
+          "description": "Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -508,6 +754,30 @@
         "gain"
       ]
     },
+    "FuselageSpec": {
+      "description": "A solid cylinder between two axis points in the body frame.",
+      "type": "object",
+      "properties": {
+        "back": {
+          "description": "Back axis point (tail).",
+          "$ref": "#/$defs/BodyVector"
+        },
+        "front": {
+          "description": "Front axis point (nose).",
+          "$ref": "#/$defs/BodyVector"
+        },
+        "radius": {
+          "description": "Radius.",
+          "$ref": "#/$defs/Distance"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "radius",
+        "front",
+        "back"
+      ]
+    },
     "Gain": {
       "description": "A gain with a unit (dB, dBi), written as a string, e.g. \"3 dBi\". Units are case-sensitive.",
       "type": "string",
@@ -534,6 +804,39 @@
       "description": "An entity name or a reference to one: ASCII letters, digits, '_' and '-'.",
       "type": "string",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+    },
+    "IdentSpec": {
+      "description": "One SPI activation.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "Truth time the pilot presses IDENT (not negative).",
+          "$ref": "#/$defs/Duration"
+        },
+        "duration": {
+          "description": "How long SPI is sent (default 18 s; 15 to 30 s per Annex 10).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "at"
+      ]
+    },
+    "InterrogationModeSpec": {
+      "description": "A Mode A/C interrogation mode.",
+      "oneOf": [
+        {
+          "description": "Identity (P1 → P3 8 µs).",
+          "type": "string",
+          "const": "A"
+        },
+        {
+          "description": "Altitude (P1 → P3 21 µs).",
+          "type": "string",
+          "const": "C"
+        }
+      ]
     },
     "IqFileSpec": {
       "description": "An IQ-file emitter: a SigMF ci16_le or cf32_le recording played on the emitter's\ncarrier (contracts §5.6). The emitter `frequency` is the RF frequency of the file's\n0 Hz, and its native rate is the recording's `core:sample_rate`.",
@@ -825,17 +1128,89 @@
       ],
       "pattern": "^\\s*[0-9]{1,2}\\s*[C-HJ-NP-Xc-hj-np-x]\\s*[A-HJ-NP-Za-hj-np-z]{2}\\s*(?:[0-9]\\s*){0,10}$"
     },
+    "ModeAcTransponderSpec": {
+      "description": "A Mode A/C transponder (contracts §17.4). It receives with, and replies from, the\nemitter's mount. The emitter `frequency` is the nominal reply carrier.",
+      "type": "object",
+      "properties": {
+        "altitude_reporting": {
+          "description": "Whether Mode C replies carry the pressure altitude (default true; otherwise\nframing pulses only).",
+          "type": "boolean"
+        },
+        "carrier_spread": {
+          "description": "Spread of this unit's carrier offset: the reply carrier is `frequency` plus a\nuniform draw in ±spread from the unit's Philox stream, at resolution (default\n1 MHz; `\"0 Hz\"` pins it). The carrier must stay within 1090 ± 3 MHz.",
+          "$ref": "#/$defs/Frequency"
+        },
+        "dead_time": {
+          "description": "Dead time after the end of each reply (default 100 µs; 0 to 125 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "fall": {
+          "description": "Pulse fall time (default 100 ns; 0 to 1 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "ident": {
+          "description": "SPI (ident) activations: Mode A replies inside one carry the SPI pulse.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IdentSpec"
+          }
+        },
+        "interrogators": {
+          "description": "The interrogators it answers. Omitted: every `ssr_interrogator` emitter; an\nempty list: none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ident"
+          }
+        },
+        "mtl": {
+          "description": "Minimum triggering level at the antenna (default −74 dBm).",
+          "$ref": "#/$defs/Power"
+        },
+        "reply_delay": {
+          "description": "P3 → F1 reply delay (default 3 µs; 2.5 to 3.5 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "reply_jitter": {
+          "description": "Peak reply jitter: uniform in ±jitter per reply (default 50 ns; 0 to 50 ns, so\nthe total stays within 0.1 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "rise": {
+          "description": "Pulse rise time (default 75 ns; 0 to 1 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "squawk": {
+          "description": "Mode A identity code: four octal digits, e.g. `\"7000\"`.",
+          "type": "string"
+        },
+        "suppression": {
+          "description": "Suppression after a suppressing P1–P2 pair (default 35 µs; 25 to 45 µs).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "squawk"
+      ]
+    },
     "Mount": {
-      "description": "An antenna mount on a platform (placeholder: lever arm and orientation come later).",
+      "description": "An antenna mount on a platform (contracts §15.4): an antenna, its phase centre's\nlever arm and its orientation in the body frame.",
       "type": "object",
       "properties": {
         "antenna": {
-          "description": "Antenna pattern from the library.",
+          "description": "The antenna: the built-in `isotropic` or the name of an `[[antennas]]` entry.",
           "$ref": "#/$defs/LibraryRef"
+        },
+        "lever_arm": {
+          "description": "Phase centre offset from the platform origin, body frame (x forward, y right,\nz down; default 0).",
+          "$ref": "#/$defs/BodyVector"
         },
         "name": {
           "description": "Name, unique within the platform.",
           "$ref": "#/$defs/Ident"
+        },
+        "orientation": {
+          "description": "Antenna frame relative to the body (3-2-1 yaw, pitch, roll; default identity).",
+          "$ref": "#/$defs/OrientationSpec"
         }
       },
       "additionalProperties": false,
@@ -859,10 +1234,68 @@
         }
       ]
     },
+    "OrientationSpec": {
+      "description": "An antenna frame's orientation relative to the body: `q_body_ant =\nq_z(yaw) ⊗ q_y(pitch) ⊗ q_x(roll)` (contracts §12.4).",
+      "type": "object",
+      "properties": {
+        "pitch": {
+          "description": "Rotation about the new y (default 0°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "roll": {
+          "description": "Rotation about the new x (default 0°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "yaw": {
+          "description": "Rotation about body z (default 0°).",
+          "$ref": "#/$defs/Angle"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PeriodicSpec": {
+      "description": "A periodic emitter's schedule: an emission at `start` and every `interval` after.",
+      "type": "object",
+      "properties": {
+        "interval": {
+          "description": "Emission interval (positive).",
+          "$ref": "#/$defs/Duration"
+        },
+        "start": {
+          "description": "Truth time of the first emission (default 0 s; not negative).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "interval"
+      ]
+    },
+    "PlateSpec": {
+      "description": "A flat convex polygon of zero thickness, body frame.",
+      "type": "object",
+      "properties": {
+        "corners": {
+          "description": "Corners in order (at least 3, coplanar, convex).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BodyVector"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "corners"
+      ]
+    },
     "Platform": {
       "description": "A platform: a body with a position, trajectory and antenna mounts.",
       "type": "object",
       "properties": {
+        "airframe": {
+          "description": "Airframe blockage primitives (default: none, nothing is blocked).",
+          "$ref": "#/$defs/AirframeSpec"
+        },
         "mounts": {
           "description": "Antenna mounts on the platform body.",
           "type": "array",
@@ -886,6 +1319,31 @@
       "additionalProperties": false,
       "required": [
         "name"
+      ]
+    },
+    "PolarizationSpec": {
+      "description": "Antenna polarization (antenna frame).",
+      "oneOf": [
+        {
+          "description": "Linear along antenna x.",
+          "type": "string",
+          "const": "vertical"
+        },
+        {
+          "description": "Linear along antenna y.",
+          "type": "string",
+          "const": "horizontal"
+        },
+        {
+          "description": "Right-hand circular (IEEE).",
+          "type": "string",
+          "const": "rhcp"
+        },
+        {
+          "description": "Left-hand circular (IEEE).",
+          "type": "string",
+          "const": "lhcp"
+        }
       ]
     },
     "Position": {
@@ -961,6 +1419,28 @@
         "1013.25 hPa"
       ],
       "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:Pa|hPa|mbar|inHg)\\s*$"
+    },
+    "PulseSpec": {
+      "description": "One rectangular pulse with linear edges: it rises over `rise` from the emission\ntime, starts to fall at `width` and has fallen by `width + fall`.",
+      "type": "object",
+      "properties": {
+        "fall": {
+          "description": "Fall time (default 50 ns; 0 to 1 ms).",
+          "$ref": "#/$defs/Duration"
+        },
+        "rise": {
+          "description": "Rise time (default 50 ns; 0 to `width` and at most 1 ms).",
+          "$ref": "#/$defs/Duration"
+        },
+        "width": {
+          "description": "Rise start to fall start (positive).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "width"
+      ]
     },
     "Receiver": {
       "description": "A virtual receiver: an antenna on a platform feeding one or more channels.",
@@ -1057,6 +1537,30 @@
           "type": "string",
           "const": "pcie"
         }
+      ]
+    },
+    "ResponderSpec": {
+      "description": "A responder's trigger: it answers each emission of `source` that reaches its antenna\n(the emitter's mount) with at least `sensitivity`, `delay` after the arrival.",
+      "type": "object",
+      "properties": {
+        "delay": {
+          "description": "Arrival to reply (not negative).",
+          "$ref": "#/$defs/Duration"
+        },
+        "sensitivity": {
+          "description": "Smallest received power that triggers a reply.",
+          "$ref": "#/$defs/Power"
+        },
+        "source": {
+          "description": "The pulsed emitter it answers (not itself).",
+          "$ref": "#/$defs/Ident"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "delay",
+        "sensitivity"
       ]
     },
     "ResponseDetail": {
@@ -1198,6 +1702,87 @@
       ],
       "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:m/s|km/h|kt|ft/min)\\s*$"
     },
+    "SsrChannelSpec": {
+      "description": "SSR pattern channel.",
+      "oneOf": [
+        {
+          "description": "Sum (main beam).",
+          "type": "string",
+          "const": "sum"
+        },
+        {
+          "description": "Difference (monopulse, zero at boresight).",
+          "type": "string",
+          "const": "difference"
+        },
+        {
+          "description": "Control (sidelobe suppression, notch at boresight).",
+          "type": "string",
+          "const": "control"
+        }
+      ]
+    },
+    "SsrInterrogatorSpec": {
+      "description": "An SSR Mode A/C interrogator (contracts §17.3). The emitter's `mount` carries the\nsum pattern (P1, P3); the control pattern (P2) is `control_antenna` on the same\nmount. Both turn together with the scan.",
+      "type": "object",
+      "properties": {
+        "control_antenna": {
+          "description": "The antenna radiating P2 (an `[[antennas]]` entry, usually `kind = \"ssr\"` with\n`channel = \"control\"`), installed like the emitter's mount.",
+          "$ref": "#/$defs/LibraryRef"
+        },
+        "control_power": {
+          "description": "P2 power at the control antenna input relative to the P1/P3 power (default\n0 dB; `\"off\"` is not available: use a very low value).",
+          "$ref": "#/$defs/Gain"
+        },
+        "fall": {
+          "description": "Pulse fall time (default 100 ns; 0 to 1 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "interlace": {
+          "description": "Modes in turn (default `[\"A\", \"C\"]`).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InterrogationModeSpec"
+          }
+        },
+        "jitter": {
+          "description": "Peak PRI jitter: each interval gets a uniform offset in ±jitter from the\ninterrogator's Philox stream (default 0).",
+          "$ref": "#/$defs/Duration"
+        },
+        "prf": {
+          "description": "Nominal pulse repetition frequency (positive; the PRI is 1/PRF rounded to 1 ps).",
+          "$ref": "#/$defs/Frequency"
+        },
+        "rise": {
+          "description": "Pulse rise time (default 75 ns; 0 to 1 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "scan_period": {
+          "description": "One antenna revolution (default 4.8 s, 12.5 rpm; positive).",
+          "$ref": "#/$defs/Duration"
+        },
+        "stagger": {
+          "description": "Offsets added to the PRI in turn, interrogation by interrogation (default none).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Duration"
+          }
+        },
+        "start": {
+          "description": "Truth time of the first interrogation (default 0 s; not negative).",
+          "$ref": "#/$defs/Duration"
+        },
+        "start_azimuth": {
+          "description": "Scan rotation at truth time 0, clockwise from the mount's orientation seen from\nabove (default 0°). With a north-looking mount on a level site it is the\nboresight's true azimuth.",
+          "$ref": "#/$defs/Angle"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "control_antenna",
+        "prf"
+      ]
+    },
     "TrackPointSpec": {
       "description": "A recorded track position.",
       "type": "object",
@@ -1320,6 +1905,17 @@
           "const": "ground"
         }
       ]
+    },
+    "TruthSpec": {
+      "description": "Truth-log settings.",
+      "type": "object",
+      "properties": {
+        "state_interval": {
+          "description": "Interval of entity-state snapshots (default 100 ms; positive).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
     },
     "WaypointSpec": {
       "description": "A route waypoint.",

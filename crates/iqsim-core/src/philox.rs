@@ -111,6 +111,9 @@ pub const fn mix64(mut z: u64) -> u64 {
 pub enum StreamKind {
     /// Thermal noise of one receiver channel (instance = channel index).
     ReceiverThermalNoise = 1,
+    /// A behavior's own draws (instance chosen by the behavior; prompt 11). The entity
+    /// id in the key separates entities.
+    Behavior = 2,
 }
 
 impl StreamKind {
@@ -123,6 +126,7 @@ impl StreamKind {
     pub const fn from_code(code: u16) -> Option<Self> {
         match code {
             1 => Some(Self::ReceiverThermalNoise),
+            2 => Some(Self::Behavior),
             _ => None,
         }
     }
