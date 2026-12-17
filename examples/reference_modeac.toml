@@ -1,0 +1,275 @@
+# The reference scenario (plan, "Purpose and scope"; prompt 13): three aircraft with
+# Mode A/C transponders on maneuvering routes, four fixed SSR interrogators with
+# different scan periods, PRFs and staggers, and one fixed receiver with a 1030 MHz and
+# a 1090 MHz channel. A geolocation consumer gets only the two IQ recordings, their
+# SigMF metadata and consumer/knowledge.json (interrogator positions, nominal PRI and
+# scan schedules, receiver site).
+#
+# Geometry (well conditioned for the bistatic-ellipse estimator, progress.md prompt
+# 13): the receiver is in the middle; the SSRs stand 30–38 km away to the north, east,
+# south and west; the aircraft are 14–22 km from the receiver, off every SSR–receiver
+# baseline (the range sum changes at ≥ 0.5 m per metre along every SSR beam). Each
+# scan starts 8–10° before the first aircraft it will cross, so within 1.2 s every SSR
+# sweeps all three aircraft (12 beam crossings) and the receiver site itself.
+#
+# Lint it with: sim lint examples/reference_modeac.toml
+# Run it with:  sim run --offline examples/reference_modeac.toml --out /tmp/ref
+# Replay with:  sim replay /tmp/ref/run/manifest.json
+
+schema_version = 1
+epoch = 2026-03-01T12:00:00Z
+seed = 13
+run_mode = "offline"
+
+[metadata]
+name = "reference_modeac"
+description = "Reference scenario: 3 Mode A/C aircraft, 4 SSR interrogators, 1 two-channel receiver."
+
+[render]
+duration = "1200 ms"
+block = "1 ms"
+
+[truth]
+state_interval = "100 ms"
+
+[consumer_knowledge]
+survey_error = "0 m"
+
+# Large-vertical-aperture SSR antennas: sum and control patterns of one aperture.
+[[antennas]]
+name = "lva_sum"
+kind = "ssr"
+beamwidth = "2.4 deg"
+control_fill = "-20 dB"
+channel = "sum"
+
+[[antennas]]
+name = "lva_control"
+kind = "ssr"
+beamwidth = "2.4 deg"
+control_fill = "-20 dB"
+channel = "control"
+
+# The receiver site: an isotropic antenna on a 10 m mast.
+[[platforms]]
+name = "rx_site"
+position = { lat = 52.0, lon = 0.0, alt = "40 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic", lever_arm = { z = "-10 m" } }]
+
+# SSR sites; each antenna looks north at scan angle 0 (antenna z → body x), 12 m up.
+[[platforms]]
+name = "ssr_n_site"
+position = { lat = 52.2834, lon = 0.0811, alt = "60 m MSL" }
+mounts = [{ name = "lva", antenna = "lva_sum", lever_arm = { z = "-12 m" }, orientation = { pitch = "90 deg" } }]
+
+[[platforms]]
+name = "ssr_e_site"
+position = { lat = 51.9407, lon = 0.546, alt = "45 m MSL" }
+mounts = [{ name = "lva", antenna = "lva_sum", lever_arm = { z = "-12 m" }, orientation = { pitch = "90 deg" } }]
+
+[[platforms]]
+name = "ssr_s_site"
+position = { lat = 51.7343, lon = -0.076, alt = "90 m MSL" }
+mounts = [{ name = "lva", antenna = "lva_sum", lever_arm = { z = "-12 m" }, orientation = { pitch = "90 deg" } }]
+
+[[platforms]]
+name = "ssr_w_site"
+position = { lat = 52.0562, lon = -0.5173, alt = "70 m MSL" }
+mounts = [{ name = "lva", antenna = "lva_sum", lever_arm = { z = "-12 m" }, orientation = { pitch = "90 deg" } }]
+
+# ac1: 18 km north-east of the receiver at FL120, in a left turn.
+[[platforms]]
+name = "ac1"
+position = { lat = 52.1145, lon = 0.1857, alt = "FL120" }
+
+[platforms.trajectory]
+kind = "maneuvers"
+heading = "300 deg"
+speed = "250 kt"
+
+[[platforms.trajectory.maneuvers]]
+kind = "turn"
+rate = "3 deg/s"
+direction = "left"
+by = "90 deg"
+
+# ac2: 22 km south-south-east at FL080, climbing.
+[[platforms]]
+name = "ac2"
+position = { lat = 51.8287, lon = 0.1605, alt = "FL080" }
+
+[platforms.trajectory]
+kind = "maneuvers"
+heading = "60 deg"
+speed = "220 kt"
+
+[[platforms.trajectory.maneuvers]]
+kind = "climb"
+vertical_rate = "2000 ft/min"
+altitude = "FL120"
+
+# ac3: 16 km south-west at FL200, slowing down, then turning right.
+[[platforms]]
+name = "ac3"
+position = { lat = 51.9175, lon = -0.1912, alt = "FL200" }
+
+[platforms.trajectory]
+kind = "maneuvers"
+heading = "170 deg"
+speed = "280 kt"
+
+[[platforms.trajectory.maneuvers]]
+kind = "speed"
+speed = "250 kt"
+
+[[platforms.trajectory.maneuvers]]
+kind = "turn"
+rate = "1.5 deg/s"
+direction = "right"
+by = "45 deg"
+
+# Interrogators: different scan periods, PRFs, staggers and powers.
+[[emitters]]
+name = "ssr_n"
+platform = "ssr_n_site"
+mount = "lva"
+frequency = "1030 MHz"
+power = "60 dBm"
+behavior = "ssr_interrogator"
+waveform = "mode_ac_interrogation"
+
+[emitters.ssr_interrogator]
+control_antenna = "lva_control"
+scan_period = "5 s"
+start_azimuth = "150 deg"
+prf = "250 Hz"
+stagger = ["0 us", "70 us", "-50 us"]
+jitter = "5 us"
+interlace = ["A", "C"]
+
+[[emitters]]
+name = "ssr_e"
+platform = "ssr_e_site"
+mount = "lva"
+frequency = "1030 MHz"
+power = "57 dBm"
+behavior = "ssr_interrogator"
+waveform = "mode_ac_interrogation"
+
+[emitters.ssr_interrogator]
+control_antenna = "lva_control"
+scan_period = "4.6 s"
+start_azimuth = "236 deg"
+prf = "310 Hz"
+stagger = ["0 us", "-40 us", "60 us", "-20 us"]
+jitter = "3 us"
+interlace = ["A", "C"]
+
+[[emitters]]
+name = "ssr_s"
+platform = "ssr_s_site"
+mount = "lva"
+frequency = "1030 MHz"
+power = "63 dBm"
+behavior = "ssr_interrogator"
+waveform = "mode_ac_interrogation"
+
+[emitters.ssr_interrogator]
+control_antenna = "lva_control"
+scan_period = "4 s"
+start_azimuth = "330 deg"
+prf = "370 Hz"
+stagger = ["0 us", "45 us"]
+jitter = "4 us"
+interlace = ["A", "C"]
+
+[[emitters]]
+name = "ssr_w"
+platform = "ssr_w_site"
+mount = "lva"
+frequency = "1030 MHz"
+power = "60 dBm"
+behavior = "ssr_interrogator"
+waveform = "mode_ac_interrogation"
+
+[emitters.ssr_interrogator]
+control_antenna = "lva_control"
+scan_period = "6 s"
+start_azimuth = "74 deg"
+prf = "430 Hz"
+stagger = ["0 us", "30 us", "-30 us"]
+jitter = "2 us"
+interlace = ["A", "C"]
+
+# Transponders (they answer every SSR).
+[[emitters]]
+name = "ac1_xpdr"
+platform = "ac1"
+frequency = "1090 MHz"
+power = "54 dBm"
+behavior = "mode_ac_transponder"
+waveform = "mode_ac_reply"
+
+[emitters.mode_ac_transponder]
+squawk = "4521"
+reply_jitter = "50 ns"
+ident = [{ at = "0 s" }]
+
+[[emitters]]
+name = "ac2_xpdr"
+platform = "ac2"
+frequency = "1090 MHz"
+power = "51 dBm"
+behavior = "mode_ac_transponder"
+waveform = "mode_ac_reply"
+
+[emitters.mode_ac_transponder]
+squawk = "1200"
+reply_jitter = "50 ns"
+
+[[emitters]]
+name = "ac3_xpdr"
+platform = "ac3"
+frequency = "1090 MHz"
+power = "54 dBm"
+behavior = "mode_ac_transponder"
+waveform = "mode_ac_reply"
+
+[emitters.mode_ac_transponder]
+squawk = "6543"
+reply_jitter = "50 ns"
+
+[[receivers]]
+name = "rx"
+platform = "rx_site"
+mount = "mast"
+
+[[receivers.channels]]
+name = "uplink"
+center_frequency = "1030 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+front_end = { gain = "20 dB", noise_figure = "5 dB" }
+thermal_noise = true
+adc = { full_scale = "-10 dBm", bits = 16 }
+sinks = ["recording"]
+
+[[receivers.channels]]
+name = "downlink"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+front_end = { gain = "20 dB", noise_figure = "5 dB" }
+thermal_noise = true
+adc = { full_scale = "-10 dBm", bits = 16 }
+sinks = ["recording"]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"
+resources = ["scratch_disk"]
+
+[[resources]]
+name = "scratch_disk"
+kind = "disk"
+capacity = "400 MB/s"

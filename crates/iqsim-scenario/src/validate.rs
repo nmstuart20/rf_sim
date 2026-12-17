@@ -24,7 +24,8 @@
 //!   `waveform = "pulse"` (width positive, rise 0 to width, fall not negative), a
 //!   `periodic` table exactly when `behavior = "periodic"` (interval positive, start
 //!   not negative) and a `responder` table exactly when `behavior = "responder"` (its
-//!   source names another pulsed emitter, delay not negative). `truth.state_interval`
+//!   source names another pulsed emitter, delay not negative). `consumer_knowledge.survey_error`
+//!   from 0 m to 10 km. `truth.state_interval`
 //!   is positive. A behavior or waveform that is a library path (containing `/` or
 //!   `.`) is not checked here; resolution rejects it until library items exist.
 //! - Mode A/C (contracts §17): `ssr_interrogator` takes `mode_ac_interrogation` and
@@ -1716,6 +1717,15 @@ impl Validator {
             && i.get_ref().get().as_ps() <= 0
         {
             self.error(i.span(), "truth.state_interval must be positive".to_owned());
+        }
+        if let Some(e) = &s.consumer_knowledge.survey_error {
+            let m = e.get_ref().meters();
+            if !(m.is_finite() && (0.0..=10_000.0).contains(&m)) {
+                self.error(
+                    e.span(),
+                    "consumer_knowledge.survey_error must be from 0 m to 10 km".to_owned(),
+                );
+            }
         }
         let mut behaviors: BTreeMap<&str, &str> = BTreeMap::new();
         for e in &s.emitters {

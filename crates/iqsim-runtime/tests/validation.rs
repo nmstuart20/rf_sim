@@ -659,9 +659,15 @@ fn minimal_example_golden_hashes() {
     let truth = fs::read(out.join("run/truth.json")).unwrap();
     assert_eq!(hex::encode(Sha256::digest(&truth)), m.truth.sha256);
     iqsim_testkit::assert_golden("runtime/minimal_truth", &truth);
-    // Nothing privileged under consumer/.
+    // Nothing privileged under consumer/: the sink directories and the consumer
+    // knowledge file (prompt 13; it carries no truth, see tests/reference.rs).
     for sink in fs::read_dir(out.join("consumer")).unwrap() {
-        for f in fs::read_dir(sink.unwrap().path()).unwrap() {
+        let sink = sink.unwrap().path();
+        if sink.is_file() {
+            assert_eq!(sink.file_name().unwrap(), "knowledge.json");
+            continue;
+        }
+        for f in fs::read_dir(sink).unwrap() {
             let p = f.unwrap().path();
             let name = p.file_name().unwrap().to_string_lossy().into_owned();
             assert!(

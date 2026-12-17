@@ -139,6 +139,18 @@ fn check_hardware_dependents(hardware: &str, tree: &str) -> TaskResult {
     Ok(())
 }
 
+fn check_independent_tools(tree: &str) -> TaskResult {
+    for dependency in package_names(tree) {
+        if dependency.starts_with("iqsim-") && dependency != "iqsim-testtools" {
+            return Err(io::Error::other(format!(
+                "iqsim-testtools must not depend on {dependency} (it checks the simulator independently)"
+            ))
+            .into());
+        }
+    }
+    Ok(())
+}
+
 fn deps() -> TaskResult {
     for (owner, forbidden) in [
         ("iqsim-control", ["iqsim-runtime", "iqsim-hil"]),
@@ -147,11 +159,17 @@ fn deps() -> TaskResult {
         let output = tree(&["-p", owner])?;
         reject_dependencies(owner, &output, &forbidden)?;
     }
+    // The independent test tools (decoder, estimator) must not share code with the
+    // simulator they check: no iqsim crate at all, dev-dependencies included.
+    let output = tree(&["-p", "iqsim-testtools", "-e", "dev"])?;
+    check_independent_tools(&output)?;
     for hardware in ["iqsim-render-cuda", "iqsim-hil"] {
         let output = tree(&["--workspace", "--invert", hardware])?;
         check_hardware_dependents(hardware, &output)?;
     }
-    println!("Dependency boundaries passed (normal dependencies, including transitive edges).");
+    println!(
+        "Dependency boundaries passed (normal dependencies, including transitive edges; iqsim-testtools also dev)."
+    );
     Ok(())
 }
 
@@ -239,7 +257,9 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_hardware_dependents, package_names, reject_dependencies};
+    use super::{
+        check_hardware_dependents, check_independent_tools, package_names, reject_dependencies,
+    };
 
     #[test]
     fn tree_scan_uses_exact_names_and_handles_paths_with_spaces() {
@@ -261,6 +281,18 @@ mod tests {
             error
                 .to_string()
                 .contains("iqsim-control must not depend on iqsim-runtime")
+        );
+    }
+
+    #[test]
+    fn independent_tools_reject_every_simulator_crate() {
+        let clean = "iqsim-testtools v0.1.0 (/w/tests/tools)\nlibm v0.2.15\nserde_json v1.0.0\n";
+        check_independent_tools(clean).unwrap();
+        let error = check_independent_tools(&format!("{clean}iqsim-geo v0.1.0\n")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("iqsim-testtools must not depend on iqsim-geo")
         );
     }
 

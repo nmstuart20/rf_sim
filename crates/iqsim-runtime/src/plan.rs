@@ -599,6 +599,11 @@ pub struct ResolvedScenario {
     pub streams: Vec<ResolvedStream>,
     /// Entity-state snapshot interval of the truth log, ps.
     pub truth_state_interval_ps: i64,
+    /// Consumer-knowledge settings and the drawn survey errors (since resolver 7;
+    /// absent when the scenario has no `survey_error`, so earlier resolved scenarios
+    /// serialize unchanged).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consumer_knowledge: Option<ResolvedKnowledge>,
     /// The built trajectories by platform name. Not serialized: they are derived from
     /// the scenario and the Earth model, and [`ResolvedPlatform::trajectory_sha256`]
     /// identifies each one in the canonical form.
@@ -611,6 +616,42 @@ pub struct ResolvedScenario {
     /// serialized: [`Self::world`] identifies it.
     #[serde(skip)]
     pub altitude: AltitudeModel,
+}
+
+/// Consumer-knowledge settings (contracts §18.2).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ResolvedKnowledge {
+    /// Survey-error standard deviation per east, north and up axis, m.
+    pub survey_error_m: f64,
+    /// The error drawn for each SSR interrogator, in emitter order.
+    pub survey_offsets: Vec<SurveyOffset>,
+}
+
+/// The survey error added to one interrogator's position in the consumer-knowledge
+/// file.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SurveyOffset {
+    /// The interrogator emitter.
+    pub emitter: String,
+    /// East, north and up error at the antenna phase centre, m.
+    pub enu_m: [f64; 3],
+}
+
+/// Draws an interrogator's survey error: three Gaussian components of standard
+/// deviation `sigma_m` from Philox (seed, the interrogator's entity id,
+/// `StreamKind::SurveyError`, instance 0), counter 0 for east and north and counter 1
+/// for up. The noise samples have unit complex power (each component variance ½), so
+/// each component is scaled by √2·σ.
+pub fn survey_offset(seed: u64, entity: u32, sigma_m: f64) -> [f64; 3] {
+    let stream = iqsim_core::NoiseStream::new(
+        seed,
+        entity,
+        iqsim_core::StreamId::new(iqsim_core::StreamKind::SurveyError, 0),
+    );
+    let (e, n) = stream.sample(iqsim_core::SampleIndex::new(0));
+    let (u, _) = stream.sample(iqsim_core::SampleIndex::new(1));
+    let k = core::f64::consts::SQRT_2 * sigma_m;
+    [f64::from(e) * k, f64::from(n) * k, f64::from(u) * k]
 }
 
 /// The run's trajectories by platform name. Equality compares the names only; the
@@ -1223,6 +1264,20 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             sinks,
         )?);
     }
+    let consumer_knowledge = scenario.consumer_knowledge.survey_error.as_ref().map(|e| {
+        let sigma = e.get_ref().meters();
+        ResolvedKnowledge {
+            survey_error_m: sigma,
+            survey_offsets: emitters
+                .iter()
+                .filter(|x: &&ResolvedEmitter| x.ssr_interrogator.is_some())
+                .map(|x| SurveyOffset {
+                    emitter: x.name.clone(),
+                    enu_m: survey_offset(scenario.seed, x.entity_id, sigma),
+                })
+                .collect(),
+        }
+    });
     Ok(ResolvedScenario {
         resolver_version: RESOLVER_VERSION,
         name: scenario.metadata.name.get_ref().clone(),
@@ -1241,6 +1296,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             .state_interval
             .as_ref()
             .map_or(DEFAULT_STATE_INTERVAL_PS, |d| d.get_ref().get().as_ps()),
+        consumer_knowledge,
         trajectories,
         grids,
         altitude: model,
@@ -1250,8 +1306,9 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
 /// Resolution rules version (2 since prompt 7: the Earth model; 3 since prompt 9:
 /// platforms and their trajectories; 4 since prompt 10: antennas, mounts and
 /// airframes; 5 since prompt 11: behaviors, pulses, entity ids and the truth-state
-/// interval; 6 since prompt 12: SSR interrogators and Mode A/C transponders).
-pub const RESOLVER_VERSION: u32 = 6;
+/// interval; 6 since prompt 12: SSR interrogators and Mode A/C transponders; 7 since
+/// prompt 13: consumer knowledge).
+pub const RESOLVER_VERSION: u32 = 7;
 
 /// Default pulse rise and fall, ps (50 ns; the scenario's default).
 pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;
@@ -1918,4 +1975,35 @@ fn chain_config(
         }),
         adc: c.adc_bits.map(|bits| AdcConfig { bits }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::survey_offset;
+
+    #[test]
+    fn survey_offsets_are_seeded_per_entity_and_scale_with_sigma() {
+        let a = survey_offset(13, 4, 5.0);
+        assert_eq!(a, survey_offset(13, 4, 5.0));
+        assert_ne!(a, survey_offset(14, 4, 5.0));
+        assert_ne!(a, survey_offset(13, 5, 5.0));
+        assert_eq!(survey_offset(13, 4, 0.0), [0.0; 3]);
+        let b = survey_offset(13, 4, 10.0);
+        for k in 0..3 {
+            assert!((b[k] - 2.0 * a[k]).abs() <= 1e-9 * b[k].abs().max(1.0));
+        }
+        // Unit-variance components: over many entities the per-axis RMS is about σ.
+        let n = 4000;
+        let mut sum2 = [0.0_f64; 3];
+        for e in 0..n {
+            let o = survey_offset(1, e, 1.0);
+            for k in 0..3 {
+                sum2[k] += o[k] * o[k];
+            }
+        }
+        for s in sum2 {
+            let rms = (s / f64::from(n)).sqrt();
+            assert!((rms - 1.0).abs() < 0.05, "{rms}");
+        }
+    }
 }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+members = ["crates/*", "tests/tools", "xtask"]
 
 [workspace.package]
 edition = "2024"
@@ -28,6 +28,7 @@ iqsim-control = { path = "crates/iqsim-control" }
 iqsim-runtime = { path = "crates/iqsim-runtime" }
 iqsim-hil = { path = "crates/iqsim-hil" }
 iqsim-testkit = { path = "crates/iqsim-testkit" }
+iqsim-testtools = { path = "tests/tools" }
 iqsim-cli = { path = "crates/iqsim-cli" }
 xtask = { path = "xtask" }
 sha2 = "0.10.9"
@@ -37,6 +38,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 toml = { version = "1.2.1", default-features = false, features = ["std", "serde", "parse"] }
 schemars = "1.2.3"
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+parquet = { version = "60.2.0", default-features = false }
+bytes = "1.12.2"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
@@ -54,3 +57,28 @@ overflow-checks = true
 
 [profile.dev]
 overflow-checks = true
+
+# The render, receiver and decoder paths are optimized in test builds too, so the
+# reference-scenario tests finish in seconds rather than minutes. Optimization does not
+# change results: no fast-math, no FMA contraction, no target-cpu (AGENTS.md), and
+# overflow checks stay on.
+[profile.dev.package.iqsim-core]
+opt-level = 2
+[profile.dev.package.iqsim-geo]
+opt-level = 2
+[profile.dev.package.iqsim-antenna]
+opt-level = 2
+[profile.dev.package.iqsim-waveform]
+opt-level = 2
+[profile.dev.package.iqsim-worklist]
+opt-level = 2
+[profile.dev.package.iqsim-render]
+opt-level = 2
+[profile.dev.package.iqsim-receiver]
+opt-level = 2
+[profile.dev.package.iqsim-io]
+opt-level = 2
+[profile.dev.package.iqsim-runtime]
+opt-level = 2
+[profile.dev.package.iqsim-testtools]
+opt-level = 2

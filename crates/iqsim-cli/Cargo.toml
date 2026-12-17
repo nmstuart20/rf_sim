@@ -17,5 +17,9 @@ iqsim-hil.workspace = true
 iqsim-scenario.workspace = true
 iqsim-contracts.workspace = true
 
+[dev-dependencies]
+iqsim-testkit.workspace = true
+serde_json.workspace = true
+
 [lints]
 workspace = true

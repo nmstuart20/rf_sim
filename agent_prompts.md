@@ -1,6 +1,6 @@
 # Claude Code prompts
 
-Thirty prompts, run in order (0–6, 6a, then 7–28), take the design from an empty repository to phase 12. Prompts 0–25 and 6a contain concrete implementation steps; 26–28 plan first and get refined once earlier phases land. Phase 13 (prompts 29–32) adds external physics validation with GNSS-SDR and KrakenSDR DoA; each of those prompts lists its prerequisites and runs once they have landed.
+Thirty prompts, run in order (0–6, 6a, then 7–28), take the design from an empty repository to phase 12. Prompts 0–25 and 6a contain concrete implementation steps; 26–28 plan first and get refined once earlier phases land. Phase 13 (prompts 29–32) adds external physics validation with GNSS-SDR and KrakenSDR DoA; each of those prompts lists its prerequisites and runs once they have landed. Phase 14 (prompt 33) adds a multi-scan, multi-SSR aircraft tracker to the independent test tools; it also runs once its prerequisites have landed.
 
 ## How to run these
 
@@ -599,3 +599,33 @@ Cases. Propose each pass criterion first, then settle it and record it in docs/p
 
 Record the krakensdr_doa and HeIMDALL versions, the host and the measured scores in docs/progress.md. Follow the Definition of Done in AGENTS.md.
 ```
+
+## Phase 14: Tracking
+
+**Prompt 33: Multi-scan, multi-SSR tracker**
+
+```text
+Read AGENTS.md, docs/progress.md (the prompt 13 entry and its Codex review), docs/contracts.md §17 and §18, and project_plan.md "Purpose and scope" (Reference scenario) and "Validation strategy". Prerequisites: prompt 13 (decoder, consumer knowledge, the per-burst bistatic estimator) and prompt 15 (impaired receiver clocks). This extends the design: first propose a "Validation strategy" row for tracking and the scenario variant below, and wait for approval.
+
+Goal: replace prompt 13's one-fix-per-burst baseline with a tracker that follows each aircraft across scans and across SSRs. It lives in iqsim-testtools under the same rules: consumer view only (receiver IQ, ordinary SigMF metadata, consumer/knowledge.json), no iqsim dependency, truth read only after estimation to score.
+
+1. Scenario: a long variant of the reference (for example 60 s, so each SSR sweeps every aircraft several times) whose maneuvers really progress: a full turn, a climb that crosses several Mode C levels, and a speed change. Add stressing cases: two aircraft on crossing tracks; two aircraft squawking the same code (1200/7000); one with altitude reporting off; dense fruit and overlapping replies. Keep a short variant for `cargo xtask ci`. Run the long one from a release-only command (for example `cargo xtask validate track`), or justify its cost in CI. Record render time.
+2. Measurements: per burst, the decoded range sum, beam-centre azimuth (with the time it refers to), Mode C level and Mode A identity, each with the uncertainty from prompt 13's declared budget. Keep these as measurements, not fixes. Where prompt 13 rejects a burst as `AmbiguousGeometry`, keep both roots as hypotheses.
+3. Tracker:
+   - State: ECEF or local-ENU position and velocity, plus vertical rate. Motion models: constant velocity and coordinated turn. IMM, or justify a single model.
+   - Filter: EKF or UKF whose measurement model is the bistatic geometry directly (range sum to SSR and receiver, azimuth from the SSR, height from Mode C with its quantization). Do not feed it fixes.
+   - Data association across scans and SSRs: identity when unambiguous, otherwise gated statistical distance (GNN or JPDA; justify the choice), so duplicate squawks and missing altitude are handled.
+   - Track management: initiation, confirmation, coasting through missed scans, and deletion.
+   - Optional (declare it either way): estimate SSR survey bias and receiver clock bias as extra states, using prompt 15's impaired clocks.
+4. Output: a track file (per update: time, state, covariance, the bursts used, identity) in a documented format, consumer-side only.
+5. Scoring, after estimation, against the truth Parquet tables:
+   - OSPA or GOSPA over time;
+   - position and velocity RMSE per track;
+   - NEES/NIS consistency of the declared covariances;
+   - track continuity and purity (breaks, swaps), false and missed tracks;
+   - the comparison against prompt 13's per-burst baseline on the same runs.
+   Settle each pass criterion before running, derived from the declared assumptions and not from truth, and score a held-out seed once the tracker's parameters are frozen.
+
+Tests: unit tests for the filter and association on synthetic measurements (no simulator); the short variant end to end in CI; noiseless, seeded noise, survey-error and impaired-clock cases; identical tracks across thread counts and replay. Record the scenario, render time, metric results and thresholds in docs/progress.md. Follow the Definition of Done in AGENTS.md.
+```
+

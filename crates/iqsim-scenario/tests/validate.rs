@@ -474,6 +474,7 @@ fn examples_lint_clean() {
         "iq_file.toml",
         "behavior.toml",
         "mode_ac.toml",
+        "reference_modeac.toml",
     ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")
@@ -482,6 +483,24 @@ fn examples_lint_clean() {
         let found = lint(&source);
         assert!(found.is_empty(), "{name}: {:?}", found);
     }
+}
+
+#[test]
+fn consumer_knowledge_survey_error() {
+    assert!(errors("[consumer_knowledge]\nsurvey_error = \"5 m\"\n").is_empty());
+    assert!(errors("[consumer_knowledge]\n").is_empty());
+    for bad in ["\"-1 m\"", "\"11 km\""] {
+        let found = errors(&format!("[consumer_knowledge]\nsurvey_error = {bad}\n"));
+        assert_eq!(found.len(), 1, "{bad}: {found:?}");
+        assert_eq!(found[0].0, 8);
+        assert!(
+            found[0]
+                .2
+                .contains("consumer_knowledge.survey_error must be from 0 m to 10 km")
+        );
+    }
+    // Unknown keys are refused by the schema.
+    assert!(!errors("[consumer_knowledge]\nsurvey = \"5 m\"\n").is_empty());
 }
 
 #[test]
