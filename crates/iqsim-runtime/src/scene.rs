@@ -154,6 +154,9 @@ pub enum StaticWaveform {
     Scheduled {
         /// The emitting entity's id.
         entity: u32,
+        /// Which of the entity's antennas ([`iqsim_behavior::Emission::channel`]):
+        /// the link renders only that channel's emissions.
+        channel: u16,
     },
 }
 
@@ -392,6 +395,7 @@ enum LinkWave {
     },
     Scheduled {
         entity: u32,
+        channel: u16,
         power_w: f64,
     },
 }
@@ -608,8 +612,9 @@ impl<'c> SceneBuilder<'c> {
                         pulses: built,
                     }
                 }
-                StaticWaveform::Scheduled { entity } => LinkWave::Scheduled {
+                StaticWaveform::Scheduled { entity, channel } => LinkWave::Scheduled {
                     entity: *entity,
+                    channel: *channel,
                     power_w: e.power_w,
                 },
             };
@@ -862,10 +867,14 @@ impl<'c> SceneBuilder<'c> {
                     origin: *emission,
                     pulses: pulses.clone(),
                 }),
-                LinkWave::Scheduled { entity, power_w } => {
+                LinkWave::Scheduled {
+                    entity,
+                    channel,
+                    power_w,
+                } => {
                     let mine: Vec<&Arc<Emission>> = emissions
                         .iter()
-                        .filter(|e| e.emitter.0 == *entity)
+                        .filter(|e| e.emitter.0 == *entity && e.channel == *channel)
                         .collect();
                     if mine.is_empty() {
                         None

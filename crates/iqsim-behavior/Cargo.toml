@@ -12,6 +12,9 @@ iqsim-units.workspace = true
 iqsim-contracts.workspace = true
 iqsim-scenario.workspace = true
 iqsim-geo.workspace = true
+iqsim-waveform.workspace = true
+libm.workspace = true
+
 
 [lints]
 workspace = true

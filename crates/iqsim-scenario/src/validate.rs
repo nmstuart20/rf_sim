@@ -27,6 +27,17 @@
 //!   source names another pulsed emitter, delay not negative). `truth.state_interval`
 //!   is positive. A behavior or waveform that is a library path (containing `/` or
 //!   `.`) is not checked here; resolution rejects it until library items exist.
+//! - Mode A/C (contracts §17): `ssr_interrogator` takes `mode_ac_interrogation` and
+//!   needs its table and a mount; its `control_antenna` exists, `prf` is positive and
+//!   the shortest interval (1/prf + most negative stagger − jitter) is at least
+//!   23.8 µs; scan period positive, start and jitter not negative.
+//!   `mode_ac_transponder` takes `mode_ac_reply` and needs its table: a four-digit
+//!   octal squawk, interrogators that are `ssr_interrogator` emitters, reply delay
+//!   2.5–3.5 µs, reply jitter 0–50 ns, dead time 0–125 µs, suppression 25–45 µs,
+//!   frequency ± carrier spread within 1090 ± 3 MHz, ident durations 15–30 s. Edges
+//!   are 0 to 1 µs with rise + fall at most twice the half-amplitude pulse duration
+//!   (1.6 µs for interrogations, 0.9 µs for replies). A responder may answer any
+//!   pulsed emitter.
 //!
 //! - A platform trajectory has the fields its kind needs and no others, each maneuver
 //!   has one rate and one end condition, limits are positive, and track points are in
@@ -51,8 +62,27 @@ use crate::ident::Ident;
 use crate::model::{
     AirframeSpec, AntennaKind, AntennaSpec, BodyVector, ClockModel, ClockModelSpec,
     DEFAULT_PULSE_EDGE_PS, LoModel, LoModelSpec, MAX_PULSE_EDGE_PS, ManeuverKind, ManeuverSpec,
-    Platform, ResponseDetail, SCENARIO_SCHEMA_VERSION, Scenario, Trajectory, TrajectoryKind,
+    ModeAcTransponderSpec, Platform, ResponseDetail, SCENARIO_SCHEMA_VERSION, Scenario,
+    SsrInterrogatorSpec, Trajectory, TrajectoryKind,
 };
+
+/// Behaviors that emit scheduled pulses.
+const PULSED_BEHAVIORS: [&str; 4] = [
+    "periodic",
+    "responder",
+    "ssr_interrogator",
+    "mode_ac_transponder",
+];
+
+/// Longest Mode A/C pulse edge, ps (1 µs; `iqsim_waveform::mode_ac::Edges::check`).
+const MODE_AC_MAX_EDGE_PS: i64 = 1_000_000;
+
+/// The lowest interrogator PRF lint accepts, µHz (0.1 Hz: a 10 s PRI).
+pub const MODE_AC_MIN_PRF_UHZ: i64 = 100_000;
+
+/// Shortest SSR interval, ps: one Mode C interrogation with the longest edges
+/// (`iqsim_waveform::mode_ac::MAX_INTERROGATION_SPAN_PS`, 23.8 µs).
+pub const MODE_AC_MIN_PRI_PS: i64 = 23_800_000;
 
 /// The built-in antenna name: isotropic and polarization-agnostic.
 pub const BUILTIN_ISOTROPIC: &str = "isotropic";
@@ -310,19 +340,27 @@ impl Validator {
 
     /// Behavior, waveform and their tables (module docs). `pulsed` maps each emitter
     /// name to whether its behavior emits pulses.
-    fn behavior(&mut self, e: &crate::model::Emitter, pulsed: &BTreeMap<&str, bool>, user: &str) {
+    fn behavior(
+        &mut self,
+        e: &crate::model::Emitter,
+        behaviors: &BTreeMap<&str, &str>,
+        antennas: &BTreeMap<&str, AntennaKind>,
+        user: &str,
+    ) {
         let behavior = e.behavior.as_str();
         let waveform = e.waveform.as_str();
         let allowed: &[&str] = match behavior {
             "always_on" => &["cw", "iq_file"],
             "periodic" | "responder" => &["pulse"],
+            "ssr_interrogator" => &["mode_ac_interrogation"],
+            "mode_ac_transponder" => &["mode_ac_reply"],
             // A library path (with '/' or '.') is resolved later, not here.
             other if other.contains(['/', '.']) => &[],
             other => {
                 self.error(
                     e.behavior.span(),
                     format!(
-                        "{user}: unknown behavior \"{other}\" (built in: \"always_on\", \"periodic\", \"responder\")"
+                        "{user}: unknown behavior \"{other}\" (built in: \"always_on\", \"periodic\", \"responder\", \"ssr_interrogator\", \"mode_ac_transponder\")"
                     ),
                 );
                 &[]
@@ -380,6 +418,28 @@ impl Validator {
             "behavior",
             "responder",
         );
+        table(
+            self,
+            e.ssr_interrogator.is_some(),
+            behavior == "ssr_interrogator",
+            "ssr_interrogator",
+            "behavior",
+            "ssr_interrogator",
+        );
+        table(
+            self,
+            e.mode_ac_transponder.is_some(),
+            behavior == "mode_ac_transponder",
+            "mode_ac_transponder",
+            "behavior",
+            "mode_ac_transponder",
+        );
+        if let Some(i) = &e.ssr_interrogator {
+            self.ssr_interrogator(e, i, antennas, user);
+        }
+        if let Some(x) = &e.mode_ac_transponder {
+            self.mode_ac_transponder(e, x, behaviors, user);
+        }
         if let Some(p) = &e.pulse {
             let width = p.width.get_ref().get().as_ps();
             if width <= 0 {
@@ -445,21 +505,288 @@ impl Validator {
                     format!("{user}: a responder cannot answer itself"),
                 );
             } else {
-                match pulsed.get(source) {
+                match behaviors.get(source) {
                     None => self.error(
                         r.source.span(),
                         format!("{user}: responder.source \"{source}\" is not an emitter"),
                     ),
-                    Some(false) => self.error(
+                    Some(b) if !PULSED_BEHAVIORS.contains(b) => self.error(
                         r.source.span(),
                         format!(
-                            "{user}: responder.source \"{source}\" does not emit pulses (behavior \"periodic\" or \"responder\")"
+                            "{user}: responder.source \"{source}\" does not emit pulses (behavior \"periodic\", \"responder\", \"ssr_interrogator\" or \"mode_ac_transponder\")"
                         ),
                     ),
-                    Some(true) => {}
+                    Some(_) => {}
                 }
             }
         }
+    }
+
+    /// Pulse edges of a Mode A/C table: each 0 to 1 µs, and rise + fall at most twice
+    /// the half-amplitude pulse duration.
+    fn mode_ac_edges(
+        &mut self,
+        rise: Option<&Spanned<iqsim_units::Duration>>,
+        fall: Option<&Spanned<iqsim_units::Duration>>,
+        defaults: (i64, i64),
+        duration_ps: i64,
+        at: Range<usize>,
+        user: &str,
+    ) {
+        let edge =
+            |v: &mut Self, d: Option<&Spanned<iqsim_units::Duration>>, def: i64, name: &str| {
+                let ps = d.map_or(def, |d| d.get_ref().get().as_ps());
+                if !(0..=MODE_AC_MAX_EDGE_PS).contains(&ps) {
+                    v.error(
+                        d.map_or(at.clone(), Spanned::span),
+                        format!("{user}: {name} must be 0 to 1 µs"),
+                    );
+                }
+                ps
+            };
+        let r = edge(self, rise, defaults.0, "rise");
+        let f = edge(self, fall, defaults.1, "fall");
+        // i128: an out-of-range edge was reported above but must not overflow here.
+        if i128::from(r) + i128::from(f) > 2 * i128::from(duration_ps) {
+            self.error(
+                at,
+                format!(
+                    "{user}: rise + fall must be at most {} ns (twice the half-amplitude pulse duration)",
+                    2 * duration_ps / 1000
+                ),
+            );
+        }
+    }
+
+    /// An `ssr_interrogator` table (contracts §17.3).
+    fn ssr_interrogator(
+        &mut self,
+        e: &crate::model::Emitter,
+        i: &SsrInterrogatorSpec,
+        antennas: &BTreeMap<&str, AntennaKind>,
+        user: &str,
+    ) {
+        let user = format!("{user}: ssr_interrogator");
+        if e.mount.is_none() {
+            self.error(
+                e.name.span(),
+                format!(
+                    "{user} needs the emitter's mount (the sum antenna, which turns with the scan)"
+                ),
+            );
+        }
+        self.mount_antenna(
+            &i.control_antenna,
+            antennas,
+            &format!("{user}.control_antenna"),
+        );
+        if let Some(p) = &i.scan_period
+            && p.get_ref().get().as_ps() <= 0
+        {
+            self.error(p.span(), format!("{user}.scan_period must be positive"));
+        }
+        if let Some(st) = &i.start
+            && st.get_ref().get().as_ps() < 0
+        {
+            self.error(st.span(), format!("{user}.start cannot be negative"));
+        }
+        let jitter = i.jitter.as_ref().map_or(0, |j| j.get_ref().get().as_ps());
+        if jitter < 0 {
+            let span = i.jitter.as_ref().map_or(e.name.span(), Spanned::span);
+            self.error(span, format!("{user}.jitter cannot be negative"));
+        }
+        let f = e.frequency.get_ref().as_micro_hz();
+        if !(1_029_800_000_000_000..=1_030_200_000_000_000).contains(&f) {
+            self.error(
+                e.frequency.span(),
+                format!("{user}: the frequency must be 1030 ± 0.2 MHz"),
+            );
+        }
+        let prf = i.prf.get_ref().as_micro_hz();
+        if prf < MODE_AC_MIN_PRF_UHZ {
+            self.error(i.prf.span(), format!("{user}.prf must be at least 0.1 Hz"));
+        } else {
+            // PRI = 1/PRF rounded to 1 ps; the shortest interval must hold one Mode C
+            // interrogation with the longest edges.
+            let pri = ((1_000_000_000_000_000_000_u128 + prf as u128 / 2) / prf as u128) as i64;
+            let low = i
+                .stagger
+                .iter()
+                .map(|s| s.get_ref().get().as_ps())
+                .min()
+                .unwrap_or(0)
+                .min(0);
+            // Bounded offsets keep every interval within 3/prf (no overflow).
+            for s in &i.stagger {
+                if s.get_ref().get().as_ps().unsigned_abs() > pri.unsigned_abs() {
+                    self.error(
+                        s.span(),
+                        format!("{user}.stagger entries must be within ±1/prf"),
+                    );
+                }
+            }
+            if jitter > pri {
+                let span = i.jitter.as_ref().map_or(e.name.span(), Spanned::span);
+                self.error(span, format!("{user}.jitter must be at most 1/prf"));
+            }
+            if pri.saturating_add(low).saturating_sub(jitter.max(0)) < MODE_AC_MIN_PRI_PS {
+                self.error(
+                    i.prf.span(),
+                    format!(
+                        "{user}: the shortest interval (1/prf + most negative stagger − jitter) must be at least 23.8 µs"
+                    ),
+                );
+            }
+        }
+        self.mode_ac_edges(
+            i.rise.as_ref(),
+            i.fall.as_ref(),
+            (75_000, 100_000),
+            800_000,
+            e.name.span(),
+            &user,
+        );
+    }
+
+    /// A `mode_ac_transponder` table (contracts §17.4).
+    fn mode_ac_transponder(
+        &mut self,
+        e: &crate::model::Emitter,
+        x: &ModeAcTransponderSpec,
+        behaviors: &BTreeMap<&str, &str>,
+        user: &str,
+    ) {
+        let user = format!("{user}: mode_ac_transponder");
+        let sq = x.squawk.get_ref();
+        if sq.len() != 4 || !sq.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+            self.error(
+                x.squawk.span(),
+                format!("{user}.squawk must be four octal digits, e.g. \"7000\""),
+            );
+        }
+        for i in x.interrogators.iter().flatten() {
+            match behaviors.get(i.as_str()) {
+                Some(&"ssr_interrogator") => {}
+                Some(_) => self.error(
+                    i.span(),
+                    format!("{user}: \"{}\" is not an ssr_interrogator", i.as_str()),
+                ),
+                None => self.error(
+                    i.span(),
+                    format!("{user}: \"{}\" is not an emitter", i.as_str()),
+                ),
+            }
+        }
+        let range = |v: &mut Self,
+                     d: &Option<Spanned<iqsim_units::Duration>>,
+                     lo: i64,
+                     hi: i64,
+                     what: &str| {
+            if let Some(d) = d
+                && !(lo..=hi).contains(&d.get_ref().get().as_ps())
+            {
+                v.error(d.span(), format!("{user}.{what}"));
+            }
+        };
+        range(
+            self,
+            &x.reply_jitter,
+            0,
+            50_000,
+            "reply_jitter must be 0 to 50 ns (total jitter ≤ 0.1 µs)",
+        );
+        // The whole delay ± jitter interval, with the defaults, stays within 3 ± 0.5 µs.
+        let delay = x
+            .reply_delay
+            .as_ref()
+            .map_or(3_000_000, |d| d.get_ref().get().as_ps());
+        let jitter = x
+            .reply_jitter
+            .as_ref()
+            .map_or(50_000, |d| d.get_ref().get().as_ps())
+            .clamp(0, 50_000);
+        if delay.saturating_sub(jitter) < 2_500_000 || delay.saturating_add(jitter) > 3_500_000 {
+            let span = x
+                .reply_delay
+                .as_ref()
+                .or(x.reply_jitter.as_ref())
+                .map_or(e.name.span(), Spanned::span);
+            self.error(
+                span,
+                format!(
+                    "{user}: reply_delay ± reply_jitter (defaults 3 µs, 50 ns) must stay within 2.5 to 3.5 µs"
+                ),
+            );
+        }
+        if let Some(m) = &x.mtl
+            && !(m.watts().is_finite() && m.watts() > 0.0)
+        {
+            self.error(
+                e.name.span(),
+                format!("{user}.mtl must be a positive power"),
+            );
+        }
+        range(
+            self,
+            &x.dead_time,
+            0,
+            125_000_000,
+            "dead_time must be 0 to 125 µs",
+        );
+        range(
+            self,
+            &x.suppression,
+            25_000_000,
+            45_000_000,
+            "suppression must be 25 to 45 µs (35 ± 10 µs)",
+        );
+        let spread = x
+            .carrier_spread
+            .as_ref()
+            .map_or(1_000_000_000_000, |f| f.get_ref().as_micro_hz());
+        let f = e.frequency.get_ref().as_micro_hz();
+        if spread < 0
+            || f.saturating_sub(spread) < 1_087_000_000_000_000
+            || f.saturating_add(spread) > 1_093_000_000_000_000
+        {
+            let span = x
+                .carrier_spread
+                .as_ref()
+                .map_or(e.frequency.span(), Spanned::span);
+            self.error(
+                span,
+                format!(
+                    "{user}: the frequency ± carrier_spread (default 1 MHz) must stay within 1090 ± 3 MHz"
+                ),
+            );
+        }
+        for w in &x.ident {
+            let id = w.get_ref();
+            let ok = id.at.get().as_ps() >= 0
+                && id.duration.is_none_or(|d| {
+                    (15_000_000_000_000..=30_000_000_000_000).contains(&d.get().as_ps())
+                })
+                && id
+                    .at
+                    .get()
+                    .as_ps()
+                    .checked_add(id.duration.map_or(18_000_000_000_000, |d| d.get().as_ps()))
+                    .is_some();
+            if !ok {
+                self.error(
+                    w.span(),
+                    format!("{user}.ident: at cannot be negative and duration must be 15 to 30 s"),
+                );
+            }
+        }
+        self.mode_ac_edges(
+            x.rise.as_ref(),
+            x.fall.as_ref(),
+            (75_000, 100_000),
+            450_000,
+            e.name.span(),
+            &user,
+        );
     }
 
     fn clock_and_lo(
@@ -1390,18 +1717,18 @@ impl Validator {
         {
             self.error(i.span(), "truth.state_interval must be positive".to_owned());
         }
-        let mut pulsed: BTreeMap<&str, bool> = BTreeMap::new();
+        let mut behaviors: BTreeMap<&str, &str> = BTreeMap::new();
         for e in &s.emitters {
-            pulsed
+            behaviors
                 .entry(e.name.as_str())
-                .or_insert(matches!(e.behavior.as_str(), "periodic" | "responder"));
+                .or_insert(e.behavior.as_str());
         }
         for e in &s.emitters {
             let user = format!("emitter \"{}\"", e.name.as_str());
             attachment(self, &e.platform, e.mount.as_ref(), &user);
             self.positive(&e.frequency, "the emitter frequency");
             self.iq_file(e, &user);
-            self.behavior(e, &pulsed, &user);
+            self.behavior(e, &behaviors, &antennas, &user);
         }
         for r in &s.receivers {
             let user = format!("receiver \"{}\"", r.name.as_str());

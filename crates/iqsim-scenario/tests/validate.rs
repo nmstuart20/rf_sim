@@ -331,8 +331,150 @@ fn behaviors_and_their_tables() {
 }
 
 #[test]
+fn mode_ac_tables() {
+    let head = "[[antennas]]\nname = \"ctl\"\nkind = \"ssr\"\nbeamwidth = \"2.4 deg\"\nchannel = \"control\"\n\
+                [[platforms]]\nname = \"p\"\nposition = { lat = 0, lon = 0, alt = \"0 m ellipsoid\" }\n\
+                mounts = [{ name = \"m\", antenna = \"ctl\" }]\n";
+    let ssr = |name: &str, extra: &str, table: &str| {
+        format!(
+            "[[emitters]]\nname = \"{name}\"\nplatform = \"p\"\n{extra}frequency = \"1030 MHz\"\npower = \"60 dBm\"\nbehavior = \"ssr_interrogator\"\nwaveform = \"mode_ac_interrogation\"\n[emitters.ssr_interrogator]\n{table}\n"
+        )
+    };
+    let xpdr = |name: &str, freq: &str, table: &str| {
+        format!(
+            "[[emitters]]\nname = \"{name}\"\nplatform = \"p\"\nfrequency = \"{freq}\"\npower = \"54 dBm\"\nbehavior = \"mode_ac_transponder\"\nwaveform = \"mode_ac_reply\"\n[emitters.mode_ac_transponder]\n{table}\n"
+        )
+    };
+    let clean = format!(
+        "{head}{}{}",
+        ssr(
+            "ssr",
+            "mount = \"m\"\n",
+            "control_antenna = \"ctl\"\nprf = \"250 Hz\"\nstagger = [\"0 us\", \"-50 us\"]\njitter = \"10 us\"\ninterlace = [\"A\", \"A\", \"C\"]"
+        ),
+        xpdr(
+            "x",
+            "1090 MHz",
+            "squawk = \"7000\"\ninterrogators = [\"ssr\"]\nident = [{ at = \"1 s\" }]"
+        ),
+    );
+    assert!(errors(&clean).is_empty(), "{:?}", errors(&clean));
+    let body = format!(
+        "{head}{}{}{}{}{}",
+        // No mount, an unknown control antenna, a PRI shorter than an interrogation,
+        // negative jitter and scan period, edges too long.
+        ssr(
+            "bad_ssr",
+            "",
+            "control_antenna = \"nope\"\nprf = \"50 kHz\"\nscan_period = \"-1 s\"\nrise = \"1 us\"\nfall = \"1 us\""
+        ),
+        ssr(
+            "jittery",
+            "mount = \"m\"\n",
+            "control_antenna = \"ctl\"\nprf = \"1 kHz\"\njitter = \"-1 us\""
+        ),
+        // A malformed squawk, a non-interrogator, out-of-standard timings, a carrier
+        // beyond 1090 ± 3 MHz with the default 1 MHz spread, a short ident.
+        xpdr(
+            "bad_x",
+            "1092.5 MHz",
+            "squawk = \"7800\"\ninterrogators = [\"good_x\", \"ghost\"]\nreply_delay = \"4 us\"\nreply_jitter = \"60 ns\"\ndead_time = \"200 us\"\nsuppression = \"20 us\"\nident = [{ at = \"0 s\", duration = \"5 s\" }]\nrise = \"500 ns\"\nfall = \"500 ns\""
+        ),
+        xpdr(
+            "good_x",
+            "1090 MHz",
+            "squawk = \"1200\"\ncarrier_spread = \"3 MHz\""
+        ),
+        // A transponder table on the wrong behavior, and a transponder without one.
+        "[[emitters]]\nname = \"mixed\"\nplatform = \"p\"\nfrequency = \"1090 MHz\"\npower = \"0 dBm\"\nbehavior = \"mode_ac_transponder\"\nwaveform = \"pulse\"\n",
+    );
+    let messages: Vec<String> = errors(&body).into_iter().map(|(_, _, m)| m).collect();
+    for needle in [
+        "emitter \"bad_ssr\": ssr_interrogator needs the emitter's mount",
+        "emitter \"bad_ssr\": ssr_interrogator.control_antenna refers to unknown antenna \"nope\"",
+        "emitter \"bad_ssr\": ssr_interrogator.scan_period must be positive",
+        "emitter \"bad_ssr\": ssr_interrogator: the shortest interval",
+        "emitter \"bad_ssr\": ssr_interrogator: rise + fall must be at most 1600 ns",
+        "emitter \"jittery\": ssr_interrogator.jitter cannot be negative",
+        "emitter \"bad_x\": mode_ac_transponder.squawk must be four octal digits",
+        "emitter \"bad_x\": mode_ac_transponder: \"good_x\" is not an ssr_interrogator",
+        "emitter \"bad_x\": mode_ac_transponder: \"ghost\" is not an emitter",
+        "emitter \"bad_x\": mode_ac_transponder: reply_delay ± reply_jitter (defaults 3 µs, 50 ns) must stay within 2.5 to 3.5 µs",
+        "emitter \"bad_x\": mode_ac_transponder.reply_jitter must be 0 to 50 ns",
+        "emitter \"bad_x\": mode_ac_transponder.dead_time must be 0 to 125 µs",
+        "emitter \"bad_x\": mode_ac_transponder.suppression must be 25 to 45 µs",
+        "emitter \"bad_x\": mode_ac_transponder: the frequency ± carrier_spread",
+        "emitter \"bad_x\": mode_ac_transponder.ident: at cannot be negative and duration must be 15 to 30 s",
+        "emitter \"bad_x\": mode_ac_transponder: rise + fall must be at most 900 ns",
+        "emitter \"mixed\": behavior \"mode_ac_transponder\" takes the waveform \"mode_ac_reply\", not \"pulse\"",
+        "emitter \"mixed\": behavior \"mode_ac_transponder\" needs a mode_ac_transponder table",
+    ] {
+        assert!(
+            messages.iter().any(|m| m.contains(needle)),
+            "missing {needle:?} in {messages:#?}"
+        );
+    }
+    assert_eq!(messages.len(), 19, "{messages:#?}");
+
+    // Review findings: out-of-range values that used to pass lint (or panic in it).
+    let body = format!(
+        "{head}{}{}{}{}{}",
+        ssr(
+            "huge",
+            "mount = \"m\"\n",
+            "control_antenna = \"ctl\"\nprf = \"1 kHz\"\nstagger = [\"9223372036854775807 ps\"]\nrise = \"9223372036854775807 ps\""
+        ),
+        ssr(
+            "slow",
+            "mount = \"m\"\n",
+            "control_antenna = \"ctl\"\nprf = \"0.01 Hz\""
+        ),
+        ssr(
+            "uhf",
+            "mount = \"m\"\n",
+            "control_antenna = \"ctl\"\nprf = \"1 kHz\"\njitter = \"2 ms\""
+        )
+        .replace("1030 MHz", "915 MHz"),
+        xpdr(
+            "edge_x",
+            "1090 MHz",
+            "squawk = \"1200\"\nreply_delay = \"2.5 us\"\nmtl = \"0 W\"\nident = [{ at = \"9223372036854775807 ps\" }]"
+        ),
+        xpdr(
+            "fine_x",
+            "1090 MHz",
+            "squawk = \"1200\"\nreply_delay = \"2.55 us\"\nreply_jitter = \"50 ns\"\ninterrogators = []"
+        ),
+    );
+    let messages: Vec<String> = errors(&body).into_iter().map(|(_, _, m)| m).collect();
+    for needle in [
+        "emitter \"huge\": ssr_interrogator.stagger entries must be within ±1/prf",
+        "emitter \"huge\": ssr_interrogator: rise must be 0 to 1 µs",
+        "emitter \"huge\": ssr_interrogator: rise + fall must be at most 1600 ns",
+        "emitter \"slow\": ssr_interrogator.prf must be at least 0.1 Hz",
+        "emitter \"uhf\": ssr_interrogator: the frequency must be 1030 ± 0.2 MHz",
+        "emitter \"uhf\": ssr_interrogator.jitter must be at most 1/prf",
+        "emitter \"uhf\": ssr_interrogator: the shortest interval",
+        "emitter \"edge_x\": mode_ac_transponder: reply_delay ± reply_jitter",
+        "emitter \"edge_x\": mode_ac_transponder.mtl must be a positive power",
+        "emitter \"edge_x\": mode_ac_transponder.ident: at cannot be negative",
+    ] {
+        assert!(
+            messages.iter().any(|m| m.contains(needle)),
+            "missing {needle:?} in {messages:#?}"
+        );
+    }
+    assert_eq!(messages.len(), 10, "{messages:#?}");
+}
+
+#[test]
 fn examples_lint_clean() {
-    for name in ["minimal.toml", "iq_file.toml", "behavior.toml"] {
+    for name in [
+        "minimal.toml",
+        "iq_file.toml",
+        "behavior.toml",
+        "mode_ac.toml",
+    ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")
             .join(name);

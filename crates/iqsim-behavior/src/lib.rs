@@ -23,8 +23,14 @@
 //! - [`TruthLog`]: emissions with their causal links, arrivals, receptions, commands
 //!   and entity states at a configurable rate.
 //! - [`library`]: [`Periodic`] and [`Responder`].
+//! - [`mode_ac`] (prompt 12, contracts §17): the [`SsrInterrogator`] (sum and
+//!   control channels, PRF stagger and jitter, Mode A/C interlace) and the
+//!   [`ModeAcTransponder`] (link-budget reception, side-lobe suppression, dead time,
+//!   reply jitter, Mode A identity, Mode C altitude, SPI). An entity may radiate from
+//!   several antennas ([`EntitySpec::aux_antennas`], [`Ctx::emit_on`]).
 //!
-//! Dependencies: iqsim-core, iqsim-units, iqsim-contracts, iqsim-scenario, iqsim-geo.
+//! Dependencies: iqsim-core, iqsim-units, iqsim-contracts, iqsim-scenario, iqsim-geo,
+//! iqsim-waveform (Mode A/C pulse layouts), libm.
 
 #![forbid(unsafe_code)]
 
@@ -33,6 +39,7 @@ pub mod engine;
 pub mod event;
 pub mod library;
 pub mod link;
+pub mod mode_ac;
 pub mod truth;
 
 pub use emission::{Cause, Emission, EmissionId, EmissionSpec, EmittedPulse, MAX_EDGE_PS};
@@ -46,6 +53,10 @@ pub use event::{
 };
 pub use library::{Periodic, Responder, single_pulse};
 pub use link::{AntennaId, LinkQuery, LinkReport, LinkRequest};
+pub use mode_ac::{
+    CONTROL_CHANNEL, InterrogatorConfig, ModeAcTransponder, SUM_CHANNEL, SsrInterrogator,
+    TransponderConfig, TransponderCounts,
+};
 pub use truth::{
     AppliedCommand, ArrivalRecord, ReceptionRecord, StateRecord, StateValue, TruthLog,
 };

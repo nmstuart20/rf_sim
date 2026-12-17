@@ -33,6 +33,7 @@
 
 use std::sync::Arc;
 
+use iqsim_core::AcqInstant;
 use iqsim_geo::light_time::LightTime;
 use iqsim_geo::{EarthOrientation, Quat, Vec3};
 
@@ -55,9 +56,50 @@ pub struct Installation {
     pub lever_arm_body_m: Vec3,
     /// The platform's airframe, if it has one.
     pub airframe: Option<Arc<Airframe>>,
+    /// A mechanical scan rotating the antenna frame (an SSR), if any.
+    pub scan: Option<Scan>,
+}
+
+/// A mechanical azimuth scan (contracts §17.2): the antenna frame turns about the
+/// platform's body z axis (down) through the phase centre, clockwise seen from above,
+/// at one revolution per `period_ps`. At truth time t the rotation angle is
+/// `azimuth0 + 2π·(t mod period)/period`, so `q_body_ant(t) = q_z(angle) ⊗ q_body_ant`.
+/// The phase is taken from the integer picoseconds modulo the period (plus the
+/// instant's fraction), so it stays exact over any run length. The phase centre does
+/// not move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scan {
+    /// Revolution period, ps (> 0).
+    pub period_ps: i64,
+    /// Rotation angle at truth time 0, rad.
+    pub azimuth0_rad: f64,
+}
+
+impl Scan {
+    /// The rotation angle at `t`, rad (not wrapped beyond `azimuth0 + 2π`).
+    pub fn angle_rad(&self, t: AcqInstant) -> f64 {
+        let p = self.period_ps.max(1);
+        let m = t.ps().as_ps().rem_euclid(p) as f64;
+        let frac = t.frac() as f64 * (1.0 / 18_446_744_073_709_551_616.0);
+        let turn = (m + frac) / p as f64;
+        self.azimuth0_rad + 2.0 * core::f64::consts::PI * turn
+    }
+
+    /// The scan rotation at `t` (body → body, about body z).
+    pub fn rotation(&self, t: AcqInstant) -> Quat {
+        Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), self.angle_rad(t))
+    }
 }
 
 impl Installation {
+    /// Antenna frame → body frame at `t` (the mount orientation, turned by the scan).
+    pub fn q_body_ant_at(&self, t: AcqInstant) -> Quat {
+        match &self.scan {
+            None => self.q_body_ant,
+            Some(s) => s.rotation(t) * self.q_body_ant,
+        }
+    }
+
     /// An isotropic antenna at the platform origin, without an airframe.
     pub fn isotropic() -> Self {
         Self {
@@ -65,6 +107,7 @@ impl Installation {
             q_body_ant: Quat::IDENTITY,
             lever_arm_body_m: Vec3::ZERO,
             airframe: None,
+            scan: None,
         }
     }
 
@@ -142,14 +185,16 @@ struct EndView {
     agnostic: bool,
 }
 
-fn view(inst: &Installation, earth: EarthOrientation, q_ecef_body: Quat, dir_eci: Vec3) -> EndView {
+fn view(inst: &Installation, at: AcqInstant, q_ecef_body: Quat, dir_eci: Vec3) -> EndView {
+    let earth = EarthOrientation::at(at);
+    let q_body_ant = inst.q_body_ant_at(at);
     let dir_body = q_ecef_body.conj().rotate(earth.vector_to_ecef(dir_eci));
-    let dir_ant = inst.q_body_ant.conj().rotate(dir_body).normalized();
+    let dir_ant = q_body_ant.conj().rotate(dir_body).normalized();
     let f = inst.pattern.field(dir_ant);
     let s = spherical(dir_ant);
     let field_ant = f.to_vector(&s);
     let field_eci = map(field_ant, |v| {
-        earth.vector_to_eci(q_ecef_body.rotate(inst.q_body_ant.rotate(v)))
+        earth.vector_to_eci(q_ecef_body.rotate(q_body_ant.rotate(v)))
     });
     EndView {
         dir_ant,
@@ -186,18 +231,8 @@ impl LinkAntennas {
     /// trajectories in `lt` must be the antennas' phase centres.
     pub fn evaluate(&self, lt: &LightTime) -> LinkGain {
         let k = (lt.rx.position_eci.vec() - lt.tx.position_eci.vec()).normalized();
-        let tx = view(
-            &self.tx,
-            EarthOrientation::at(lt.tx.instant),
-            lt.tx.state.q_ecef_body,
-            k,
-        );
-        let rx = view(
-            &self.rx,
-            EarthOrientation::at(lt.rx.instant),
-            lt.rx.state.q_ecef_body,
-            -k,
-        );
+        let tx = view(&self.tx, lt.tx.instant, lt.tx.state.q_ecef_body, k);
+        let rx = view(&self.rx, lt.rx.instant, lt.rx.state.q_ecef_body, -k);
         let (mut gain, polarization) = if tx.agnostic && rx.agnostic {
             (tx.scalar * rx.scalar, 1.0)
         } else if tx.agnostic {
@@ -257,6 +292,7 @@ mod tests {
             q_body_ant,
             lever_arm_body_m: Vec3::ZERO,
             airframe: None,
+            scan: None,
         }
     }
 
@@ -276,6 +312,63 @@ mod tests {
         let rx = Static::new(Geodetic::from_degrees(0.0, 0.0, 10.0), Quat::IDENTITY);
         let t = AcqInstant::from_truth_time(TruthTime::EPOCH);
         link.evaluate(&solve_receive(&rx, &tx, t).unwrap())
+    }
+
+    #[test]
+    fn a_scanning_ssr_points_where_its_scan_angle_says() {
+        use crate::parametric::{SsrAntenna, SsrChannel, SsrParams};
+        let ssr = SsrAntenna::new(SsrParams {
+            az_beamwidth_deg: 2.4,
+            el_peak_deg: 3.0,
+            el_cutoff_deg: -5.0,
+            control_fill_db: -15.0,
+            channel: SsrChannel::Sum,
+        })
+        .unwrap();
+        // Boresight north at azimuth 0 (pitch 90°), one turn in 4 s, starting west.
+        let inst = |az0: f64| Installation {
+            pattern: Arc::new(ssr),
+            q_body_ant: Quat::from_euler_zyx(0.0, core::f64::consts::FRAC_PI_2, 0.0),
+            scan: Some(Scan {
+                period_ps: 4_000_000_000_000,
+                azimuth0_rad: az0,
+            }),
+            ..Installation::isotropic()
+        };
+        let tx = Static::new(Geodetic::from_degrees(0.09, 0.0, 10.0), Quat::IDENTITY);
+        let rx = Static::new(Geodetic::from_degrees(0.0, 0.0, 10.0), Quat::IDENTITY);
+        let gain = |az0: f64, t_ps: i64| {
+            let link = LinkAntennas {
+                tx: Installation::isotropic(),
+                rx: inst(az0),
+            };
+            let t = AcqInstant::from_truth_time(TruthTime::from_ps(t_ps));
+            link.evaluate(&solve_receive(&rx, &tx, t).unwrap()).rx_gain
+        };
+        let west = -core::f64::consts::FRAC_PI_2;
+        let on = gain(0.0, 0);
+        // A quarter turn later the beam points east (clockwise from above), then
+        // south; a beam that started west reaches north after a quarter turn.
+        assert!(on > 100.0, "{on}");
+        assert!(gain(0.0, 1_000_000_000_000) < on * 1e-2);
+        assert!(gain(0.0, 2_000_000_000_000) < on * 1e-2);
+        assert!((gain(west, 1_000_000_000_000) - on).abs() < on * 1e-6);
+        // Whole turns repeat, over any run length (only the Earth angle's rounding
+        // differs).
+        assert!((gain(0.0, 4_000_000_000_000 * 1000) - on).abs() < on * 1e-9);
+        // 1.2° off boresight (half the 2.4° beamwidth) is half power.
+        let s = Scan {
+            period_ps: 4_000_000_000_000,
+            azimuth0_rad: 0.0,
+        };
+        let t_half = (1.2 / 360.0 * 4e12) as i64;
+        let a = s.angle_rad(AcqInstant::from_truth_time(TruthTime::from_ps(t_half)));
+        assert!((a.to_degrees() - 1.2).abs() < 1e-9);
+        let r = gain(0.0, t_half) / on;
+        assert!((r - 0.5).abs() < 0.01, "{r}");
+        // Symmetric about boresight, up to the transmitter's Earth-rotation motion
+        // during the light time (≈ 1.5 µrad here).
+        assert!((gain(0.0, -t_half) / on - r).abs() < 1e-3);
     }
 
     #[test]

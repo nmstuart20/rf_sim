@@ -17,7 +17,7 @@ use iqsim_antenna::link::{Installation, LinkAntennas};
 use iqsim_behavior::{AntennaId, LinkQuery, LinkReport, LinkRequest};
 use iqsim_core::{AcqInstant, TruthTime};
 use iqsim_geo::trajectory::Lookback;
-use iqsim_geo::{MAX_LOOKBACK, Mounted, SPEED_OF_LIGHT_M_S, Trajectory, light_time};
+use iqsim_geo::{AltitudeModel, MAX_LOOKBACK, Mounted, SPEED_OF_LIGHT_M_S, Trajectory, light_time};
 
 use crate::antenna::MountPlan;
 
@@ -39,6 +39,8 @@ pub struct LinkModel {
     ends: Vec<End>,
     /// Installations built so far, by (antenna, carrier µHz).
     installs: Mutex<BTreeMap<(u32, i64), Installation>>,
+    /// The run's altitude model (Mode C), if set.
+    altitude: Option<AltitudeModel>,
 }
 
 impl fmt::Debug for LinkModel {
@@ -80,6 +82,11 @@ impl LinkModel {
             mount,
         });
         Ok(AntennaId((self.ends.len() - 1) as u32))
+    }
+
+    /// Sets the altitude model behind [`LinkQuery::pressure_altitude_ft`].
+    pub fn set_altitude(&mut self, model: AltitudeModel) {
+        self.altitude = Some(model);
     }
 
     /// The display name of `antenna`.
@@ -181,5 +188,27 @@ impl LinkQuery for LinkModel {
             rx_blocked,
             received_power_w: r.power_w * free_space * path,
         })
+    }
+
+    fn pressure_altitude_ft(&self, antenna: AntennaId, at: TruthTime) -> Result<f64, String> {
+        let end = self
+            .ends
+            .get(antenna.0 as usize)
+            .ok_or_else(|| format!("unknown antenna {}", antenna.0))?;
+        let model = self
+            .altitude
+            .as_ref()
+            .ok_or_else(|| "no altitude model is set".to_owned())?;
+        let state = end
+            .platform
+            .state_at(at)
+            .map_err(|e| format!("{}: {e}", end.name))?;
+        let geodetic = state
+            .position
+            .to_geodetic()
+            .map_err(|e| format!("{}: {e}", end.name))?;
+        model
+            .pressure_altitude_ft(geodetic)
+            .map_err(|e| format!("{}: {e}", end.name))
     }
 }

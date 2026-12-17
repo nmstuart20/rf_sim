@@ -284,13 +284,8 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
             "effective_full_scale_volts": scale.full_scale_effective_volts(),
         }));
         let fits = geometry.get(&s.resolved.id);
-        for (i, (e, re)) in s
-            .scene
-            .emitters
-            .iter()
-            .zip(&plan.resolved.emitters)
-            .enumerate()
-        {
+        for (i, e) in s.scene.emitters.iter().enumerate() {
+            let re = &plan.resolved.emitters[plan.channels[i].0];
             // The path at the stream's first sample (light time in ECI between the phase
             // centres, contracts §14, §15).
             let carrier_hz = e.carrier_uhz as f64 * 1e-6;
@@ -328,7 +323,7 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
             let delay_s = lt.tau_s;
             let mut link = json!({
                 "stream": s.resolved.id,
-                "emitter": re.name,
+                "emitter": plan.channel_name(i),
                 "range_m": lt.range_m,
                 "range_rate_m_s": lt.tau_rate * iqsim_geo::SPEED_OF_LIGHT_M_S,
                 "doppler_hz": doppler_hz,
@@ -450,7 +445,7 @@ pub fn behavior_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, Ru
         .emissions
         .iter()
         .map(|e| {
-            json!({
+            let mut v = json!({
                 "id": e.id.0,
                 "emitter": name(e.emitter),
                 "time_ps": e.time.as_ps(),
@@ -468,7 +463,13 @@ pub fn behavior_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, Ru
                     "event_kind": e.cause.event_kind,
                     "trigger": e.cause.trigger.map(|t| t.0),
                 },
-            })
+            });
+            // An auxiliary antenna (an SSR's control pattern is channel 1); absent for
+            // the primary antenna, so earlier truth records are unchanged.
+            if e.channel != 0 {
+                v["channel"] = json!(e.channel);
+            }
+            v
         })
         .collect();
     let causal: Vec<Value> = log

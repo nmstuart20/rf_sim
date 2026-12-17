@@ -61,8 +61,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::antenna::{
-    Grids, ResolvedAirframe, ResolvedAntenna, ResolvedMount, mount_plan, resolve_airframe,
-    resolve_antennas, resolve_mounts,
+    Grids, MountPlan, ResolvedAirframe, ResolvedAntenna, ResolvedMount, antenna_model, mount_plan,
+    resolve_airframe, resolve_antennas, resolve_mounts,
 };
 use crate::scene::{
     ContinuousSpec, Scene, SceneEmitter, SharedSource, StaticTarget, StaticWaveform,
@@ -217,13 +217,82 @@ pub struct ResolvedEmitter {
     /// The trigger of a `responder` emitter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub responder: Option<ResolvedResponder>,
+    /// An `ssr_interrogator`'s settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssr_interrogator: Option<ResolvedInterrogator>,
+    /// A `mode_ac_transponder`'s settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_ac_transponder: Option<ResolvedTransponder>,
 }
 
 impl ResolvedEmitter {
     /// Whether the behavior engine schedules this emitter's emissions.
     pub fn is_scheduled(&self) -> bool {
         self.pulse.is_some()
+            || self.ssr_interrogator.is_some()
+            || self.mode_ac_transponder.is_some()
     }
+}
+
+/// A resolved SSR interrogator (contracts §17.3).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ResolvedInterrogator {
+    /// The antenna radiating P2 (on the emitter's mount).
+    pub control_antenna: String,
+    /// P2 power at the control antenna input, W.
+    pub control_power_w: f64,
+    /// Scan period, ps.
+    pub scan_period_ps: i64,
+    /// Scan rotation at truth time 0, degrees.
+    pub start_azimuth_deg: f64,
+    /// Nominal PRI (1/PRF rounded to 1 ps), ps.
+    pub pri_ps: i64,
+    /// PRI offsets in turn, ps.
+    pub stagger_ps: Vec<i64>,
+    /// Peak PRI jitter, ps.
+    pub jitter_ps: i64,
+    /// Modes in turn (`"A"`, `"C"`).
+    pub interlace: Vec<String>,
+    /// First interrogation, ps.
+    pub start_ps: i64,
+    /// Rise, ps.
+    pub rise_ps: i64,
+    /// Fall, ps.
+    pub fall_ps: i64,
+}
+
+/// A resolved Mode A/C transponder (contracts §17.4).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ResolvedTransponder {
+    /// The interrogators it answers, by name.
+    pub interrogators: Vec<String>,
+    /// Mode A identity code (four octal digits).
+    pub squawk: String,
+    /// Whether Mode C replies carry altitude.
+    pub altitude_reporting: bool,
+    /// Minimum triggering level, W.
+    pub mtl_w: f64,
+    /// Reply delay, ps.
+    pub reply_delay_ps: i64,
+    /// Peak reply jitter, ps.
+    pub reply_jitter_ps: i64,
+    /// The scenario `frequency`, µHz.
+    pub nominal_carrier_uhz: i64,
+    /// Carrier spread, µHz.
+    pub carrier_spread_uhz: i64,
+    /// This unit's drawn carrier offset, µHz (the emitter's `carrier_uhz` is the
+    /// nominal carrier plus this).
+    pub carrier_offset_uhz: i64,
+    /// Dead time, ps.
+    pub dead_time_ps: i64,
+    /// Suppression, ps.
+    pub suppression_ps: i64,
+    /// SPI windows `[start, end)`, ps.
+    pub ident_ps: Vec<[i64; 2]>,
+    /// Rise, ps.
+    pub rise_ps: i64,
+    /// Fall, ps.
+    pub fall_ps: i64,
 }
 
 /// A resolved pulse (contracts §16.4).
@@ -538,6 +607,10 @@ pub struct ResolvedScenario {
     /// The loaded pattern grids. Not serialized: the antennas' file identities are.
     #[serde(skip)]
     pub grids: Grids,
+    /// The run's altitude model (geoid and local pressure), for Mode C. Not
+    /// serialized: [`Self::world`] identifies it.
+    #[serde(skip)]
+    pub altitude: AltitudeModel,
 }
 
 /// The run's trajectories by platform name. Equality compares the names only; the
@@ -789,6 +862,17 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
                 )
                 .saturating_add(BEHAVIOR_SPAN_MARGIN_PS)
         })
+        .chain(
+            scenario
+                .emitters
+                .iter()
+                .filter(|e| e.ssr_interrogator.is_some() || e.mode_ac_transponder.is_some())
+                .map(|_| {
+                    iqsim_waveform::mode_ac::MAX_REPLY_SPAN_PS
+                        .max(iqsim_waveform::mode_ac::MAX_INTERROGATION_SPAN_PS)
+                        .saturating_add(BEHAVIOR_SPAN_MARGIN_PS)
+                }),
+        )
         .max()
         .unwrap_or(0);
     let until = TruthTime::from_ps(
@@ -835,16 +919,18 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         let known = match behavior {
             "always_on" => matches!(waveform, "cw" | "iq_file"),
             "periodic" | "responder" => waveform == "pulse",
+            "ssr_interrogator" => waveform == "mode_ac_interrogation",
+            "mode_ac_transponder" => waveform == "mode_ac_reply",
             _ => false,
         };
         if !known {
             return err(format!(
-                "{owner}: behavior \"{behavior}\" with waveform \"{waveform}\" is not available (built in: \"always_on\" with \"cw\" or \"iq_file\"; \"periodic\" or \"responder\" with \"pulse\")"
+                "{owner}: behavior \"{behavior}\" with waveform \"{waveform}\" is not available (built in: \"always_on\" with \"cw\" or \"iq_file\"; \"periodic\" or \"responder\" with \"pulse\"; \"ssr_interrogator\" with \"mode_ac_interrogation\"; \"mode_ac_transponder\" with \"mode_ac_reply\")"
             ));
         }
         let source = match (&e.iq_file, waveform) {
             (Some(q), "iq_file") => Some(resolve_iq(q, base, &owner)?),
-            (None, "cw" | "pulse") => None,
+            (None, "cw" | "pulse" | "mode_ac_interrogation" | "mode_ac_reply") => None,
             _ => {
                 return err(format!(
                     "{owner}: iq_file must be given exactly for waveform \"iq_file\""
@@ -905,7 +991,10 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
                 let pulsed_source = scenario.emitters.iter().any(|x| {
                     x.name.as_str() == source
                         && source != e.name.as_str()
-                        && matches!(x.behavior.as_str(), "periodic" | "responder")
+                        && matches!(
+                            x.behavior.as_str(),
+                            "periodic" | "responder" | "ssr_interrogator" | "mode_ac_transponder"
+                        )
                 });
                 if !pulsed_source || ps(r.delay.get_ref()) < 0 {
                     return err(format!(
@@ -926,6 +1015,35 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             }
         };
         let entity = entity_id(e.name.as_str());
+        let ssr_interrogator = match (&e.ssr_interrogator, behavior) {
+            (Some(i), "ssr_interrogator") => Some(resolve_interrogator(e, i, &owner)?),
+            (None, b) if b != "ssr_interrogator" => None,
+            _ => {
+                return err(format!(
+                    "{owner}: an ssr_interrogator table goes exactly with behavior \"ssr_interrogator\""
+                ));
+            }
+        };
+        let mode_ac_transponder = match (&e.mode_ac_transponder, behavior) {
+            (Some(x), "mode_ac_transponder") => Some(resolve_transponder(
+                scenario.seed,
+                entity,
+                scenario,
+                e,
+                x,
+                &owner,
+            )?),
+            (None, b) if b != "mode_ac_transponder" => None,
+            _ => {
+                return err(format!(
+                    "{owner}: a mode_ac_transponder table goes exactly with behavior \"mode_ac_transponder\""
+                ));
+            }
+        };
+        let carrier_uhz = match &mode_ac_transponder {
+            Some(x) => x.nominal_carrier_uhz + x.carrier_offset_uhz,
+            None => e.frequency.get_ref().as_micro_hz(),
+        };
         if let Some(other) = emitters
             .iter()
             .find(|x: &&ResolvedEmitter| x.entity_id == entity)
@@ -940,7 +1058,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             name: e.name.as_str().to_owned(),
             platform: e.platform.as_str().to_owned(),
             position_ecef_m: position_of(e.platform.as_str(), &owner)?,
-            carrier_uhz: e.frequency.get_ref().as_micro_hz(),
+            carrier_uhz,
             power_w: e.power.watts(),
             mount: e.mount.as_ref().map(|m| m.as_str().to_owned()),
             waveform: waveform.to_owned(),
@@ -950,6 +1068,8 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             pulse,
             periodic,
             responder,
+            ssr_interrogator,
+            mode_ac_transponder,
         });
     }
 
@@ -1123,14 +1243,15 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             .map_or(DEFAULT_STATE_INTERVAL_PS, |d| d.get_ref().get().as_ps()),
         trajectories,
         grids,
+        altitude: model,
     })
 }
 
 /// Resolution rules version (2 since prompt 7: the Earth model; 3 since prompt 9:
 /// platforms and their trajectories; 4 since prompt 10: antennas, mounts and
 /// airframes; 5 since prompt 11: behaviors, pulses, entity ids and the truth-state
-/// interval).
-pub const RESOLVER_VERSION: u32 = 5;
+/// interval; 6 since prompt 12: SSR interrogators and Mode A/C transponders).
+pub const RESOLVER_VERSION: u32 = 6;
 
 /// Default pulse rise and fall, ps (50 ns; the scenario's default).
 pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;
@@ -1144,6 +1265,273 @@ pub const BEHAVIOR_SPAN_MARGIN_PS: i64 = 2_000_000_000_000;
 
 /// Default truth-state snapshot interval, ps (100 ms).
 pub const DEFAULT_STATE_INTERVAL_PS: i64 = 100_000_000_000;
+
+/// An optional duration field in ps, or its default.
+fn ps_or(d: Option<iqsim_units::Duration>, default: i64) -> i64 {
+    d.map_or(default, |d| d.get().as_ps())
+}
+
+/// Default SSR scan period, ps (4.8 s: 12.5 rpm, a typical terminal SSR).
+pub const DEFAULT_SCAN_PERIOD_PS: i64 = 4_800_000_000_000;
+
+/// Default transponder dead time, ps (100 µs, inside the 125 µs limit).
+pub const DEFAULT_DEAD_TIME_PS: i64 = 100_000_000;
+
+/// Default peak reply jitter, ps (50 ns: a total spread of 0.1 µs, the limit).
+pub const DEFAULT_REPLY_JITTER_PS: i64 = 50_000;
+
+/// Default carrier spread of a transponder, µHz (1 MHz).
+pub const DEFAULT_CARRIER_SPREAD_UHZ: i64 = 1_000_000_000_000;
+
+/// Default SPI duration, ps (18 s, inside Annex 10's 15–30 s).
+pub const DEFAULT_IDENT_PS: i64 = 18_000_000_000_000;
+
+fn resolve_interrogator(
+    e: &iqsim_scenario::Emitter,
+    i: &iqsim_scenario::SsrInterrogatorSpec,
+    owner: &str,
+) -> Result<ResolvedInterrogator, ResolveError> {
+    use iqsim_waveform::mode_ac as ac;
+    if e.mount.is_none() {
+        return err(format!(
+            "{owner}: an ssr_interrogator needs a mount (its sum antenna)"
+        ));
+    }
+    let prf = i.prf.get_ref().as_micro_hz();
+    if prf <= 0 {
+        return err(format!("{owner}: ssr_interrogator.prf must be positive"));
+    }
+    let pri_ps = ((1_000_000_000_000_000_000_u128 + prf as u128 / 2) / prf as u128) as i64;
+    let scan_period_ps = ps_or(
+        i.scan_period.as_ref().map(|s| *s.get_ref()),
+        DEFAULT_SCAN_PERIOD_PS,
+    );
+    if scan_period_ps <= 0 {
+        return err(format!(
+            "{owner}: ssr_interrogator.scan_period must be positive"
+        ));
+    }
+    let start_ps = ps_or(i.start.as_ref().map(|s| *s.get_ref()), 0);
+    if start_ps < 0 {
+        return err(format!(
+            "{owner}: ssr_interrogator.start cannot be negative"
+        ));
+    }
+    let interlace: Vec<String> = if i.interlace.is_empty() {
+        vec!["A".into(), "C".into()]
+    } else {
+        i.interlace
+            .iter()
+            .map(|m| match m {
+                iqsim_scenario::InterrogationModeSpec::A => "A".to_owned(),
+                iqsim_scenario::InterrogationModeSpec::C => "C".to_owned(),
+            })
+            .collect()
+    };
+    let r = ResolvedInterrogator {
+        control_antenna: i.control_antenna.as_str().to_owned(),
+        control_power_w: e.power.watts()
+            * i.control_power
+                .as_ref()
+                .map_or(1.0, |g| g.get_ref().power_ratio()),
+        scan_period_ps,
+        start_azimuth_deg: i.start_azimuth.map_or(0.0, |a| a.degrees()),
+        pri_ps,
+        stagger_ps: i
+            .stagger
+            .iter()
+            .map(|s| s.get_ref().get().as_ps())
+            .collect(),
+        jitter_ps: ps_or(i.jitter.as_ref().map(|s| *s.get_ref()), 0),
+        interlace,
+        start_ps,
+        rise_ps: ps_or(
+            i.rise.as_ref().map(|s| *s.get_ref()),
+            ac::INTERROGATION_RISE_PS,
+        ),
+        fall_ps: ps_or(
+            i.fall.as_ref().map(|s| *s.get_ref()),
+            ac::INTERROGATION_FALL_PS,
+        ),
+    };
+    r.config(e.frequency.get_ref().as_micro_hz(), e.power.watts())
+        .check()
+        .map_err(|m| ResolveError(format!("{owner}: ssr_interrogator: {m}")))?;
+    Ok(r)
+}
+
+impl ResolvedInterrogator {
+    /// The behavior configuration at `carrier_uhz` and `power_w`.
+    pub fn config(&self, carrier_uhz: i64, power_w: f64) -> iqsim_behavior::InterrogatorConfig {
+        use iqsim_core::TruthDuration as D;
+        use iqsim_waveform::mode_ac::{Edges, Mode};
+        iqsim_behavior::InterrogatorConfig {
+            carrier_uhz,
+            power_w,
+            control_power_w: self.control_power_w,
+            pri: D::from_ps(self.pri_ps),
+            stagger: self.stagger_ps.iter().map(|&s| D::from_ps(s)).collect(),
+            jitter: D::from_ps(self.jitter_ps),
+            interlace: self
+                .interlace
+                .iter()
+                .map(|m| if m == "C" { Mode::C } else { Mode::A })
+                .collect(),
+            edges: Edges {
+                rise_ps: self.rise_ps,
+                fall_ps: self.fall_ps,
+            },
+        }
+    }
+
+    /// The scan of both channels.
+    pub fn scan(&self) -> iqsim_antenna::link::Scan {
+        iqsim_antenna::link::Scan {
+            period_ps: self.scan_period_ps,
+            azimuth0_rad: self.start_azimuth_deg.to_radians(),
+        }
+    }
+}
+
+fn resolve_transponder(
+    seed: u64,
+    entity: u32,
+    scenario: &Scenario,
+    e: &iqsim_scenario::Emitter,
+    x: &iqsim_scenario::ModeAcTransponderSpec,
+    owner: &str,
+) -> Result<ResolvedTransponder, ResolveError> {
+    use iqsim_waveform::mode_ac as ac;
+    // Omitted: every SSR in the scenario; an explicit empty list: none.
+    let interrogators: Vec<String> = match &x.interrogators {
+        None => scenario
+            .emitters
+            .iter()
+            .filter(|i| i.behavior.as_str() == "ssr_interrogator")
+            .map(|i| i.name.as_str().to_owned())
+            .collect(),
+        Some(list) => list.iter().map(|i| i.as_str().to_owned()).collect(),
+    };
+    for i in &interrogators {
+        if !scenario
+            .emitters
+            .iter()
+            .any(|s| s.name.as_str() == i && s.behavior.as_str() == "ssr_interrogator")
+        {
+            return err(format!(
+                "{owner}: mode_ac_transponder.interrogators: \"{i}\" is not an ssr_interrogator"
+            ));
+        }
+    }
+    let squawk = x.squawk.get_ref().clone();
+    if squawk.len() != 4 || u16::from_str_radix(&squawk, 8).is_err() {
+        return err(format!(
+            "{owner}: mode_ac_transponder.squawk must be four octal digits"
+        ));
+    }
+    let nominal = e.frequency.get_ref().as_micro_hz();
+    let spread = x
+        .carrier_spread
+        .as_ref()
+        .map_or(DEFAULT_CARRIER_SPREAD_UHZ, |f| f.get_ref().as_micro_hz());
+    let tol = (ac::REPLY_CARRIER_TOLERANCE_HZ * 1e6) as i64;
+    let center = (ac::REPLY_CARRIER_HZ * 1e6) as i64;
+    if spread < 0
+        || nominal.saturating_sub(spread) < center - tol
+        || nominal.saturating_add(spread) > center + tol
+    {
+        return err(format!(
+            "{owner}: the frequency ± mode_ac_transponder.carrier_spread must stay within 1090 ± 3 MHz"
+        ));
+    }
+    // The per-unit offset: one draw from the unit's own stream (contracts §17.4).
+    let stream = iqsim_core::PhiloxStream::new(
+        seed,
+        entity,
+        iqsim_core::StreamId::new(
+            iqsim_core::StreamKind::Behavior,
+            iqsim_behavior::mode_ac::STREAM_CARRIER_OFFSET,
+        ),
+    );
+    let carrier_offset_uhz = iqsim_behavior::mode_ac::uniform_symmetric(stream, 0, spread);
+    let mut ident_ps = Vec::new();
+    for w in &x.ident {
+        let w = w.get_ref();
+        let at = w.at.get().as_ps();
+        let end = at
+            .checked_add(w.duration.map_or(DEFAULT_IDENT_PS, |d| d.get().as_ps()))
+            .ok_or_else(|| ResolveError(format!("{owner}: an ident window overflows")))?;
+        ident_ps.push([at, end]);
+    }
+    let r = ResolvedTransponder {
+        interrogators,
+        squawk,
+        altitude_reporting: x.altitude_reporting.unwrap_or(true),
+        mtl_w: x
+            .mtl
+            .map_or(1e-3 * libm::pow(10.0, ac::MTL_DBM / 10.0), |p| p.watts()),
+        reply_delay_ps: ps_or(
+            x.reply_delay.as_ref().map(|s| *s.get_ref()),
+            ac::REPLY_DELAY_PS,
+        ),
+        reply_jitter_ps: ps_or(
+            x.reply_jitter.as_ref().map(|s| *s.get_ref()),
+            DEFAULT_REPLY_JITTER_PS,
+        ),
+        nominal_carrier_uhz: nominal,
+        carrier_spread_uhz: spread,
+        carrier_offset_uhz,
+        dead_time_ps: ps_or(
+            x.dead_time.as_ref().map(|s| *s.get_ref()),
+            DEFAULT_DEAD_TIME_PS,
+        ),
+        suppression_ps: ps_or(
+            x.suppression.as_ref().map(|s| *s.get_ref()),
+            ac::SUPPRESSION_PS,
+        ),
+        ident_ps,
+        rise_ps: ps_or(x.rise.as_ref().map(|s| *s.get_ref()), ac::REPLY_RISE_PS),
+        fall_ps: ps_or(x.fall.as_ref().map(|s| *s.get_ref()), ac::REPLY_FALL_PS),
+    };
+    r.config(nominal + carrier_offset_uhz, e.power.watts(), Vec::new())?
+        .check()
+        .map_err(|m| ResolveError(format!("{owner}: mode_ac_transponder: {m}")))?;
+    Ok(r)
+}
+
+impl ResolvedTransponder {
+    /// The behavior configuration, with the interrogators' entity ids.
+    pub fn config(
+        &self,
+        carrier_uhz: i64,
+        power_w: f64,
+        interrogators: Vec<iqsim_behavior::EntityId>,
+    ) -> Result<iqsim_behavior::TransponderConfig, ResolveError> {
+        use iqsim_core::{TruthDuration as D, TruthTime as T};
+        Ok(iqsim_behavior::TransponderConfig {
+            carrier_uhz,
+            power_w,
+            interrogators,
+            squawk: u16::from_str_radix(&self.squawk, 8)
+                .map_err(|_| ResolveError("the squawk must be four octal digits".into()))?,
+            altitude_reporting: self.altitude_reporting,
+            mtl_w: self.mtl_w,
+            reply_delay: D::from_ps(self.reply_delay_ps),
+            reply_jitter: D::from_ps(self.reply_jitter_ps),
+            dead_time: D::from_ps(self.dead_time_ps),
+            suppression: D::from_ps(self.suppression_ps),
+            ident: self
+                .ident_ps
+                .iter()
+                .map(|&[a, b]| (T::from_ps(a), T::from_ps(b)))
+                .collect(),
+            edges: iqsim_waveform::mode_ac::Edges {
+                rise_ps: self.rise_ps,
+                fall_ps: self.fall_ps,
+            },
+        })
+    }
+}
 
 /// Reads the geoid grid (if any) and builds the altitude model.
 fn resolve_world(
@@ -1284,9 +1672,26 @@ pub struct RunPlan {
     pub resolved: ResolvedScenario,
     /// One plan per stream.
     pub streams: Vec<StreamPlan>,
-    /// Every emitter on its trajectory and mount, in resolved order (the scene of
-    /// every stream holds the same list).
+    /// Every emitter channel on its trajectory and mount (the scene of every stream
+    /// holds the same list): each resolved emitter in order, and after an SSR
+    /// interrogator its control channel.
     pub emitters: Vec<SceneEmitter>,
+    /// Per entry of [`Self::emitters`]: (index into the resolved emitters, channel).
+    pub channels: Vec<(usize, u16)>,
+}
+
+impl RunPlan {
+    /// The display name of scene emitter `i`: the emitter's name, with `.control`
+    /// for an interrogator's control channel.
+    pub fn channel_name(&self, i: usize) -> String {
+        let (e, ch) = self.channels[i];
+        let name = &self.resolved.emitters[e].name;
+        match ch {
+            0 => name.clone(),
+            iqsim_behavior::CONTROL_CHANNEL => format!("{name}.control"),
+            c => format!("{name}.{c}"),
+        }
+    }
 }
 
 impl RunPlan {
@@ -1298,29 +1703,56 @@ impl RunPlan {
             })
         };
         let mut emitters: Vec<SceneEmitter> = Vec::new();
-        for e in &resolved.emitters {
+        let mut channels = Vec::new();
+        for (index, e) in resolved.emitters.iter().enumerate() {
             let waveform = match &e.source {
                 None if e.is_scheduled() => StaticWaveform::Scheduled {
                     entity: e.entity_id,
+                    channel: 0,
                 },
                 None => StaticWaveform::Cw,
                 Some(src) => StaticWaveform::Continuous(open_source(src, &e.name)?),
             };
             let owner = format!("emitter \"{}\"", e.name);
+            let mut mount = mount_plan(
+                &resolved.platforms,
+                &resolved.antennas,
+                &resolved.grids,
+                &e.platform,
+                e.mount.as_deref(),
+            )
+            .map_err(|x| ResolveError(format!("{owner}: {}", x.0)))?;
+            if let Some(i) = &e.ssr_interrogator {
+                mount.scan = Some(i.scan());
+            }
             emitters.push(SceneEmitter {
                 trajectory: trajectory(&e.platform, &owner)?,
-                mount: mount_plan(
-                    &resolved.platforms,
-                    &resolved.antennas,
-                    &resolved.grids,
-                    &e.platform,
-                    e.mount.as_deref(),
-                )
-                .map_err(|x| ResolveError(format!("{owner}: {}", x.0)))?,
+                mount: mount.clone(),
                 carrier_uhz: e.carrier_uhz,
                 power_w: e.power_w,
                 waveform,
             });
+            channels.push((index, 0));
+            if let Some(i) = &e.ssr_interrogator {
+                // The control pattern on the same mount, turning with the same scan.
+                let control = MountPlan {
+                    antenna: i.control_antenna.clone(),
+                    model: antenna_model(&resolved.antennas, &i.control_antenna)
+                        .map_err(|x| ResolveError(format!("{owner}: {}", x.0)))?,
+                    ..mount
+                };
+                emitters.push(SceneEmitter {
+                    trajectory: trajectory(&e.platform, &owner)?,
+                    mount: control,
+                    carrier_uhz: e.carrier_uhz,
+                    power_w: i.control_power_w,
+                    waveform: StaticWaveform::Scheduled {
+                        entity: e.entity_id,
+                        channel: iqsim_behavior::CONTROL_CHANNEL,
+                    },
+                });
+                channels.push((index, iqsim_behavior::CONTROL_CHANNEL));
+            }
         }
         let mut streams = Vec::new();
         for s in &resolved.streams {
@@ -1380,6 +1812,7 @@ impl RunPlan {
             resolved,
             streams,
             emitters,
+            channels,
         })
     }
 }

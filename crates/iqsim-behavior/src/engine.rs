@@ -38,11 +38,11 @@ pub trait Behavior: Send + fmt::Debug {
 pub struct Ctx<'a> {
     now: TruthTime,
     entity: EntityId,
-    antenna: Option<AntennaId>,
+    antennas: &'a [AntennaId],
     seed: u64,
     links: &'a dyn LinkQuery,
     timers: Vec<(TruthTime, u64)>,
-    emissions: Vec<EmissionSpec>,
+    emissions: Vec<(u16, EmissionSpec)>,
 }
 
 impl fmt::Debug for Ctx<'_> {
@@ -67,7 +67,12 @@ impl Ctx<'_> {
 
     /// The entity's antenna, if it has one.
     pub fn antenna(&self) -> Option<AntennaId> {
-        self.antenna
+        self.antennas.first().copied()
+    }
+
+    /// The entity's antenna on `channel` (0 is the primary antenna).
+    pub fn antenna_on(&self, channel: u16) -> Option<AntennaId> {
+        self.antennas.get(usize::from(channel)).copied()
     }
 
     /// Schedules a timer for this entity at `at` (not before now).
@@ -91,7 +96,22 @@ impl Ctx<'_> {
 
     /// Transmits `spec` now, from this entity's antenna.
     pub fn emit(&mut self, spec: EmissionSpec) {
-        self.emissions.push(spec);
+        self.emissions.push((0, spec));
+    }
+
+    /// Transmits `spec` now, from the entity's antenna on `channel` (an unknown
+    /// channel fails the emission, and the run).
+    pub fn emit_on(&mut self, channel: u16, spec: EmissionSpec) {
+        self.emissions.push((channel, spec));
+    }
+
+    /// The ISA pressure altitude, ft, of this entity's platform now
+    /// ([`LinkQuery::pressure_altitude_ft`] of its primary antenna).
+    pub fn pressure_altitude_ft(&self) -> Result<f64, String> {
+        let antenna = self
+            .antenna()
+            .ok_or_else(|| "the entity has no antenna".to_owned())?;
+        self.links.pressure_altitude_ft(antenna, self.now)
     }
 
     /// Asks the link model what `request.rx` sees from an emission.
@@ -117,8 +137,11 @@ pub struct EntitySpec {
     pub id: EntityId,
     /// Its name (for messages and truth).
     pub name: String,
-    /// The antenna it radiates from and receives with.
+    /// The antenna it radiates from and receives with (channel 0).
     pub antenna: Option<AntennaId>,
+    /// Further antennas it may radiate from, as channels 1, 2, … (an SSR's control
+    /// pattern). They need a primary antenna.
+    pub aux_antennas: Vec<AntennaId>,
     /// Entities whose emissions it receives as [`EventKind::Reception`].
     pub listens_to: Vec<EntityId>,
     /// When its [`EventKind::Start`] event happens (`None`: it only reacts).
@@ -339,7 +362,8 @@ struct Slot {
     name: String,
     /// The next per-entity event sequence.
     next_seq: u64,
-    antenna: Option<AntennaId>,
+    /// Channel 0 (the primary antenna) first, then the auxiliary antennas.
+    antennas: Vec<AntennaId>,
     behavior: Box<dyn Behavior>,
 }
 
@@ -434,6 +458,15 @@ impl Engine {
         if self.entities.contains_key(&spec.id) {
             return Err(EngineError::DuplicateEntity(spec.id));
         }
+        if spec.antenna.is_none() && !spec.aux_antennas.is_empty()
+            || spec.aux_antennas.len() >= usize::from(u16::MAX)
+        {
+            return Err(EngineError::Emission {
+                entity: spec.id,
+                time: spec.start.unwrap_or(TruthTime::EPOCH),
+                message: "auxiliary antennas need a primary antenna (and at most 65534)".to_owned(),
+            });
+        }
         for &source in &spec.listens_to {
             let l = self.listeners.entry(source).or_default();
             if let Err(at) = l.binary_search(&spec.id) {
@@ -445,7 +478,7 @@ impl Engine {
             Slot {
                 name: spec.name,
                 next_seq: 0,
-                antenna: spec.antenna,
+                antennas: spec.antenna.into_iter().chain(spec.aux_antennas).collect(),
                 behavior: spec.behavior,
             },
         );
@@ -724,11 +757,11 @@ impl Engine {
                 message: "event for an unknown entity".to_owned(),
             });
         };
-        let antenna = slot.antenna;
+        let antennas = slot.antennas.clone();
         let mut ctx = Ctx {
             now,
             entity,
-            antenna,
+            antennas: &antennas,
             seed: self.config.seed,
             links,
             timers: Vec::new(),
@@ -773,13 +806,14 @@ impl Engine {
                 },
             );
         }
-        for spec in emissions {
+        for (channel, spec) in emissions {
             let cause = Cause {
                 event: this,
                 event_kind: event.kind.name(),
                 trigger: event.trigger,
             };
-            self.emit(entity, antenna, now, spec, cause, links)?;
+            let antenna = antennas.get(usize::from(channel)).copied();
+            self.emit(entity, (channel, antenna), now, spec, cause, links)?;
         }
         Ok(())
     }
@@ -787,7 +821,7 @@ impl Engine {
     fn emit(
         &mut self,
         entity: EntityId,
-        antenna: Option<AntennaId>,
+        (channel, antenna): (u16, Option<AntennaId>),
         now: TruthTime,
         spec: EmissionSpec,
         cause: Cause,
@@ -798,12 +832,19 @@ impl Engine {
             time: now,
             message,
         };
-        let antenna = antenna.ok_or_else(|| bad("the entity has no antenna".to_owned()))?;
+        let antenna = antenna.ok_or_else(|| {
+            bad(if channel == 0 {
+                "the entity has no antenna".to_owned()
+            } else {
+                format!("the entity has no antenna on channel {channel}")
+            })
+        })?;
         let (first, last) = spec.extent().map_err(|m| bad(m.to_owned()))?;
         let emission = Arc::new(Emission {
             id: EmissionId(self.next_emission),
             emitter: entity,
             antenna,
+            channel,
             time: now,
             carrier_uhz: spec.carrier_uhz,
             power_w: spec.power_w,
@@ -848,7 +889,11 @@ impl Engine {
         // Deliveries to listeners at their arrival times.
         if let Some(listeners) = self.listeners.get(&entity).cloned() {
             for l in listeners {
-                let Some(rx) = self.entities.get(&l).and_then(|s| s.antenna) else {
+                let Some(rx) = self
+                    .entities
+                    .get(&l)
+                    .and_then(|s| s.antennas.first().copied())
+                else {
                     continue;
                 };
                 let report = links.query(&request(rx, now)).map_err(link_err)?;

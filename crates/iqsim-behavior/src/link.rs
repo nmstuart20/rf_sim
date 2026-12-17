@@ -66,4 +66,12 @@ pub trait LinkQuery {
     /// What `request.rx` sees from the emission (an error names what failed, for
     /// example a light-time solution or an unknown antenna).
     fn query(&self, request: &LinkRequest) -> Result<LinkReport, String>;
+
+    /// The ISA pressure altitude, ft, of the platform carrying `antenna` at `at`
+    /// (its origin, through the run's geoid and local pressure: contracts §12.6). A
+    /// Mode C transponder encodes it. The default has no world model and fails.
+    fn pressure_altitude_ft(&self, antenna: AntennaId, at: TruthTime) -> Result<f64, String> {
+        let _ = (antenna, at);
+        Err("this link model has no altitude model".to_owned())
+    }
 }

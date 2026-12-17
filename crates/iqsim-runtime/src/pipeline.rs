@@ -26,8 +26,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use iqsim_behavior::{
-    Admission, Command, EmissionSpec, Engine, EngineConfig, EntityId, EntitySpec, Periodic,
-    RenderReceiver, Responder, RxId, TruthLog, single_pulse,
+    Admission, Command, EmissionSpec, Engine, EngineConfig, EntityId, EntitySpec,
+    ModeAcTransponder, Periodic, RenderReceiver, Responder, RxId, SsrInterrogator, TruthLog,
+    single_pulse,
 };
 use iqsim_core::{
     BlockSpec, ClockMap, CommitBoundary, SampleIndex, TapResponse, TruthDuration, TruthTime,
@@ -171,49 +172,100 @@ impl<'p> Pipeline<'p> {
                 .find(|e| e.name == name)
                 .map(|e| EntityId(e.entity_id))
         };
-        for (e, se) in r.emitters.iter().zip(&plan.emitters) {
-            let Some(spec) = emission_spec(e) else {
+        links.set_altitude(r.altitude.clone());
+        // Each scheduled emitter's channels, as link-model antennas (channel order).
+        let mut antennas: BTreeMap<usize, Vec<iqsim_behavior::AntennaId>> = BTreeMap::new();
+        for (i, se) in plan.emitters.iter().enumerate() {
+            let (index, _) = plan.channels[i];
+            if !r.emitters[index].is_scheduled() {
+                continue;
+            }
+            let antenna = links
+                .add(
+                    plan.channel_name(i),
+                    Arc::clone(&se.trajectory),
+                    se.mount.clone(),
+                )
+                .map_err(SceneError::Geo)?;
+            antennas.entry(index).or_default().push(antenna);
+        }
+        for (index, e) in r.emitters.iter().enumerate() {
+            let Some(mut ids) = antennas.remove(&index) else {
                 continue;
             };
             let owner = format!("emitter \"{}\"", e.name);
-            let antenna = links
-                .add(e.name.clone(), Arc::clone(&se.trajectory), se.mount.clone())
-                .map_err(SceneError::Geo)?;
+            let primary = ids.remove(0);
             let (b, start, listens_to): (Box<dyn iqsim_behavior::Behavior>, _, _) =
-                match (&e.periodic, &e.responder) {
-                    (Some(p), None) => (
+                if let Some(spec) = emission_spec(e) {
+                    match (&e.periodic, &e.responder) {
+                        (Some(p), None) => (
+                            Box::new(
+                                Periodic::new(TruthDuration::from_ps(p.interval_ps), spec)
+                                    .map_err(|m| behavior(format!("{owner}: {m}")))?,
+                            ),
+                            Some(TruthTime::from_ps(p.start_ps)),
+                            Vec::new(),
+                        ),
+                        (None, Some(q)) => {
+                            let source = id_of(&q.source).ok_or_else(|| {
+                                behavior(format!("{owner}: unknown source \"{}\"", q.source))
+                            })?;
+                            (
+                                Box::new(
+                                    Responder::new(
+                                        source,
+                                        TruthDuration::from_ps(q.delay_ps),
+                                        q.sensitivity_w,
+                                        spec,
+                                    )
+                                    .map_err(|m| behavior(format!("{owner}: {m}")))?,
+                                ),
+                                None,
+                                vec![source],
+                            )
+                        }
+                        _ => return Err(behavior(format!("{owner}: no pulsed behavior"))),
+                    }
+                } else if let Some(i) = &e.ssr_interrogator {
+                    (
                         Box::new(
-                            Periodic::new(TruthDuration::from_ps(p.interval_ps), spec)
+                            SsrInterrogator::new(i.config(e.carrier_uhz, e.power_w))
                                 .map_err(|m| behavior(format!("{owner}: {m}")))?,
                         ),
-                        Some(TruthTime::from_ps(p.start_ps)),
+                        Some(TruthTime::from_ps(i.start_ps)),
                         Vec::new(),
-                    ),
-                    (None, Some(q)) => {
-                        let source = id_of(&q.source).ok_or_else(|| {
-                            behavior(format!("{owner}: unknown source \"{}\"", q.source))
-                        })?;
-                        (
-                            Box::new(
-                                Responder::new(
-                                    source,
-                                    TruthDuration::from_ps(q.delay_ps),
-                                    q.sensitivity_w,
-                                    spec,
-                                )
-                                .map_err(|m| behavior(format!("{owner}: {m}")))?,
-                            ),
-                            None,
-                            vec![source],
-                        )
-                    }
-                    _ => return Err(behavior(format!("{owner}: no pulsed behavior"))),
+                    )
+                } else if let Some(x) = &e.mode_ac_transponder {
+                    let sources = x
+                        .interrogators
+                        .iter()
+                        .map(|n| {
+                            id_of(n).ok_or_else(|| {
+                                behavior(format!("{owner}: unknown interrogator \"{n}\""))
+                            })
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    (
+                        Box::new(
+                            ModeAcTransponder::new(x.config(
+                                e.carrier_uhz,
+                                e.power_w,
+                                sources.clone(),
+                            )?)
+                            .map_err(|m| behavior(format!("{owner}: {m}")))?,
+                        ),
+                        None,
+                        sources,
+                    )
+                } else {
+                    return Err(behavior(format!("{owner}: no scheduled behavior")));
                 };
             engine
                 .add_entity(EntitySpec {
                     id: EntityId(e.entity_id),
                     name: e.name.clone(),
-                    antenna: Some(antenna),
+                    antenna: Some(primary),
+                    aux_antennas: ids,
                     listens_to,
                     start,
                     behavior: b,

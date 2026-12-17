@@ -159,6 +159,8 @@ dependencies = [
  "iqsim-geo",
  "iqsim-scenario",
  "iqsim-units",
+ "iqsim-waveform",
+ "libm",
 ]
 
 [[package]]

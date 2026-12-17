@@ -696,10 +696,14 @@ pub struct Emitter {
     /// Transmit power at the antenna input.
     pub power: Power,
     /// Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with
-    /// [`Self::periodic`]) or `responder` (with [`Self::responder`]).
+    /// [`Self::periodic`]), `responder` (with [`Self::responder`]),
+    /// `ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`
+    /// (with [`Self::mode_ac_transponder`]).
     pub behavior: LibraryRef,
     /// Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for
-    /// `always_on`, or `pulse` (with [`Self::pulse`]) for the pulsed behaviors.
+    /// `always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,
+    /// `mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for
+    /// `mode_ac_transponder`.
     pub waveform: LibraryRef,
     /// The recording an `iq_file` waveform plays (required exactly when
     /// `waveform = "iq_file"`).
@@ -713,6 +717,123 @@ pub struct Emitter {
     /// Trigger of a `responder` emitter (required exactly when
     /// `behavior = "responder"`).
     pub responder: Option<ResponderSpec>,
+    /// An SSR interrogator's settings (only with `behavior = "ssr_interrogator"`;
+    /// every field has a default except `prf`, so the table is required).
+    pub ssr_interrogator: Option<SsrInterrogatorSpec>,
+    /// A Mode A/C transponder's settings (required exactly when
+    /// `behavior = "mode_ac_transponder"`).
+    pub mode_ac_transponder: Option<ModeAcTransponderSpec>,
+}
+
+/// An SSR Mode A/C interrogator (contracts §17.3). The emitter's `mount` carries the
+/// sum pattern (P1, P3); the control pattern (P2) is `control_antenna` on the same
+/// mount. Both turn together with the scan.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SsrInterrogatorSpec {
+    /// The antenna radiating P2 (an `[[antennas]]` entry, usually `kind = "ssr"` with
+    /// `channel = "control"`), installed like the emitter's mount.
+    pub control_antenna: LibraryRef,
+    /// P2 power at the control antenna input relative to the P1/P3 power (default
+    /// 0 dB; `"off"` is not available: use a very low value).
+    #[schemars(with = "Option<Gain>")]
+    pub control_power: Option<Spanned<Gain>>,
+    /// One antenna revolution (default 4.8 s, 12.5 rpm; positive).
+    #[schemars(with = "Option<Duration>")]
+    pub scan_period: Option<Spanned<Duration>>,
+    /// Scan rotation at truth time 0, clockwise from the mount's orientation seen from
+    /// above (default 0°). With a north-looking mount on a level site it is the
+    /// boresight's true azimuth.
+    pub start_azimuth: Option<Angle>,
+    /// Nominal pulse repetition frequency (positive; the PRI is 1/PRF rounded to 1 ps).
+    #[schemars(with = "Frequency")]
+    pub prf: Spanned<Frequency>,
+    /// Offsets added to the PRI in turn, interrogation by interrogation (default none).
+    #[serde(default)]
+    #[schemars(with = "Vec<Duration>")]
+    pub stagger: Vec<Spanned<Duration>>,
+    /// Peak PRI jitter: each interval gets a uniform offset in ±jitter from the
+    /// interrogator's Philox stream (default 0).
+    #[schemars(with = "Option<Duration>")]
+    pub jitter: Option<Spanned<Duration>>,
+    /// Modes in turn (default `["A", "C"]`).
+    #[serde(default)]
+    pub interlace: Vec<InterrogationModeSpec>,
+    /// Truth time of the first interrogation (default 0 s; not negative).
+    #[schemars(with = "Option<Duration>")]
+    pub start: Option<Spanned<Duration>>,
+    /// Pulse rise time (default 75 ns; 0 to 1 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub rise: Option<Spanned<Duration>>,
+    /// Pulse fall time (default 100 ns; 0 to 1 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub fall: Option<Spanned<Duration>>,
+}
+
+/// A Mode A/C interrogation mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+pub enum InterrogationModeSpec {
+    /// Identity (P1 → P3 8 µs).
+    A,
+    /// Altitude (P1 → P3 21 µs).
+    C,
+}
+
+/// A Mode A/C transponder (contracts §17.4). It receives with, and replies from, the
+/// emitter's mount. The emitter `frequency` is the nominal reply carrier.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModeAcTransponderSpec {
+    /// The interrogators it answers. Omitted: every `ssr_interrogator` emitter; an
+    /// empty list: none.
+    #[serde(default)]
+    pub interrogators: Option<Vec<Ident>>,
+    /// Mode A identity code: four octal digits, e.g. `"7000"`.
+    #[schemars(with = "String")]
+    pub squawk: Spanned<String>,
+    /// Whether Mode C replies carry the pressure altitude (default true; otherwise
+    /// framing pulses only).
+    pub altitude_reporting: Option<bool>,
+    /// Minimum triggering level at the antenna (default −74 dBm).
+    pub mtl: Option<Power>,
+    /// P3 → F1 reply delay (default 3 µs; 2.5 to 3.5 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub reply_delay: Option<Spanned<Duration>>,
+    /// Peak reply jitter: uniform in ±jitter per reply (default 50 ns; 0 to 50 ns, so
+    /// the total stays within 0.1 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub reply_jitter: Option<Spanned<Duration>>,
+    /// Spread of this unit's carrier offset: the reply carrier is `frequency` plus a
+    /// uniform draw in ±spread from the unit's Philox stream, at resolution (default
+    /// 1 MHz; `"0 Hz"` pins it). The carrier must stay within 1090 ± 3 MHz.
+    #[schemars(with = "Option<Frequency>")]
+    pub carrier_spread: Option<Spanned<Frequency>>,
+    /// Dead time after the end of each reply (default 100 µs; 0 to 125 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub dead_time: Option<Spanned<Duration>>,
+    /// Suppression after a suppressing P1–P2 pair (default 35 µs; 25 to 45 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub suppression: Option<Spanned<Duration>>,
+    /// SPI (ident) activations: Mode A replies inside one carry the SPI pulse.
+    #[serde(default)]
+    #[schemars(with = "Vec<IdentSpec>")]
+    pub ident: Vec<Spanned<IdentSpec>>,
+    /// Pulse rise time (default 75 ns; 0 to 1 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub rise: Option<Spanned<Duration>>,
+    /// Pulse fall time (default 100 ns; 0 to 1 µs).
+    #[schemars(with = "Option<Duration>")]
+    pub fall: Option<Spanned<Duration>>,
+}
+
+/// One SPI activation.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IdentSpec {
+    /// Truth time the pilot presses IDENT (not negative).
+    pub at: Duration,
+    /// How long SPI is sent (default 18 s; 15 to 30 s per Annex 10).
+    pub duration: Option<Duration>,
 }
 
 /// Default pulse rise and fall, ps (50 ns).

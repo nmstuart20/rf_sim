@@ -118,6 +118,9 @@ pub struct Emission {
     pub emitter: EntityId,
     /// The antenna it radiates from.
     pub antenna: AntennaId,
+    /// Which of the entity's antennas that is (0: its primary antenna; an SSR's
+    /// control pattern is 1). The scene builder renders each channel as its own path.
+    pub channel: u16,
     /// Emission time: the time of the event that made it, and the origin of its
     /// pulses' offsets and of the waveform coordinate.
     pub time: TruthTime,

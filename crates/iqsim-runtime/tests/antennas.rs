@@ -67,6 +67,7 @@ fn mount(model: ResolvedAntennaModel, lever: Vec3, q_body_ant: Quat) -> MountPla
         lever_arm_body_m: lever,
         q_body_ant,
         airframe: None,
+        scan: None,
     }
 }
 

@@ -155,7 +155,10 @@ impl Behavior for Responder {
     fn handle(&mut self, ctx: &mut Ctx<'_>, event: &EventKind) -> Result<(), String> {
         match event {
             EventKind::Reception(r) => {
-                if r.emission.emitter != self.source {
+                // Only the source's primary channel: a reception is delivered at the
+                // arrival of its emission instant, and another channel's pulses (an
+                // SSR's P2) may start later than that.
+                if r.emission.emitter != self.source || r.emission.channel != 0 {
                     return Ok(());
                 }
                 self.heard += 1;

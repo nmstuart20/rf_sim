@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use iqsim_antenna::link::Installation;
+use iqsim_antenna::link::{Installation, Scan};
 use iqsim_antenna::{
     Airframe, Array, C64, Cylinder, Dipole, Dish, Isotropic, Monopole, Patch, Pattern, PatternGrid,
     Plate, Polarization, SsrAntenna, SsrChannel, SsrParams,
@@ -552,6 +552,8 @@ pub struct MountPlan {
     pub q_body_ant: Quat,
     /// The platform's airframe.
     pub airframe: Option<Arc<Airframe>>,
+    /// A mechanical azimuth scan (an SSR interrogator's antenna, contracts §17.2).
+    pub scan: Option<Scan>,
 }
 
 impl MountPlan {
@@ -565,14 +567,17 @@ impl MountPlan {
             lever_arm_body_m: Vec3::ZERO,
             q_body_ant: Quat::IDENTITY,
             airframe: None,
+            scan: None,
         }
     }
 
-    /// Whether this is [`MountPlan::origin`] (no lever arm, isotropic, no airframe).
+    /// Whether this is [`MountPlan::origin`] (no lever arm, isotropic, no airframe,
+    /// no scan).
     pub fn is_origin(&self) -> bool {
         self.model == ResolvedAntennaModel::Isotropic
             && self.lever_arm_body_m == Vec3::ZERO
             && self.airframe.is_none()
+            && self.scan.is_none()
     }
 
     /// The installation at `carrier_hz`.
@@ -583,8 +588,25 @@ impl MountPlan {
             q_body_ant: self.q_body_ant,
             lever_arm_body_m: self.lever_arm_body_m,
             airframe: self.airframe.clone(),
+            scan: self.scan,
         })
     }
+}
+
+/// The model of antenna `name` (the built-in isotropic or an `[[antennas]]` entry).
+pub fn antenna_model(
+    antennas: &[ResolvedAntenna],
+    name: &str,
+) -> Result<ResolvedAntennaModel, ResolveError> {
+    if name == BUILTIN_ISOTROPIC {
+        return Ok(ResolvedAntennaModel::Isotropic);
+    }
+    Ok(antennas
+        .iter()
+        .find(|a| a.name == name)
+        .ok_or_else(|| ResolveError(format!("unknown antenna \"{name}\"")))?
+        .model
+        .clone())
 }
 
 /// The plan of `mount` on platform `platform` (`None`: the platform origin, an
@@ -617,16 +639,7 @@ pub fn mount_plan(
         p.mounts.iter().find(|m| m.name == mount).ok_or_else(|| {
             ResolveError(format!("platform \"{platform}\" has no mount \"{mount}\""))
         })?;
-    let model = if m.antenna == BUILTIN_ISOTROPIC {
-        ResolvedAntennaModel::Isotropic
-    } else {
-        antennas
-            .iter()
-            .find(|a| a.name == m.antenna)
-            .ok_or_else(|| ResolveError(format!("unknown antenna \"{}\"", m.antenna)))?
-            .model
-            .clone()
-    };
+    let model = antenna_model(antennas, &m.antenna)?;
     let [yaw, pitch, roll] = m.orientation_deg.map(f64::to_radians);
     let [x, y, z] = m.lever_arm_m;
     let lever_arm_body_m = Vec3::new(x, y, z);
@@ -645,5 +658,6 @@ pub fn mount_plan(
         lever_arm_body_m,
         q_body_ant: Quat::from_euler_zyx(yaw, pitch, roll),
         airframe,
+        scan: None,
     })
 }
