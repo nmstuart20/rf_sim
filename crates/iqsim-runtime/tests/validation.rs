@@ -610,6 +610,51 @@ fn antenna_port_hash_ignores_every_virtual_receiver_setting() {
         assert_eq!(port, port0, "{tag}: antenna-port output changed");
         assert_ne!(rx, rx0, "{tag}: virtual-receiver output did not change");
     }
+    // Receiver-level oscillator, LO coupling and timestamp impairments (prompt 15).
+    let receiver_variants = [
+        (
+            "osc-offset-ppm",
+            "clock = { offset = \"40 ns\", frequency_error_ppm = 2.0, aging_ppb_per_day = 50.0 }",
+            true,
+        ),
+        (
+            "osc-gpsdo",
+            "clock = { frequency_error_ppm = 0.3, random_walk_per_sqrt_s = 1e-6, update_interval = \"50 us\", gpsdo = { time_constant = \"10 ms\", pps_noise = \"20 ns\" } }",
+            true,
+        ),
+        (
+            "lo-independent",
+            "clock = { frequency_error_ppm = 1.0 }\nlo = { coupling = \"independent\", frequency_error_ppm = -0.5 }",
+            true,
+        ),
+        // A timestamp clock labels samples and never changes them.
+        (
+            "timestamp",
+            "timestamp = { model = \"independent\", offset = \"3 us\", frequency_error_ppm = 5.0 }",
+            false,
+        ),
+    ];
+    for (tag, lines, changes_rx) in receiver_variants {
+        let s = scenario(&emitters, base_channel, "", "1 ms").replace(
+            "platform = \"site\"\n\n[[receivers.channels]]",
+            &format!("platform = \"site\"\n{lines}\n\n[[receivers.channels]]"),
+        );
+        let (_, m) = run_toml(tag, &s);
+        let get = |id: &str| {
+            m.outputs
+                .iter()
+                .find(|o| o.stream_id == id)
+                .unwrap()
+                .sha256
+                .clone()
+        };
+        assert_eq!(get("port"), port0, "{tag}: antenna-port output changed");
+        assert_eq!(
+            get("rx.ch0") != rx0,
+            changes_rx,
+            "{tag}: virtual-receiver output"
+        );
+    }
     let (rx, port) = hashes("seed", base_channel, Some(43));
     assert_eq!(port, port0, "seed: antenna-port output changed");
     assert_ne!(rx, rx0, "seed: noise did not change");
@@ -810,7 +855,8 @@ fn runs_reject_unsafe_outputs_and_unsupported_features() {
                 "kind = \"sigmf\"\n\n[[sinks]]",
                 "kind = \"vita49\"\n\n[[sinks]]",
             ),
-            "only SigMF",
+            // Network sinks exist since prompt 15; one without an endpoint is refused.
+            "needs an endpoint",
         ),
         (
             base.replace("block = \"1 ms\"", "block = \"1.00001 ms\""),

@@ -4,8 +4,8 @@
 //! actually acquired; geometry, delay and carrier phase are evaluated at that instant.
 //! A [`TimestampClock`] only says what time the receiver *reports* for an instant. It
 //! never moves sampling instants, and its output type ([`ReportedTime`]) cannot be used
-//! where an [`AcqInstant`] is expected. The LO model is separate again and arrives with
-//! the receiver chain.
+//! where an [`AcqInstant`] is expected. The LO model is separate again (the receiver
+//! chain). Perturbed maps and timestamp models live in [`crate::oscillator`].
 
 use std::fmt;
 
@@ -101,6 +101,14 @@ pub trait ClockMap {
 
     /// Stable identity of the model and its parameters.
     fn id(&self) -> ClockMapId;
+
+    /// The time the sampling oscillator has gained by sample `n`: its nominal
+    /// instant minus its actual one, in Q64.64 ps (contracts §3.1). A coupled LO
+    /// rotates by `f_LO` times this. Zero for maps without an oscillator.
+    fn oscillator_time_error(&self, n: SampleIndex) -> Result<i128, TimeError> {
+        let _ = n;
+        Ok(0)
+    }
 }
 
 /// The ideal sampling clock: the exact rational map of a [`ChannelTimebase`], with each

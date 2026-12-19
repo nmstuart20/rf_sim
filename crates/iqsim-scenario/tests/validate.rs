@@ -146,6 +146,7 @@ waveform = "cw"
 [[sinks]]
 name = "s"
 kind = "vita49"
+endpoint = "udp://127.0.0.1:5000"
 resources = ["p", "nic9"]
 "#;
     let messages: Vec<_> = errors(body).into_iter().map(|(_, _, m)| m).collect();
@@ -475,6 +476,7 @@ fn examples_lint_clean() {
         "behavior.toml",
         "mode_ac.toml",
         "reference_modeac.toml",
+        "streaming.toml",
     ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")
@@ -737,4 +739,164 @@ fn airframe_files() {
         ]
     );
     assert!(iqsim_scenario::parse_airframe("wings = 2\n").is_err());
+}
+
+/// Receiver clock, timestamp and LO tables (prompt 15).
+#[test]
+fn receiver_clock_tables_are_checked() {
+    let receiver = |lines: &str| {
+        format!(
+            "[[platforms]]\nname = \"p\"\nposition = {{ lat = 0, lon = 0, alt = \"0 m MSL\" }}\n[[receivers]]\nname = \"r\"\nplatform = \"p\"\n{lines}\n[[receivers.channels]]\nname = \"c\"\ncenter_frequency = \"1090 MHz\"\nsample_rate = \"10 MS/s\"\nbandwidth = \"8 MHz\"\n"
+        )
+    };
+    let messages = |lines: &str| -> Vec<String> {
+        errors(&receiver(lines))
+            .into_iter()
+            .map(|(_, _, m)| m)
+            .collect()
+    };
+    assert!(messages(
+        "clock = { offset = \"40 ns\", frequency_error_ppm = 2.0, aging_ppb_per_day = 10.0, random_walk_per_sqrt_s = 1e-9, update_interval = \"10 ms\", gpsdo = { time_constant = \"1 s\", pps_noise = \"20 ns\" } }\ntimestamp = { model = \"independent\", offset = \"1 us\", frequency_error_ppm = 0.5 }\nlo = { coupling = \"independent\", frequency_error_ppm = -1.0 }"
+    )
+    .is_empty());
+    assert!(
+        messages("timestamp = { model = \"sample_counter\" }\nlo = { coupling = \"oscillator\" }")
+            .is_empty()
+    );
+    let user = "receiver \"r\"";
+    for (lines, want) in [
+        (
+            "clock = { offset = \"-1 ns\" }",
+            "the clock offset must not be negative",
+        ),
+        (
+            "clock = { frequency_error_ppm = 2000.0 }",
+            "frequency_error_ppm must be finite and below 1953 in magnitude",
+        ),
+        (
+            "clock = { aging_ppb_per_day = 2e6 }",
+            "aging_ppb_per_day must be finite and at most 10^6 in magnitude",
+        ),
+        (
+            "clock = { random_walk_per_sqrt_s = 0.01 }",
+            "random_walk_per_sqrt_s must be between 0 and 1e-3",
+        ),
+        (
+            "clock = { update_interval = \"100 ns\" }",
+            "the clock update interval must be between 1 us and 1 s",
+        ),
+        (
+            "clock = { update_interval = \"2 s\" }",
+            "the clock update interval must be between 1 us and 1 s",
+        ),
+        (
+            "clock = { update_interval = \"100 ms\", gpsdo = { time_constant = \"1 s\" } }",
+            "the GPSDO time constant must be at least 20 clock update intervals",
+        ),
+        (
+            "clock = { gpsdo = { pps_noise = \"-1 ns\" } }",
+            "the PPS noise must not be negative",
+        ),
+        (
+            "timestamp = { model = \"sample_counter\", frequency_error_ppm = 1.0 }",
+            "only an independent timestamp clock has its own frequency_error_ppm",
+        ),
+        (
+            "lo = { frequency_error_ppm = 1.0 }",
+            "an LO coupled to the oscillator has no frequency_error_ppm of its own; use coupling = \"independent\"",
+        ),
+    ] {
+        assert_eq!(messages(lines), [format!("{user}: {want}")], "{lines}");
+    }
+}
+
+/// Network sink fields (prompt 15).
+#[test]
+fn network_sink_fields_are_checked() {
+    let sink = |table: &str| {
+        format!(
+            "[[resources]]\nname = \"n\"\nkind = \"nic\"\n[[sinks]]\nname = \"s\"\nresources = [\"n\"]\n{table}\n"
+        )
+    };
+    let messages = |table: &str| -> Vec<String> {
+        errors(&sink(table))
+            .into_iter()
+            .map(|(_, _, m)| m)
+            .collect()
+    };
+    for ok in [
+        "kind = \"zmq_framed\"\nendpoint = \"tcp://0.0.0.0:5555\"\nconsumers = [\"geo\", \"log\"]\nwindow_blocks = 16\nwindow_bytes = 1048576\nstartup_timeout = \"5 s\"\noperation_timeout = \"2 s\"",
+        "kind = \"zmq_framed\"\nendpoint = \"ipc:///tmp/iq.sock\"\nconsumers = [\"geo\"]",
+        "kind = \"vita49\"\nendpoint = \"udp://192.168.1.20:4991\"\nmtu = 9000\nbind = \"0.0.0.0:0\"\ncontext_interval = \"500 ms\"",
+        "kind = \"zmq_preview\"\nendpoint = \"tcp://*:5600\"\nqueue_blocks = 4",
+    ] {
+        // `tcp://*:5600` binds every interface (host `*`).
+        assert!(messages(ok).is_empty(), "{ok}: {:?}", messages(ok));
+    }
+    let user = "sink \"s\"";
+    for (table, want) in [
+        (
+            "kind = \"sigmf\"\nendpoint = \"tcp://h:1\"",
+            "a sigmf sink has no endpoint",
+        ),
+        ("kind = \"vita49\"", "this sink needs an endpoint"),
+        (
+            "kind = \"vita49\"\nendpoint = \"tcp://h:1\"",
+            "endpoint must be udp://<ip>:<port>",
+        ),
+        (
+            "kind = \"zmq_preview\"\nendpoint = \"udp://1.2.3.4:5\"",
+            "endpoint must be tcp://<host>:<port> or ipc://<path>",
+        ),
+        (
+            "kind = \"zmq_framed\"\nendpoint = \"tcp://h:1\"",
+            "a zmq_framed sink needs `consumers`",
+        ),
+        (
+            "kind = \"zmq_framed\"\nendpoint = \"tcp://h:1\"\nconsumers = []",
+            "`consumers` must name at least one consumer",
+        ),
+        (
+            "kind = \"zmq_framed\"\nendpoint = \"tcp://h:1\"\nconsumers = [\"a\", \"a\"]",
+            "consumer \"a\" is listed twice",
+        ),
+        (
+            "kind = \"zmq_framed\"\nendpoint = \"tcp://h:1\"\nconsumers = [\"a\"]\nwindow_blocks = 0",
+            "window_blocks must be between 1 and 4096",
+        ),
+        (
+            "kind = \"zmq_framed\"\nendpoint = \"tcp://h:1\"\nconsumers = [\"a\"]\nwindow_bytes = 100",
+            "window_bytes must be at least 4096",
+        ),
+        (
+            "kind = \"zmq_framed\"\nendpoint = \"tcp://h:1\"\nconsumers = [\"a\"]\nstartup_timeout = \"0 s\"",
+            "timeouts must be positive",
+        ),
+        (
+            "kind = \"vita49\"\nendpoint = \"udp://1.2.3.4:5\"\nmtu = 100",
+            "mtu must be between 576 and 9000",
+        ),
+        (
+            "kind = \"vita49\"\nendpoint = \"udp://1.2.3.4:5\"\nbind = \"nowhere\"",
+            "bind must be <ip>:<port>",
+        ),
+        (
+            "kind = \"vita49\"\nendpoint = \"udp://1.2.3.4:5\"\ncontext_interval = \"0 s\"",
+            "context_interval must be positive",
+        ),
+        (
+            "kind = \"zmq_preview\"\nendpoint = \"tcp://h:1\"\nqueue_blocks = 0",
+            "queue_blocks must be between 1 and 4096",
+        ),
+        (
+            "kind = \"vita49\"\nendpoint = \"udp://1.2.3.4:5\"\nconsumers = [\"a\"]",
+            "`consumers` applies only to zmq_framed sinks",
+        ),
+        (
+            "kind = \"zmq_framed\"\nendpoint = \"tcp://h:1\"\nconsumers = [\"a\"]\nmtu = 1500",
+            "`mtu` applies only to vita49 sinks",
+        ),
+    ] {
+        assert_eq!(messages(table), [format!("{user}: {want}")], "{table}");
+    }
 }

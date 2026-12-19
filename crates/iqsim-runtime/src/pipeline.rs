@@ -161,7 +161,8 @@ impl<'p> Pipeline<'p> {
                 ceil_ps(hi.max(0.0) + margin),
             ));
         }
-        // All v1 maps have constant offsets and exact integral samples per block.
+        // Every stream has an exact integral number of samples per block; its
+        // acquisition skew lies in `skew_ps` (constant for ideal and fixed-offset maps).
         // Charge the entire acquisition skew and the maximum forward support once,
         // even when several stages have their own queues. Counter noise reads no
         // future truth, but we still budget its L-1 extra white samples.
@@ -180,12 +181,10 @@ impl<'p> Pipeline<'p> {
                     .div_ceil(u128::from(rate.num()));
                 i64::try_from(ps).unwrap_or(i64::MAX)
             });
-            earliest = earliest.min(s.resolved.clock_offset_ps);
-            lookahead_ps = lookahead_ps.max(
-                s.resolved
-                    .clock_offset_ps
-                    .saturating_add(lead.as_ps().max(noise_ps)),
-            );
+            // A perturbed clock's skew varies over the run; charge its extremes.
+            let (skew_lo, skew_hi) = s.skew_ps;
+            earliest = earliest.min(skew_lo);
+            lookahead_ps = lookahead_ps.max(skew_hi.saturating_add(lead.as_ps().max(noise_ps)));
             owners.push((!s.resolved.sinks.is_empty()).then(|| Owner {
                 chain,
                 summaries: vec![PathFitSummary::default(); s.scene.emitters.len()],

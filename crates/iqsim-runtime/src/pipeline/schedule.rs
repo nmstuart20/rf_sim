@@ -189,6 +189,9 @@ pub struct Telemetry {
     pub capacity_blocks: usize,
     /// Number of full or disconnected optional preview sends.
     pub preview_drops: u64,
+    /// Preview blocks the PUB sockets refused at their high-water mark (per-subscriber
+    /// drops inside ZMQ are not observable).
+    pub preview_publisher_drops: u64,
     /// Wall-clock time to admit each command, including waiting for the actor.
     pub admission_ns: Vec<u64>,
     /// Requested-to-effective command delay in ps, in ingress order.
@@ -353,6 +356,7 @@ impl<'p> Scheduler<'p> {
             latency_budget_ps: actor.budget_ps,
             lookahead_ps: actor.lookahead_ps,
             preview_drops: 0,
+            preview_publisher_drops: 0,
             admission_ns: Vec::new(),
             command_delay_ps: Vec::new(),
             blocks: Vec::new(),

@@ -979,8 +979,110 @@ pub struct Receiver {
     pub platform: Ident,
     /// The mount the receiver antenna sits on (default: the platform origin).
     pub mount: Option<Ident>,
+    /// The receiver's sampling oscillator, shared by all its channels (default: ideal).
+    pub clock: Option<ReceiverClockSpec>,
+    /// The receiver's timestamp clock (default: ideal, reports truth time).
+    pub timestamp: Option<TimestampSpec>,
+    /// The receiver's common LO error and its coupling (default: coupled to the
+    /// sampling oscillator).
+    pub lo: Option<ReceiverLoSpec>,
     /// Receiver channels (at least one).
     pub channels: Vec<Channel>,
+}
+
+/// A receiver's sampling oscillator (contracts §3.1). Every channel samples on its own
+/// nominal grid of this oscillator's time, so channels at different rates share one
+/// error process.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiverClockSpec {
+    /// Truth time at which the oscillator's time is 0 (default 0 s): every sample is
+    /// acquired this much later than nominal.
+    #[schemars(with = "Option<Duration>")]
+    pub offset: Option<Spanned<Duration>>,
+    /// Fractional frequency error at truth time 0, ppm (positive = fast: samples come
+    /// early). |error| plus drift over the run must stay below 1953 ppm.
+    #[schemars(with = "Option<f64>")]
+    pub frequency_error_ppm: Option<Spanned<f64>>,
+    /// Linear frequency drift (aging), ppb per day.
+    #[schemars(with = "Option<f64>")]
+    pub aging_ppb_per_day: Option<Spanned<f64>>,
+    /// Random-walk FM: the free-running frequency changes by this times √h (h the
+    /// update interval in seconds, unit Gaussian from Philox) at each update.
+    #[schemars(with = "Option<f64>")]
+    pub random_walk_per_sqrt_s: Option<Spanned<f64>>,
+    /// Update interval of the random processes (default 100 ms, 1 µs to 1 s). The
+    /// frequency is held constant over each interval.
+    #[schemars(with = "Option<Duration>")]
+    pub update_interval: Option<Spanned<Duration>>,
+    /// Optional GPSDO discipline.
+    pub gpsdo: Option<GpsdoSpec>,
+}
+
+/// A GPSDO discipline of a receiver oscillator.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GpsdoSpec {
+    /// Loop time constant (at least 20 update intervals; default 100 s).
+    #[schemars(with = "Option<Duration>")]
+    pub time_constant: Option<Spanned<Duration>>,
+    /// RMS PPS measurement noise per update (default 20 ns).
+    #[schemars(with = "Option<Duration>")]
+    pub pps_noise: Option<Spanned<Duration>>,
+}
+
+/// A receiver's timestamp clock (contracts §3.2).
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TimestampSpec {
+    /// The timestamp model.
+    #[serde(default)]
+    pub model: TimestampModel,
+    /// Constant offset added to every reported time (default 0 s).
+    #[schemars(with = "Option<Duration>")]
+    pub offset: Option<Spanned<Duration>>,
+    /// Its own fractional frequency error, ppm (`independent` only).
+    #[schemars(with = "Option<f64>")]
+    pub frequency_error_ppm: Option<Spanned<f64>>,
+}
+
+/// Timestamp-clock models.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimestampModel {
+    /// Reports truth time (plus `offset`).
+    #[default]
+    Ideal,
+    /// Counts the sampling oscillator: reports its time (plus `offset`), so it shares
+    /// the oscillator's frequency error and process.
+    SampleCounter,
+    /// An independent clock with its own `frequency_error_ppm` (plus `offset`).
+    Independent,
+}
+
+/// A receiver's common LO error (contracts §3.3).
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiverLoSpec {
+    /// How the LO relates to the sampling oscillator.
+    #[serde(default)]
+    pub coupling: LoCoupling,
+    /// Its own fractional frequency error, ppm (`independent` only): every channel's
+    /// LO is off by its centre frequency times this.
+    #[schemars(with = "Option<f64>")]
+    pub frequency_error_ppm: Option<Spanned<f64>>,
+}
+
+/// LO coupling to the sampling oscillator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoCoupling {
+    /// Synthesized from the sampling oscillator (common reference): the LO phase error
+    /// is the centre frequency times the oscillator's gained time.
+    #[default]
+    Oscillator,
+    /// An independent reference with its own constant `frequency_error_ppm`.
+    Independent,
 }
 
 /// One tuned channel of a virtual receiver.
@@ -1113,6 +1215,41 @@ pub struct Sink {
     /// Shared resources this sink's traffic crosses.
     #[serde(default)]
     pub resources: Vec<Ident>,
+    /// Network endpoint (required except for `sigmf`): the ROUTER bind address of a
+    /// `zmq_framed` sink and the PUB bind address of a `zmq_preview` sink
+    /// (`tcp://host:port` or `ipc://path`); the UDP destination of a `vita49` sink
+    /// (`udp://host:port`).
+    #[schemars(with = "Option<String>")]
+    pub endpoint: Option<Spanned<String>>,
+    /// `zmq_framed`: the consumers that must connect. Each receives every stream of
+    /// the sink on its own session and queue (explicit fan-out).
+    pub consumers: Option<Vec<Ident>>,
+    /// `zmq_framed`: most unacknowledged blocks per session (default 8).
+    #[schemars(with = "Option<u32>")]
+    pub window_blocks: Option<Spanned<u32>>,
+    /// `zmq_framed`: most unacknowledged payload bytes per session (default 64 MiB).
+    #[schemars(with = "Option<u64>")]
+    pub window_bytes: Option<Spanned<u64>>,
+    /// `zmq_framed`: how long to wait for every consumer's READY (default 30 s).
+    #[schemars(with = "Option<Duration>")]
+    pub startup_timeout: Option<Spanned<Duration>>,
+    /// `zmq_framed`: offline operation timeout for a block's acknowledgement and the
+    /// end-of-stream acknowledgement (default 30 s). Real-time runs use the block
+    /// delivery deadline instead.
+    #[schemars(with = "Option<Duration>")]
+    pub operation_timeout: Option<Spanned<Duration>>,
+    /// `vita49`: path MTU in bytes (default 1500, 576 to 9000).
+    #[schemars(with = "Option<u16>")]
+    pub mtu: Option<Spanned<u16>>,
+    /// `vita49`: local address to send from (default `0.0.0.0:0`).
+    #[schemars(with = "Option<String>")]
+    pub bind: Option<Spanned<String>>,
+    /// `vita49`: context packet cadence (default 1 s of samples; also at start).
+    #[schemars(with = "Option<Duration>")]
+    pub context_interval: Option<Spanned<Duration>>,
+    /// `zmq_preview`: publisher queue in blocks (ZMQ send high-water mark, default 16).
+    #[schemars(with = "Option<u32>")]
+    pub queue_blocks: Option<Spanned<u32>>,
 }
 
 /// Sample formats a sink can write.

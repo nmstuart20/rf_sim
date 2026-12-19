@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod antenna;
+pub mod clocks;
 pub mod exports;
 pub mod geometry;
 pub mod link;
@@ -16,6 +17,7 @@ pub mod offline;
 pub mod pipeline;
 pub mod plan;
 pub mod scene;
+mod sinks;
 pub mod trajectory;
 
 pub use offline::{

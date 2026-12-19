@@ -66,6 +66,7 @@ fn full() -> ChainConfig {
             channel: 1,
         }),
         lo: Some(LoConfig {
+            coupled_uhz: None,
             offset_uhz: 1_234_567_890,
             phase_noise: PhaseNoise::None,
         }),
@@ -233,6 +234,7 @@ fn lo_offset_shifts_a_tone_by_minus_the_offset() {
     let acc: Vec<i64> = (0..80).flat_map(|_| [one / 4, 0]).collect();
     let mut c = bare();
     c.lo = Some(LoConfig {
+        coupled_uhz: None,
         offset_uhz: 250_000_000_000,
         phase_noise: PhaseNoise::None,
     });

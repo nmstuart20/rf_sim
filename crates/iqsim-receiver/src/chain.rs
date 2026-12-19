@@ -13,9 +13,12 @@
 //!    channel sample index and `t_m` is the digital equivalent of H_rx scaled to the
 //!    output-referred density `N₀ = k·T₀·F·g²`. The total is `N₀·B_n`, with B_n the
 //!    noise bandwidth `∫|H_rx|² df`.
-//! 3. LO frequency offset ([`LoConfig`]): `x ·= e^{−j2π·Δf·t_acq(n)}`, with the exact
-//!    modular phase of `OffsetFrequency::phase_at` at the clock map's acquisition
-//!    instant. Phase noise is a stub ([`PhaseNoise::None`]).
+//! 3. LO frequency offset ([`LoConfig`]): `x ·= e^{−j2π·(Δf·t_acq(n) + f_LO·e(n))}`,
+//!    with the exact modular phase of `OffsetFrequency::phase_at` at the clock map's
+//!    acquisition instant, plus, for an LO coupled to the sampling oscillator, its
+//!    frequency times the oscillator's gained time `e(n)`. Phase noise is a stub
+//!    ([`PhaseNoise::None`]); a coupled LO inherits the oscillator's random walk and
+//!    GPSDO wander.
 //! 4. IQ imbalance and DC offset ([`IqImpairment`]).
 //! 5. Decimation ([`DecimationConfig`]): FIR lowpass and keep every M-th sample.
 //! 6. AGC ([`AgcConfig`]), off by default.
@@ -40,7 +43,7 @@ use std::sync::Arc;
 
 use iqsim_core::{
     ClockMap, NoiseStream, NumericError, OffsetFrequency, Phase, ResponseError, ResponseSpec,
-    SampleIndex, SampleRate, StreamId, TapKind, TapResponse, TargetScale, TimeError,
+    SampleIndex, SampleRate, StreamId, TapKind, TapResponse, TargetScale, TimeError, carrier_phase,
     f32_to_i64_ties_even, sincos,
 };
 
@@ -76,11 +79,15 @@ pub enum PhaseNoise {
     None,
 }
 
-/// LO frequency error (stage 3).
+/// LO frequency error (stage 3, contracts §3.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoConfig {
     /// LO frequency minus nominal, µHz. The output is shifted by −offset.
     pub offset_uhz: i64,
+    /// The LO is synthesized from the sampling oscillator at this frequency, µHz: its
+    /// phase runs ahead by `f_LO·e(n)`, with `e(n)` the oscillator's gained time at
+    /// sample `n` ([`ClockMap::oscillator_time_error`]). `None`: an independent LO.
+    pub coupled_uhz: Option<i64>,
     /// Phase noise (stub).
     pub phase_noise: PhaseNoise,
 }
@@ -321,7 +328,7 @@ struct Prepared {
     lsb_per_volt: f32,
     gain: Option<f32>,
     noise: Option<(NoiseStream, Vec<f32>)>,
-    lo: Option<OffsetFrequency>,
+    lo: Option<(OffsetFrequency, Option<i64>)>,
     iq: Option<[f32; 5]>,
     decim: Option<(u32, Vec<f32>)>,
     agc: Option<[f32; 5]>,
@@ -397,7 +404,12 @@ impl ReceiverChannelState {
         let lo = match config.lo {
             Some(lo) => {
                 let PhaseNoise::None = lo.phase_noise;
-                Some(OffsetFrequency::from_uhz(lo.offset_uhz)?)
+                let coupled = match lo.coupled_uhz {
+                    Some(f) if f >= 0 => Some(f),
+                    Some(_) => return Err(NumericError::OutOfRange.into()),
+                    None => None,
+                };
+                Some((OffsetFrequency::from_uhz(lo.offset_uhz)?, coupled))
             }
             None => None,
         };
@@ -797,10 +809,17 @@ impl ReceiverFront {
         }
 
         // Stage 3: LO offset at the actual acquisition instants.
-        if let Some(off) = p.lo {
+        if let Some((off, coupled)) = p.lo {
             for (k, v) in x.iter_mut().enumerate() {
-                let t = clock.instant(first.checked_add(k as u64)?)?;
-                let phi = Phase::from_bits(0).wrapping_sub(off.phase_at(t));
+                let n = first.checked_add(k as u64)?;
+                let t = clock.instant(n)?;
+                let mut excess = off.phase_at(t);
+                if let Some(f) = coupled {
+                    // The exact modular phase f_LO·e at any RF frequency (contracts §3.3).
+                    let e = clock.oscillator_time_error(n)?;
+                    excess = excess.wrapping_add(carrier_phase(f, e)?);
+                }
+                let phi = Phase::from_bits(0).wrapping_sub(excess);
                 let (s, c) = sincos(phi);
                 let re = v[0] * c - v[1] * s;
                 let im = v[0] * s + v[1] * c;

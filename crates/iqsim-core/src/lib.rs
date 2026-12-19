@@ -38,6 +38,11 @@
 //! - [`response`]: pre-sampling tap responses H_rx / B_out ([`TapResponse`]) and their
 //!   content identity ([`TapResponseId`]).
 //!
+//! Prompt 15 added [`oscillator`]: perturbed sampling oscillators shared by a
+//! receiver's channels ([`Oscillator`], [`OscillatorClockMap`], [`SamplingClock`]) with
+//! frequency error, drift, random-walk FM and an optional GPSDO, and the timestamp
+//! models ([`ReportedClock`]).
+//!
 //! Prompt 11 added [`commit`]: the shared exclusive commit boundary
 //! ([`CommitBoundary`], contracts §4).
 //!
@@ -56,6 +61,7 @@ mod fixed;
 mod log;
 mod noise;
 mod offset;
+pub mod oscillator;
 mod philox;
 mod poly;
 mod rate;
@@ -84,6 +90,10 @@ pub use fixed::{
 pub use log::ln;
 pub use noise::{NOISE_SUB_INDEX, NoiseStream, noise};
 pub use offset::OffsetFrequency;
+pub use oscillator::{
+    GpsdoParams, Oscillator, OscillatorClockMap, OscillatorError, OscillatorParams, ReportedClock,
+    SamplingClock, carrier_phase,
+};
 pub use philox::{
     KEY_DOMAIN, PhiloxStream, StreamId, StreamKind, mix64, philox4x32_10, stream_key,
 };

@@ -8,7 +8,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod iqframe;
 pub mod manifest;
+pub mod vita49;
 
 pub use manifest::{
     AssetKind, AssetMismatch, AssetRecord, AssetRegistry, BackendRecord, BuildIdentity,

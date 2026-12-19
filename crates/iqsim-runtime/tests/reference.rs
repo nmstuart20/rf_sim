@@ -108,6 +108,29 @@ fn heldout() -> &'static Run {
     RUN.get_or_init(|| render("heldout", &[("seed = 13", "seed = 21")]))
 }
 
+/// The noiseless run with an impaired receiver clock (prompt 15): a disciplined
+/// oscillator (0.4 ppm free-running, aging, random walk, locked GPSDO) starting 40 ns
+/// late, the LO coupled to it, and sample-counter timestamps labelled 3 µs ahead.
+fn impaired() -> &'static Run {
+    static RUN: OnceLock<Run> = OnceLock::new();
+    RUN.get_or_init(|| {
+        render(
+            "impaired",
+            &[
+                ("thermal_noise = true", "thermal_noise = false"),
+                ("reply_jitter = \"50 ns\"", "reply_jitter = \"0 ns\""),
+                (
+                    "platform = \"rx_site\"\nmount = \"mast\"\n",
+                    "platform = \"rx_site\"\nmount = \"mast\"\n\
+                     clock = { offset = \"40 ns\", frequency_error_ppm = 0.4, aging_ppb_per_day = 5.0, \
+                     random_walk_per_sqrt_s = 1e-10, gpsdo = { time_constant = \"100 s\", pps_noise = \"20 ns\" } }\n\
+                     timestamp = { model = \"sample_counter\", offset = \"3 us\" }\n",
+                ),
+            ],
+        )
+    })
+}
+
 fn seeded() -> &'static Run {
     static RUN: OnceLock<Run> = OnceLock::new();
     RUN.get_or_init(|| {
@@ -833,6 +856,42 @@ fn seeded_geolocation_meets_the_error_budget() {
         assert_eq!(i.survey_sigma_m, 5.0);
     }
     assert_eq!(score(run, "seeded").len(), 12);
+}
+
+/// Impaired-clock geolocation (prompt 13's cases, run in prompt 15). Both channels
+/// share the oscillator, so the reply delays the estimator measures move by at most
+/// y·delay (sub-ps) and every fix still meets its budget. The LO coupling puts the
+/// uplink and downlink about 0.4 kHz off centre, which the decoder tolerates. The
+/// labels follow the oscillator: every decoded reply time is later than in the ideal
+/// noiseless run by the timestamp offset minus the sampling offset, 3 µs − 40 ns, to
+/// within the GPSDO's residual time error.
+#[test]
+fn impaired_receiver_clock_geolocation_meets_the_budget_with_shifted_labels() {
+    let run = impaired();
+    assert_eq!(score(run, "impaired").len(), 12);
+    let ideal = noiseless();
+    let mut shifts = Vec::new();
+    for f in &run.report.fixes {
+        let g = ideal
+            .report
+            .fixes
+            .iter()
+            .find(|g| g.interrogator == f.interrogator && g.squawk == f.squawk)
+            .expect("the same fix in the ideal run");
+        for (a, b) in f.reply_times_s.iter().zip(&g.reply_times_s) {
+            shifts.push(a - b);
+        }
+    }
+    let worst = shifts
+        .iter()
+        .map(|d| (d - 2.96e-6).abs())
+        .fold(0.0, f64::max);
+    eprintln!(
+        "impaired: {} reply times, worst label error {worst:.2e} s",
+        shifts.len()
+    );
+    assert!(!shifts.is_empty());
+    assert!(worst < 30e-9, "{worst}");
 }
 
 #[test]

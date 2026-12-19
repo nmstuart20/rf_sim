@@ -436,6 +436,9 @@ pub fn truth_tables(plan: &RunPlan, run: &PipelineResult) -> Result<Vec<ExportFi
             Vec::new(),
             Vec::new(),
         );
+        // The render sample's actual acquisition instant (ClockMap) and the time the
+        // receiver reports for it (timestamp clock), floored to ps (contracts §3).
+        let (mut acquired, mut reported) = (Vec::new(), Vec::new());
         // Decimation factor M and filter delay d (render samples) per stream.
         let mut decimation = std::collections::BTreeMap::new();
         for s in &plan.streams {
@@ -471,6 +474,12 @@ pub fn truth_tables(plan: &RunPlan, run: &PipelineResult) -> Result<Vec<ExportFi
             stream.push(sid.clone());
             at.push(a.arrival.as_ps());
             delay.push(a.delay_s);
+            let t = s
+                .clock
+                .instant(iqsim_core::SampleIndex::new(n))
+                .map_err(SceneError::Time)?;
+            acquired.push(t.ps().as_ps());
+            reported.push(s.timestamp.label(t).map_err(SceneError::Time)?.ps);
             render.push(n);
             output.push((n + d).div_ceil(m));
         }
@@ -483,6 +492,8 @@ pub fn truth_tables(plan: &RunPlan, run: &PipelineResult) -> Result<Vec<ExportFi
                 ("delay_s", f64_col(delay)),
                 ("render_sample_index", u64_col(render)),
                 ("output_sample_index", u64_col(output)),
+                ("render_sample_acquisition_ps", i64_col(acquired)),
+                ("render_sample_reported_ps", i64_col(reported)),
             ])?,
         )?);
     }
@@ -764,7 +775,9 @@ pub fn consumer_knowledge(plan: &RunPlan) -> Result<Value, RunError> {
             "stream": s.resolved.id,
             "center_frequency_hz": s.resolved.center_uhz as f64 * 1e-6,
             "sample_rate_hz": rate.num() as f64 / rate.den() as f64,
+            // Only SigMF sinks write recordings; network sinks write no files.
             "recordings": s.resolved.sinks.iter()
+                .filter(|k| !plan.resolved.network_sinks.iter().any(|n| &n.name == *k))
                 .map(|k| format!("{k}/{}.sigmf-data", s.resolved.id))
                 .collect::<Vec<_>>(),
         });

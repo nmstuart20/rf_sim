@@ -43,8 +43,7 @@ use iqsim_contracts::{
     canonical_sha256, sha256_hex,
 };
 use iqsim_core::{
-    AcqInstant, ClockMap, IdealTimestampClock, NUMERIC_CONTRACT_VERSION, SampleIndex, TapKind,
-    TapResponse, TimestampClock,
+    AcqInstant, ClockMap, NUMERIC_CONTRACT_VERSION, SampleIndex, TapKind, TapResponse,
 };
 use iqsim_geo::trajectory::Lookback;
 use iqsim_io::IoError;
@@ -54,14 +53,15 @@ use iqsim_render::RenderError;
 use serde_json::{Value, json};
 
 use crate::geometry::{PathGeometry, Residuals};
-use crate::pipeline::{
-    OutputBlock, Pacer, PipelineResult, RequiredSink, Scheduler, Telemetry, Unpaced, WallClock,
-};
+use crate::pipeline::{Pacer, PipelineResult, Scheduler, Telemetry, Unpaced, WallClock};
 use crate::plan::{
     ResolveError, ResolvedGeoid, ResolvedScenario, RunPlan, StreamPlan, resolution_warnings,
     resolve,
 };
 use crate::scene::SceneError;
+use crate::sinks::{
+    BlockSink, FramedSink, PerStream, Preview, Sinks, StreamMeta, VitaSink, spawn_preview,
+};
 use iqsim_behavior::{CommandAction, EngineError, EntityId, EventId, Outcome, StateValue};
 
 /// A failed run or replay.
@@ -101,6 +101,14 @@ pub enum RunError {
     },
     /// The behavior engine failed.
     Behavior(EngineError),
+    /// An output sink failed (a network sink's startup, delivery, acknowledgement or
+    /// end-of-stream confirmation; contracts §7).
+    Sink {
+        /// The sink.
+        sink: String,
+        /// What failed.
+        message: String,
+    },
 }
 
 impl fmt::Display for RunError {
@@ -123,6 +131,7 @@ impl fmt::Display for RunError {
                 "required sink deadline missed at block {block} by {late:?}"
             ),
             Self::Behavior(e) => write!(f, "behavior failed: {e}"),
+            Self::Sink { sink, message } => write!(f, "sink \"{sink}\" failed: {message}"),
         }
     }
 }
@@ -295,7 +304,10 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
             .clock
             .instant(SampleIndex::ZERO)
             .map_err(SceneError::Time)?;
-        let reported = IdealTimestampClock.label(t0).map_err(SceneError::Time)?;
+        let reported = s
+            .timestamp
+            .label_sample(&s.clock, SampleIndex::ZERO)
+            .map_err(SceneError::Time)?;
         streams.push(json!({
             "stream": s.resolved.id,
             "tap": tap_name(s),
@@ -605,83 +617,74 @@ pub fn behavior_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, Ru
     }))
 }
 
-type Recording = (String, u64, String);
-
-struct Recorders<S> {
-    sinks: Vec<Vec<(String, S)>>,
-    write: fn(&mut S, &Samples) -> Result<(), RunError>,
-    close: fn(S) -> Result<Recording, RunError>,
-}
-
-impl<S: Send + 'static> RequiredSink for Recorders<S> {
-    type Output = Vec<Vec<(String, Recording)>>;
-
-    fn deliver(&mut self, block: &OutputBlock, _: Option<Instant>) -> Result<(), RunError> {
-        for (i, samples) in &block.streams {
-            for (_, sink) in &mut self.sinks[*i] {
-                (self.write)(sink, samples)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn finish_timeout(&self, _: std::time::Duration) -> std::time::Duration {
-        // File close also synchronizes all data and metadata to stable storage.
-        std::time::Duration::from_secs(5)
-    }
-
-    fn finish(self, _: Option<Instant>) -> Result<Self::Output, RunError> {
-        self.sinks
-            .into_iter()
-            .map(|stream| {
-                stream
-                    .into_iter()
-                    .map(|(name, sink)| Ok((name, (self.close)(sink)?)))
-                    .collect()
-            })
-            .collect()
-    }
+/// What a sink factory is asked to build: one configured sink and its streams.
+struct SinkSpec<'a> {
+    name: &'a str,
+    /// The network sink's settings; `None` for SigMF.
+    network: Option<&'a crate::plan::ResolvedSink>,
+    streams: Vec<StreamMeta>,
 }
 
 /// Use the same scheduler, delivery path and ordered owners for replay and recording.
-fn render_all<S: Send + 'static>(
+/// Required sinks are built in order of first attachment (stream order, then each
+/// stream's sink order); `zmq_preview` sinks run on the preview thread when
+/// `preview` is set and are never required.
+fn render_all(
     plan: &RunPlan,
     options: RunOptions,
     pacer: &mut dyn Pacer,
-    mut make_sink: impl FnMut(&StreamPlan, &str) -> Result<S, RunError>,
-    write: fn(&mut S, &Samples) -> Result<(), RunError>,
-    close: fn(S) -> Result<Recording, RunError>,
+    mut make_sink: impl FnMut(SinkSpec<'_>) -> Result<Box<dyn BlockSink>, RunError>,
+    preview: bool,
 ) -> Result<(Vec<OutputRecord>, PipelineResult, Telemetry), RunError> {
     let scheduler = Scheduler::new(plan, options.threads.max(1))?;
-    let mut sinks: Vec<Vec<(String, S)>> = Vec::with_capacity(plan.streams.len());
+    let network = |name: &str| plan.resolved.network_sinks.iter().find(|k| k.name == name);
+    let is_preview = |name: &str| network(name).is_some_and(|k| k.kind == "zmq_preview");
+    let mut names: Vec<&str> = Vec::new();
     for s in &plan.streams {
-        let mut v = Vec::new();
-        for name in &s.resolved.sinks {
-            v.push((name.clone(), make_sink(s, name)?));
+        for n in &s.resolved.sinks {
+            if !is_preview(n) && !names.contains(&n.as_str()) {
+                names.push(n);
+            }
         }
-        sinks.push(v);
     }
-    let (sinks, telemetry) = scheduler.run(
-        pacer,
-        Recorders {
-            sinks,
-            write,
-            close,
-        },
-        None,
-    )?;
+    let mut sinks = Vec::with_capacity(names.len());
+    for name in &names {
+        let attached: Vec<usize> = (0..plan.streams.len())
+            .filter(|&i| plan.streams[i].resolved.sinks.iter().any(|n| n == name))
+            .collect();
+        let streams = attached
+            .iter()
+            .map(|&i| StreamMeta::new(plan, i))
+            .collect::<Result<_, _>>()?;
+        let sink = make_sink(SinkSpec {
+            name,
+            network: network(name),
+            streams,
+        })?;
+        sinks.push(((*name).to_owned(), attached, sink));
+    }
+    let attached: Vec<Vec<usize>> = sinks.iter().map(|(_, a, _)| a.clone()).collect();
+    let preview = if preview { spawn_preview(plan)? } else { None };
+    let (tx, preview) = match preview {
+        Some((tx, p)) => (Some(tx), Some(p)),
+        None => (None, None),
+    };
+    let (recordings, mut telemetry) = scheduler.run(pacer, Sinks { sinks }, tx)?;
+    telemetry.preview_publisher_drops = preview.map_or(0, Preview::join);
     let run = scheduler.finish();
     let mut outputs = Vec::new();
-    for (s, stream_sinks) in plan.streams.iter().zip(sinks) {
-        if stream_sinks.is_empty() {
-            continue;
-        }
+    for (i, s) in plan.streams.iter().enumerate() {
         let rate = output_rate(s)?;
         let clipped = run.clipped.get(&s.resolved.id).copied().unwrap_or(0);
-        for (name, (path, count, sha)) in stream_sinks {
+        for name in &s.resolved.sinks {
+            let Some(k) = recordings.iter().position(|(n, _)| n == name) else {
+                continue; // preview
+            };
+            let slot = attached[k].iter().position(|&j| j == i).expect("attached");
+            let (path, count, sha) = recordings[k].1[slot].clone();
             outputs.push(OutputRecord {
                 stream_id: s.resolved.id.clone(),
-                sink: name,
+                sink: name.clone(),
                 tap: tap_name(s).to_owned(),
                 sample_format: s.resolved.format.clone(),
                 rate_num: rate.num(),
@@ -697,6 +700,39 @@ fn render_all<S: Send + 'static>(
         }
     }
     Ok((outputs, run, telemetry))
+}
+
+/// A SigMF recording of one stream on one sink, with its record path.
+fn sigmf_writer(
+    plan: &RunPlan,
+    out: &Path,
+    sink: &str,
+    m: &StreamMeta,
+    epoch: (i64, u32),
+) -> Result<(String, SigmfWriter), RunError> {
+    let s = &plan.streams[m.index];
+    let dir = out.join("consumer").join(sink);
+    fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
+    let reported = m.reported(0)?;
+    let datetime = iqsim_io::utc::format_datetime(epoch.0, epoch.1, reported)?;
+    let w = SigmfWriter::create(
+        &dir,
+        &s.resolved.id,
+        sigmf_format(s.format),
+        SigmfGlobal {
+            sample_rate: output_rate(s)?,
+            // The stream id only: the scenario's name is author text and could
+            // carry truth into consumer files (prompt 13).
+            description: Some(s.resolved.id.clone()),
+            recorder: format!("iqsim {}", env!("CARGO_PKG_VERSION")),
+        },
+        vec![SigmfCapture {
+            sample_start: 0,
+            frequency_hz: s.resolved.center_uhz as f64 / 1e6,
+            datetime: Some(datetime),
+        }],
+    )?;
+    Ok((format!("consumer/{sink}/{}.sigmf-data", s.resolved.id), w))
 }
 
 fn write_samples_sigmf(w: &mut SigmfWriter, s: &Samples) -> Result<(), RunError> {
@@ -902,39 +938,31 @@ fn record(
         &plan,
         options,
         pacer,
-        |s, sink| {
-            let dir = out.join("consumer").join(sink);
-            fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
-            let t0 = s
-                .clock
-                .instant(SampleIndex::ZERO)
-                .map_err(SceneError::Time)?;
-            let reported = IdealTimestampClock.label(t0).map_err(SceneError::Time)?;
-            let datetime = iqsim_io::utc::format_datetime(epoch.0, epoch.1, reported)?;
-            let w = SigmfWriter::create(
-                &dir,
-                &s.resolved.id,
-                sigmf_format(s.format),
-                SigmfGlobal {
-                    sample_rate: output_rate(s)?,
-                    // The stream id only: the scenario's name is author text and could
-                    // carry truth into consumer files (prompt 13).
-                    description: Some(s.resolved.id.clone()),
-                    recorder: format!("iqsim {}", env!("CARGO_PKG_VERSION")),
-                },
-                vec![SigmfCapture {
-                    sample_start: 0,
-                    frequency_hz: s.resolved.center_uhz as f64 / 1e6,
-                    datetime: Some(datetime),
-                }],
-            )?;
-            Ok((format!("consumer/{sink}/{}.sigmf-data", s.resolved.id), w))
+        |spec| match spec.network {
+            None => {
+                let mut writers = Vec::with_capacity(spec.streams.len());
+                for m in &spec.streams {
+                    writers.push(sigmf_writer(&plan, out, spec.name, m, epoch)?);
+                }
+                Ok(Box::new(PerStream {
+                    writers,
+                    write: |(_, w): &mut (String, SigmfWriter), samples: &Samples| {
+                        write_samples_sigmf(w, samples)
+                    },
+                    close: |(path, w): (String, SigmfWriter)| {
+                        let summary = w.finish()?;
+                        Ok((path, summary.sample_count, summary.sha256_hex()))
+                    },
+                    // File close also synchronizes all data and metadata to stable storage.
+                    timeout: std::time::Duration::from_secs(5),
+                }) as Box<dyn BlockSink>)
+            }
+            Some(k) if k.kind == "zmq_framed" => {
+                Ok(Box::new(FramedSink::start(k, spec.streams)?) as Box<dyn BlockSink>)
+            }
+            Some(k) => Ok(Box::new(VitaSink::start(k, spec.streams)?) as Box<dyn BlockSink>),
         },
-        |(_, w), samples| write_samples_sigmf(w, samples),
-        |(path, w)| {
-            let summary = w.finish()?;
-            Ok((path, summary.sample_count, summary.sha256_hex()))
-        },
+        true,
     )?;
 
     let telemetry_path = run_dir.join("telemetry.json");
@@ -1085,20 +1113,38 @@ pub fn replay(manifest_path: &Path, options: RunOptions) -> Result<ReplayReport,
         &plan,
         options,
         &mut Unpaced,
-        |s, sink| {
-            Ok((
-                format!("consumer/{sink}/{}.sigmf-data", s.resolved.id),
-                CheckedSampleSink::new(std::io::sink(), sigmf_format(s.format)),
-            ))
+        |spec| {
+            let writers = spec
+                .streams
+                .iter()
+                .map(|m| {
+                    let path = match spec.network {
+                        None => format!("consumer/{}/{}.sigmf-data", spec.name, m.id),
+                        Some(k) => crate::sinks::network_path(k, &m.id),
+                    };
+                    (
+                        path,
+                        CheckedSampleSink::new(std::io::sink(), sigmf_format(m.format)),
+                    )
+                })
+                .collect();
+            Ok(Box::new(PerStream {
+                writers,
+                write: |(_, w): &mut (String, CheckedSampleSink<std::io::Sink>),
+                        samples: &Samples| {
+                    match samples {
+                        Samples::Ci16(v) => w.write_ci16(v)?,
+                        Samples::Cf32(v) => w.write_cf32(v)?,
+                    }
+                    Ok(())
+                },
+                close: |(path, w): (String, CheckedSampleSink<std::io::Sink>)| {
+                    Ok((path, w.sample_count(), hex::encode(w.sha256())))
+                },
+                timeout: std::time::Duration::from_secs(5),
+            }) as Box<dyn BlockSink>)
         },
-        |(_, w), samples| {
-            match samples {
-                Samples::Ci16(v) => w.write_ci16(v)?,
-                Samples::Cf32(v) => w.write_cf32(v)?,
-            }
-            Ok(())
-        },
-        |(path, w)| Ok((path, w.sample_count(), hex::encode(w.sha256()))),
+        false,
     )?;
     if outputs != m.outputs {
         let which = outputs

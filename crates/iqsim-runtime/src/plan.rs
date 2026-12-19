@@ -41,8 +41,8 @@ use std::sync::Arc;
 
 use iqsim_core::amplitude::{LOSSLESS_CULL_LSB, rms_volts};
 use iqsim_core::{
-    ChannelTimebase, IdealClockMap, MAX_BLOCK_LEN, ResponseSpec, SampleRate, TapKind, TapResponse,
-    TargetScale, TruthTime,
+    ChannelTimebase, MAX_BLOCK_LEN, ResponseSpec, SampleRate, TapKind, TapResponse, TargetScale,
+    TruthTime,
 };
 use iqsim_geo::{AltitudeModel, Atmosphere, Geoid, GeoidGrid, Trajectory};
 use iqsim_io::iq_input::IqInput;
@@ -170,8 +170,13 @@ pub struct ResolvedChain {
     pub front_end: Option<ResolvedFrontEnd>,
     /// Stage 2 on.
     pub thermal_noise: bool,
-    /// Stage 3: LO offset, µHz.
+    /// Stage 3: LO offset, µHz (the channel's own offset plus an independent
+    /// receiver LO error).
     pub lo_offset_uhz: Option<i64>,
+    /// Stage 3: the LO is synthesized from the receiver's perturbed oscillator, at this
+    /// LO frequency, µHz (contracts §3.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lo_coupled_uhz: Option<i64>,
     /// Stage 4.
     pub iq: Option<ResolvedIq>,
     /// Stage 5.
@@ -608,6 +613,13 @@ pub struct ResolvedScenario {
     /// serialize unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consumer_knowledge: Option<ResolvedKnowledge>,
+    /// Receiver clock profiles (contracts §3; only receivers with a `clock`,
+    /// `timestamp` or `lo` table).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub receiver_clocks: Vec<crate::clocks::ResolvedReceiverClock>,
+    /// Network sinks (`zmq_framed`, `vita49`, `zmq_preview`; contracts §7).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub network_sinks: Vec<ResolvedSink>,
     /// The built trajectories by platform name. Not serialized: they are derived from
     /// the scenario and the Earth model, and [`ResolvedPlatform::trajectory_sha256`]
     /// identifies each one in the canonical form.
@@ -819,6 +831,106 @@ fn response(
     })
 }
 
+/// A resolved network sink (contracts §7). Defaults are filled in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ResolvedSink {
+    /// Sink name.
+    pub name: String,
+    /// `zmq_framed`, `vita49` or `zmq_preview`.
+    pub kind: String,
+    /// `ci16_le` or `cf32_le`.
+    pub format: String,
+    /// Bind address (ZMQ) or UDP destination (`udp://ip:port`).
+    pub endpoint: String,
+    /// `zmq_framed`: required consumers, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub consumers: Vec<String>,
+    /// `zmq_framed`: unacknowledged block window per session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_blocks: Option<u32>,
+    /// `zmq_framed`: unacknowledged byte window per session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_bytes: Option<u64>,
+    /// `zmq_framed`: READY wait, ps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_timeout_ps: Option<i64>,
+    /// `zmq_framed`: offline acknowledgement wait, ps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation_timeout_ps: Option<i64>,
+    /// `vita49`: path MTU, bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u16>,
+    /// `vita49`: local send address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bind: Option<String>,
+    /// `vita49`: context cadence, ps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_interval_ps: Option<i64>,
+    /// `zmq_preview`: publisher high-water mark in blocks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_blocks: Option<u32>,
+}
+
+/// Resolves every network sink of the scenario, in declaration order.
+fn resolve_network_sinks(scenario: &Scenario) -> Result<Vec<ResolvedSink>, ResolveError> {
+    let mut out = Vec::new();
+    for k in &scenario.sinks {
+        let kind = match k.kind {
+            SinkKind::Sigmf => continue,
+            SinkKind::ZmqFramed => "zmq_framed",
+            SinkKind::Vita49 => "vita49",
+            SinkKind::ZmqPreview => "zmq_preview",
+        };
+        let owner = format!("sink \"{}\"", k.name.as_str());
+        let endpoint = k
+            .endpoint
+            .as_ref()
+            .ok_or_else(|| ResolveError(format!("{owner}: needs an endpoint")))?
+            .get_ref()
+            .clone();
+        macro_rules! ps {
+            ($d:expr) => {
+                $d.as_ref().map(|x| x.get_ref().get().as_ps())
+            };
+        }
+        let framed = k.kind == SinkKind::ZmqFramed;
+        let vita = k.kind == SinkKind::Vita49;
+        out.push(ResolvedSink {
+            name: k.name.as_str().to_owned(),
+            kind: kind.to_owned(),
+            format: match k.format {
+                SampleFormatSpec::Ci16Le => "ci16_le",
+                SampleFormatSpec::Cf32Le => "cf32_le",
+            }
+            .to_owned(),
+            endpoint,
+            consumers: k
+                .consumers
+                .iter()
+                .flatten()
+                .map(|c| c.as_str().to_owned())
+                .collect(),
+            window_blocks: framed.then(|| k.window_blocks.as_ref().map_or(8, |w| *w.get_ref())),
+            window_bytes: framed
+                .then(|| k.window_bytes.as_ref().map_or(64 << 20, |w| *w.get_ref())),
+            startup_timeout_ps: framed
+                .then(|| ps!(k.startup_timeout).unwrap_or(30_000_000_000_000)),
+            operation_timeout_ps: framed
+                .then(|| ps!(k.operation_timeout).unwrap_or(30_000_000_000_000)),
+            mtu: vita.then(|| k.mtu.as_ref().map_or(1500, |m| *m.get_ref())),
+            bind: vita.then(|| {
+                k.bind
+                    .as_ref()
+                    .map_or_else(|| "0.0.0.0:0".to_owned(), |b| b.get_ref().clone())
+            }),
+            context_interval_ps: vita.then(|| ps!(k.context_interval).unwrap_or(1_000_000_000_000)),
+            queue_blocks: (k.kind == SinkKind::ZmqPreview)
+                .then(|| k.queue_blocks.as_ref().map_or(16, |q| *q.get_ref())),
+        });
+    }
+    Ok(out)
+}
+
 fn format_of(
     scenario: &Scenario,
     sinks: &[iqsim_scenario::Ident],
@@ -834,13 +946,6 @@ fn format_of(
         else {
             return err(format!("{owner}: unknown sink \"{}\"", s.as_str()));
         };
-        if sink.kind != SinkKind::Sigmf {
-            return err(format!(
-                "{owner}: sink \"{}\" is {:?}; only SigMF sinks are implemented so far",
-                s.as_str(),
-                sink.kind
-            ));
-        }
         if format.is_some_and(|f| f != sink.format) {
             return err(format!(
                 "{owner}: its sinks ask for different sample formats"
@@ -885,6 +990,54 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         .filter(|c| c.clock.model == ClockModel::FixedOffset)
         .filter_map(|c| c.clock.offset.as_ref().map(|o| o.get_ref().get().as_ps()))
         .fold(0_i64, i64::max);
+    // Receiver clock profiles (prompt 15). Behavior runs to the latest horizon of any
+    // stream, and records arrivals at every receiver up to it, so each oscillator's
+    // table covers the run plus every receiver's fixed offsets, plus the most any
+    // oscillator can lag (|y| < 2⁻⁹, bounded by 2⁻⁸ of that), plus a margin.
+    let mut receiver_clocks = Vec::new();
+    for r in &scenario.receivers {
+        if let Some(rc) =
+            crate::clocks::resolve_receiver_clock(r, entity_id(r.name.as_str()), scenario.seed, 0)?
+        {
+            receiver_clocks.push(rc);
+        }
+    }
+    let fixed_offsets = receiver_clocks
+        .iter()
+        .map(|rc| rc.offset_ps)
+        .fold(0_i64, i64::max)
+        .checked_add(clock_margin)
+        .ok_or_else(|| ResolveError("receiver clock offsets overflow truth time".to_owned()))?;
+    let clock_base = duration_ps
+        .checked_add(block_ps.saturating_mul(2))
+        .and_then(|t| t.checked_add(fixed_offsets))
+        .ok_or_else(|| ResolveError("the run end overflows truth time".to_owned()))?;
+    let span = clock_base
+        .checked_add(clock_base / 256)
+        .and_then(|t| t.checked_add(crate::clocks::CLOCK_SPAN_MARGIN_PS))
+        .ok_or_else(|| ResolveError("the run end overflows truth time".to_owned()))?;
+    let mut clock_margin = clock_margin;
+    for rc in &mut receiver_clocks {
+        rc.span_ps = span;
+        let r = scenario
+            .receivers
+            .iter()
+            .find(|r| r.name.as_str() == rc.receiver)
+            .expect("resolved from this receiver");
+        let max_channel_offset = r
+            .channels
+            .iter()
+            .filter(|c| c.clock.model == ClockModel::FixedOffset)
+            .filter_map(|c| c.clock.offset.as_ref().map(|o| o.get_ref().get().as_ps()))
+            .fold(0_i64, i64::max);
+        let (lo, _) = rc.oscillator(scenario.seed)?.time_error_range_ps();
+        clock_margin = clock_margin.max(
+            rc.offset_ps
+                .saturating_add(max_channel_offset)
+                .saturating_sub(lo.min(0)),
+        );
+    }
+    let network_sinks = resolve_network_sinks(scenario)?;
     // Behavior's link queries look further (review fix): an emission made before the
     // final behavior horizon (last block end plus a filter lead) is queried at the end
     // of its last pulse plus the light time. With scheduled emitters the trajectories
@@ -1129,6 +1282,9 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             ));
         }
         ids.push((id, r.name.as_str().to_owned()));
+        let profile = receiver_clocks
+            .iter()
+            .find(|p: &&crate::clocks::ResolvedReceiverClock| p.receiver == r.name.as_str());
         let position = position_of(
             r.platform.as_str(),
             &format!("receiver \"{}\"", r.name.as_str()),
@@ -1176,16 +1332,38 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             let chain = ResolvedChain {
                 front_end,
                 thermal_noise: c.thermal_noise.unwrap_or(true),
-                lo_offset_uhz: match c.lo.model {
-                    LoModel::Ideal => None,
-                    LoModel::FixedOffset => Some(
-                        c.lo.offset
-                            .as_ref()
-                            .ok_or_else(|| ResolveError(format!("{owner}: LO offset missing")))?
-                            .get_ref()
-                            .as_micro_hz(),
-                    ),
+                lo_offset_uhz: {
+                    let own = match c.lo.model {
+                        LoModel::Ideal => None,
+                        LoModel::FixedOffset => Some(
+                            c.lo.offset
+                                .as_ref()
+                                .ok_or_else(|| ResolveError(format!("{owner}: LO offset missing")))?
+                                .get_ref()
+                                .as_micro_hz(),
+                        ),
+                    };
+                    // An independent receiver LO adds f_c·y to every channel.
+                    let independent = profile
+                        .filter(|p| p.lo.coupling == "independent" && p.lo.frequency_error_q64 != 0)
+                        .map(|p| {
+                            crate::clocks::independent_lo_uhz(
+                                c.center_frequency.get_ref().as_micro_hz(),
+                                p.lo.frequency_error_q64,
+                            )
+                        });
+                    match (own, independent) {
+                        (None, None) => None,
+                        (a, b) => {
+                            Some(a.unwrap_or(0).checked_add(b.unwrap_or(0)).ok_or_else(|| {
+                                ResolveError(format!("{owner}: LO offset overflows"))
+                            })?)
+                        }
+                    }
                 },
+                lo_coupled_uhz: profile
+                    .filter(|p| p.lo.coupling == "oscillator" && p.oscillator_is_perturbed())
+                    .map(|_| c.center_frequency.get_ref().as_micro_hz()),
                 iq: c.iq.as_ref().map(|q| ResolvedIq {
                     gain_imbalance_db: q.gain_imbalance.map_or(0.0, |g| g.db()),
                     phase_skew_deg: q.phase_skew.map_or(0.0, |a| a.degrees()),
@@ -1309,6 +1487,8 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             .as_ref()
             .map_or(DEFAULT_STATE_INTERVAL_PS, |d| d.get_ref().get().as_ps()),
         consumer_knowledge,
+        receiver_clocks,
+        network_sinks,
         trajectories,
         grids,
         altitude: model,
@@ -1319,8 +1499,9 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
 /// platforms and their trajectories; 4 since prompt 10: antennas, mounts and
 /// airframes; 5 since prompt 11: behaviors, pulses, entity ids and the truth-state
 /// interval; 6 since prompt 12: SSR interrogators and Mode A/C transponders; 7 since
-/// prompt 13: consumer knowledge; 8 since prompt 14: latency and delivery bounds).
-pub const RESOLVER_VERSION: u32 = 8;
+/// prompt 13: consumer knowledge; 8 since prompt 14: latency and delivery bounds; 9
+/// since prompt 15: receiver clock profiles, LO coupling and network sinks).
+pub const RESOLVER_VERSION: u32 = 9;
 
 /// Default pulse rise and fall, ps (50 ns; the scenario's default).
 pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;
@@ -1719,8 +1900,12 @@ pub struct StreamPlan {
     pub scene: Scene,
     /// The render target.
     pub target: StaticTarget,
-    /// The stream's ClockMap.
-    pub clock: IdealClockMap,
+    /// The stream's sampling clock (ClockMap).
+    pub clock: iqsim_core::SamplingClock,
+    /// The stream's timestamp clock (consumer labels only).
+    pub timestamp: iqsim_core::ReportedClock,
+    /// Bounds on `instant(n) − n/F` over the run, ps (acquisition skew).
+    pub skew_ps: (i64, i64),
     /// The receiver chain (virtual receiver only).
     pub chain: Option<ChainConfig>,
     /// Output format.
@@ -1823,6 +2008,11 @@ impl RunPlan {
                 channels.push((index, iqsim_behavior::CONTROL_CHANNEL));
             }
         }
+        // One oscillator per receiver profile, shared by its channels (coherence).
+        let mut oscillators = Vec::new();
+        for p in &resolved.receiver_clocks {
+            oscillators.push((p, Arc::new(p.oscillator(resolved.seed)?)));
+        }
         let mut streams = Vec::new();
         for s in &resolved.streams {
             let owner = format!("stream \"{}\"", s.id);
@@ -1841,10 +2031,11 @@ impl RunPlan {
                 full_scale_volts: s.full_scale_volts,
                 cull_threshold_lsb: LOSSLESS_CULL_LSB,
             };
-            let clock = IdealClockMap::new(ChannelTimebase::new(
-                TruthTime::from_ps(s.clock_offset_ps),
-                rate,
-            ));
+            let profile = (s.tap == "virtual_receiver")
+                .then(|| oscillators.iter().find(|(p, _)| p.receiver == s.entity))
+                .flatten()
+                .map(|(p, o)| (*p, o));
+            let clocks = crate::clocks::stream_clocks(s, rate, profile);
             let format = if s.format == "ci16_le" {
                 OutputFormat::Ci16
             } else {
@@ -1872,7 +2063,9 @@ impl RunPlan {
                     emitters: emitters.clone(),
                 },
                 target,
-                clock,
+                clock: clocks.sampling,
+                timestamp: clocks.timestamp,
+                skew_ps: clocks.skew_ps,
                 chain,
                 format,
             });
@@ -1964,8 +2157,9 @@ fn chain_config(
             entity: s.entity_id,
             channel: s.channel_index,
         }),
-        lo: c.lo_offset_uhz.map(|o| LoConfig {
-            offset_uhz: o,
+        lo: (c.lo_offset_uhz.is_some() || c.lo_coupled_uhz.is_some()).then(|| LoConfig {
+            offset_uhz: c.lo_offset_uhz.unwrap_or(0),
+            coupled_uhz: c.lo_coupled_uhz,
             phase_noise: PhaseNoise::None,
         }),
         iq: c.iq.map(|q| IqImpairment {

@@ -28,6 +28,8 @@ pub enum TimeError {
     ZeroBlockLength,
     /// A block range had `end < start`.
     InvalidRange,
+    /// A perturbed clock was evaluated outside the span its frozen process covers.
+    ClockSpan,
 }
 
 impl fmt::Display for TimeError {
@@ -44,6 +46,9 @@ impl fmt::Display for TimeError {
             Self::BeforeEpoch => f.write_str("truth time precedes the channel epoch"),
             Self::ZeroBlockLength => f.write_str("block length must be nonzero"),
             Self::InvalidRange => f.write_str("block range end precedes its start"),
+            Self::ClockSpan => {
+                f.write_str("clock evaluated outside the span of its frozen oscillator process")
+            }
         }
     }
 }

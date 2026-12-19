@@ -1759,6 +1759,7 @@ impl Validator {
                     format!("{user} has no channels; add at least one [[receivers.channels]]"),
                 );
             }
+            self.receiver_clock(r, &user);
             let scope = format!(" among the channels of receiver \"{}\"", r.name.as_str());
             let mut channels = Names::default();
             for c in &r.channels {
@@ -1786,6 +1787,296 @@ impl Validator {
             for resource in &k.resources {
                 self.reference(&names, resource, "resource", &user);
             }
+            let attached = s
+                .receivers
+                .iter()
+                .flat_map(|r| &r.channels)
+                .map(|c| &c.sinks)
+                .chain(s.antenna_ports.iter().map(|a| &a.sinks))
+                .filter(|sinks| sinks.iter().any(|x| x.as_str() == k.name.as_str()))
+                .count();
+            self.sink(k, attached, &user);
+        }
+    }
+
+    /// A receiver's oscillator, timestamp and LO profile (contracts §3).
+    fn receiver_clock(&mut self, r: &crate::model::Receiver, user: &str) {
+        use crate::model::{LoCoupling, TimestampModel};
+        let ppm = |v: &f64| v.is_finite() && v.abs() < 1953.0;
+        if let Some(c) = &r.clock {
+            if let Some(o) = &c.offset
+                && o.get_ref().get().as_ps() < 0
+            {
+                self.error(
+                    o.span(),
+                    format!("{user}: the clock offset must not be negative"),
+                );
+            }
+            if let Some(f) = &c.frequency_error_ppm
+                && !ppm(f.get_ref())
+            {
+                self.error(
+                    f.span(),
+                    format!(
+                        "{user}: frequency_error_ppm must be finite and below 1953 in magnitude"
+                    ),
+                );
+            }
+            if let Some(a) = &c.aging_ppb_per_day
+                && !(a.get_ref().is_finite() && a.get_ref().abs() <= 1e6)
+            {
+                self.error(
+                    a.span(),
+                    format!(
+                        "{user}: aging_ppb_per_day must be finite and at most 10^6 in magnitude"
+                    ),
+                );
+            }
+            if let Some(w) = &c.random_walk_per_sqrt_s
+                && !(w.get_ref().is_finite() && *w.get_ref() >= 0.0 && *w.get_ref() <= 1e-3)
+            {
+                self.error(
+                    w.span(),
+                    format!("{user}: random_walk_per_sqrt_s must be between 0 and 1e-3"),
+                );
+            }
+            let h = c
+                .update_interval
+                .as_ref()
+                .map_or(100_000_000_000, |u| u.get_ref().get().as_ps());
+            if let Some(u) = &c.update_interval
+                && !(1_000_000..=1_000_000_000_000).contains(&h)
+            {
+                self.error(
+                    u.span(),
+                    format!("{user}: the clock update interval must be between 1 us and 1 s"),
+                );
+            }
+            if let Some(g) = &c.gpsdo {
+                let tau = g
+                    .time_constant
+                    .as_ref()
+                    .map_or(100_000_000_000_000, |t| t.get_ref().get().as_ps());
+                if tau / 20 < h {
+                    let span = g
+                        .time_constant
+                        .as_ref()
+                        .map_or_else(|| r.name.span(), |t| t.span());
+                    self.error(
+                        span,
+                        format!("{user}: the GPSDO time constant must be at least 20 clock update intervals"),
+                    );
+                }
+                if let Some(n) = &g.pps_noise
+                    && n.get_ref().get().as_ps() < 0
+                {
+                    self.error(
+                        n.span(),
+                        format!("{user}: the PPS noise must not be negative"),
+                    );
+                }
+            }
+        }
+        if let Some(t) = &r.timestamp {
+            match (t.model, &t.frequency_error_ppm) {
+                (TimestampModel::Independent, Some(f)) if !ppm(f.get_ref()) => self.error(
+                    f.span(),
+                    format!("{user}: the timestamp frequency_error_ppm must be finite and below 1953 in magnitude"),
+                ),
+                (TimestampModel::Ideal | TimestampModel::SampleCounter, Some(f)) => self.error(
+                    f.span(),
+                    format!("{user}: only an independent timestamp clock has its own frequency_error_ppm"),
+                ),
+                _ => {}
+            }
+        }
+        if let Some(l) = &r.lo {
+            match (l.coupling, &l.frequency_error_ppm) {
+                (LoCoupling::Independent, Some(f)) if !ppm(f.get_ref()) => self.error(
+                    f.span(),
+                    format!("{user}: the LO frequency_error_ppm must be finite and below 1953 in magnitude"),
+                ),
+                (LoCoupling::Oscillator, Some(f)) => self.error(
+                    f.span(),
+                    format!("{user}: an LO coupled to the oscillator has no frequency_error_ppm of its own; use coupling = \"independent\""),
+                ),
+                _ => {}
+            }
+        }
+    }
+
+    /// Endpoint and kind-specific settings of a sink.
+    fn sink(&mut self, k: &crate::model::Sink, attached: usize, user: &str) {
+        use crate::model::SinkKind;
+        let at = k.name.span();
+        let only = |this: &mut Self, present: bool, field: &str, kinds: &str| {
+            if present {
+                this.error(
+                    at.clone(),
+                    format!("{user}: `{field}` applies only to {kinds} sinks"),
+                );
+            }
+        };
+        let framed = k.kind == SinkKind::ZmqFramed;
+        let vita = k.kind == SinkKind::Vita49;
+        let preview = k.kind == SinkKind::ZmqPreview;
+        only(
+            self,
+            !framed && k.consumers.is_some(),
+            "consumers",
+            "zmq_framed",
+        );
+        only(
+            self,
+            !framed && k.window_blocks.is_some(),
+            "window_blocks",
+            "zmq_framed",
+        );
+        only(
+            self,
+            !framed && k.window_bytes.is_some(),
+            "window_bytes",
+            "zmq_framed",
+        );
+        only(
+            self,
+            !framed && k.startup_timeout.is_some(),
+            "startup_timeout",
+            "zmq_framed",
+        );
+        only(
+            self,
+            !framed && k.operation_timeout.is_some(),
+            "operation_timeout",
+            "zmq_framed",
+        );
+        only(self, !vita && k.mtu.is_some(), "mtu", "vita49");
+        only(self, !vita && k.bind.is_some(), "bind", "vita49");
+        only(
+            self,
+            !vita && k.context_interval.is_some(),
+            "context_interval",
+            "vita49",
+        );
+        only(
+            self,
+            !preview && k.queue_blocks.is_some(),
+            "queue_blocks",
+            "zmq_preview",
+        );
+        match (&k.endpoint, k.kind) {
+            (Some(e), SinkKind::Sigmf) => {
+                self.error(e.span(), format!("{user}: a sigmf sink has no endpoint"));
+            }
+            (None, SinkKind::Sigmf) => {}
+            (None, _) => self.error(at.clone(), format!("{user}: this sink needs an endpoint")),
+            (Some(e), kind) => {
+                let text = e.get_ref().as_str();
+                let ok = match kind {
+                    SinkKind::Vita49 => text
+                        .strip_prefix("udp://")
+                        .is_some_and(|a| a.parse::<std::net::SocketAddr>().is_ok()),
+                    _ => {
+                        text.strip_prefix("tcp://").is_some_and(|a| {
+                            a.rsplit_once(':')
+                                .is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok())
+                        }) || text.strip_prefix("ipc://").is_some_and(|p| !p.is_empty())
+                    }
+                };
+                if !ok {
+                    let want = if kind == SinkKind::Vita49 {
+                        "udp://<ip>:<port>"
+                    } else {
+                        "tcp://<host>:<port> or ipc://<path>"
+                    };
+                    self.error(e.span(), format!("{user}: endpoint must be {want}"));
+                }
+            }
+        }
+        if framed {
+            match &k.consumers {
+                None => self.error(
+                    at.clone(),
+                    format!("{user}: a zmq_framed sink needs `consumers`"),
+                ),
+                Some(c) if c.is_empty() => {
+                    self.error(
+                        at.clone(),
+                        format!("{user}: `consumers` must name at least one consumer"),
+                    );
+                }
+                Some(c) => {
+                    let mut seen = std::collections::BTreeSet::new();
+                    for name in c {
+                        if !seen.insert(name.as_str()) {
+                            self.error(
+                                name.span(),
+                                format!("{user}: consumer \"{}\" is listed twice", name.as_str()),
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(w) = &k.window_blocks
+                && !(1..=4096).contains(w.get_ref())
+            {
+                self.error(
+                    w.span(),
+                    format!("{user}: window_blocks must be between 1 and 4096"),
+                );
+            }
+            if let Some(w) = &k.window_bytes
+                && *w.get_ref() < 4096
+            {
+                self.error(
+                    w.span(),
+                    format!("{user}: window_bytes must be at least 4096"),
+                );
+            }
+            for t in [&k.startup_timeout, &k.operation_timeout]
+                .into_iter()
+                .flatten()
+            {
+                if t.get_ref().get().as_ps() <= 0 {
+                    self.error(t.span(), format!("{user}: timeouts must be positive"));
+                }
+            }
+        }
+        if let Some(m) = &k.mtu
+            && !(576..=9000).contains(m.get_ref())
+        {
+            self.error(
+                m.span(),
+                format!("{user}: mtu must be between 576 and 9000"),
+            );
+        }
+        if let Some(b) = &k.bind
+            && b.get_ref().parse::<std::net::SocketAddr>().is_err()
+        {
+            self.error(b.span(), format!("{user}: bind must be <ip>:<port>"));
+        }
+        if let Some(c) = &k.context_interval
+            && c.get_ref().get().as_ps() <= 0
+        {
+            self.error(
+                c.span(),
+                format!("{user}: context_interval must be positive"),
+            );
+        }
+        if let Some(q) = &k.queue_blocks
+            && !(1..=4096).contains(q.get_ref())
+        {
+            self.error(
+                q.span(),
+                format!("{user}: queue_blocks must be between 1 and 4096"),
+            );
+        }
+        // GNU Radio's ZMQ SUB Source reads one stream per socket.
+        if preview && attached > 1 {
+            self.error(
+                at,
+                format!("{user}: a zmq_preview sink carries one channel (one PUB socket per channel); it is attached to {attached}"),
+            );
         }
     }
 }

@@ -315,3 +315,116 @@ fn realtime_is_an_explicit_pacing_mode_with_separate_deadline_errors() {
     assert!(out.join("run/telemetry.json").exists());
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Strict framed delivery through the executables (prompt 15): `sim receive framed`
+/// connects first, `sim run --offline` waits for its READY, and both report the same
+/// sample hash as the SigMF recording of the same stream; the saved raw IQ is the
+/// recording's data. A missing consumer exits 4.
+#[test]
+fn receive_framed_confirms_a_strict_stream_from_sim_run() {
+    let dir = std::env::temp_dir().join(format!("iqcli-f-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let endpoint = format!("ipc://{}", dir.join("s.ipc").display());
+    let text = fs::read_to_string(workspace_file("examples/minimal.toml"))
+        .unwrap()
+        .replace("duration = \"10 ms\"", "duration = \"3 ms\"")
+        .replace(
+            "sinks = [\"recording\"]",
+            "sinks = [\"recording\", \"strict\"]",
+        )
+        + &format!(
+            "\n[[sinks]]\nname = \"strict\"\nkind = \"zmq_framed\"\nendpoint = \"{endpoint}\"\nconsumers = [\"geoloc\"]\nstartup_timeout = \"20 s\"\nresources = [\"lan\"]\n\n[[resources]]\nname = \"lan\"\nkind = \"nic\"\n"
+        );
+    let scenario = dir.join("case.toml");
+    fs::write(&scenario, &text).unwrap();
+    let iq = dir.join("iq");
+    let consumer = Command::new(env!("CARGO_BIN_EXE_sim"))
+        .args([
+            "receive",
+            "framed",
+            &endpoint,
+            "--consumer",
+            "geoloc",
+            "--out",
+        ])
+        .arg(&iq)
+        .args(["--timeout", "20"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = dir.join("out");
+    let run = sim(&[
+        "run",
+        "--offline",
+        scenario.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    let received = consumer.wait_with_output().unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        received.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&received.stderr)
+    );
+    let run_out = String::from_utf8(run.stdout).unwrap();
+    let rx_out = String::from_utf8(received.stdout).unwrap();
+    let sha_of = |line_start: &str| {
+        run_out
+            .lines()
+            .find(|l| l.starts_with(line_start))
+            .and_then(|l| l.rsplit_once("sha256 "))
+            .map(|(_, h)| h.to_owned())
+            .unwrap_or_else(|| panic!("{line_start} in {run_out}"))
+    };
+    let sigmf = sha_of("consumer/recording/rx.ch0.sigmf-data: 30000 samples");
+    assert_eq!(sha_of(&format!("{endpoint}#rx.ch0: 30000 samples")), sigmf);
+    assert!(
+        rx_out.contains(&format!(
+            "rx.ch0: 3 blocks, 30000 samples, sha256 {sigmf}, first sample 2026-01-01T00:00:00"
+        )),
+        "{rx_out}"
+    );
+    assert!(rx_out.contains("end of stream confirmed"));
+    assert_eq!(
+        fs::read(iq.join("rx.ch0.iq")).unwrap(),
+        fs::read(out.join("consumer/recording/rx.ch0.sigmf-data")).unwrap()
+    );
+    // Nobody connects this time: the required sink fails the run with exit 4.
+    let lonely = dir.join("lonely.toml");
+    fs::write(
+        &lonely,
+        text.replace("startup_timeout = \"20 s\"", "startup_timeout = \"100 ms\""),
+    )
+    .unwrap();
+    let failed = sim(&[
+        "run",
+        "--offline",
+        lonely.to_str().unwrap(),
+        "--out",
+        dir.join("out2").to_str().unwrap(),
+    ]);
+    assert_eq!(failed.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("geoloc"));
+    // Usage errors exit 2.
+    assert_eq!(
+        sim(&["receive", "framed", &endpoint]).status.code(),
+        Some(2)
+    );
+    assert_eq!(sim(&["receive", "carrier-pigeon"]).status.code(), Some(2));
+    assert_eq!(
+        sim(&["bridge", "gnuradio", &endpoint, "--consumer", "x"])
+            .status
+            .code(),
+        Some(2)
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}

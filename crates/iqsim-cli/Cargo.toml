@@ -16,6 +16,9 @@ iqsim-control.workspace = true
 iqsim-hil.workspace = true
 iqsim-scenario.workspace = true
 iqsim-contracts.workspace = true
+iqsim-io.workspace = true
+iqsim-core.workspace = true
+hex.workspace = true
 
 [dev-dependencies]
 iqsim-testkit.workspace = true

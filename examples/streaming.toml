@@ -1,0 +1,104 @@
+# Streaming outputs and an impaired receiver clock (prompt 15).
+#
+# One static CW emitter seen by a two-channel receiver whose sampling oscillator is
+# disciplined by a GPSDO; its LO follows that oscillator and its timestamps count its
+# own samples. Channel ch0 goes to a strict framed ZMQ consumer, a VITA-49 receiver
+# and a preview; ch1 (a different rate, the same oscillator) to the strict consumer.
+#
+# Lint:  sim lint examples/streaming.toml
+# Run:   sim receive framed tcp://127.0.0.1:5555 --consumer geoloc &
+#        sim receive vita 127.0.0.1:4991 &
+#        sim run --offline examples/streaming.toml --out /tmp/streaming
+# GNU Radio: replace `sim receive framed` by
+#        sim bridge gnuradio tcp://127.0.0.1:5555 --consumer geoloc --push tcp://127.0.0.1:5600 --stream rx.ch0 --tags
+#        and read tcp://127.0.0.1:5600 with a ZMQ PULL Source (pass tags on);
+#        the preview is a ZMQ SUB Source on tcp://127.0.0.1:5601.
+
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 1
+run_mode = "offline"
+
+[metadata]
+name = "streaming"
+description = "Strict framed ZMQ, VITA-49 and preview outputs from a GPSDO-disciplined receiver."
+
+[render]
+duration = "100 ms"
+block = "1 ms"
+
+[[platforms]]
+name = "beacon"
+position = { lat = "38°55'00.0\"N", lon = "77°02'11.5\"W", alt = "10 m AGL" }
+
+[[platforms]]
+name = "site"
+position = { mgrs = "18SUJ2337106519", alt = "25 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic" }]
+
+[[emitters]]
+name = "cw"
+platform = "beacon"
+frequency = "1090.25 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "mast"
+# 0.2 ppm free-running, 10 ppb/day aging, a small frequency random walk, steered by a
+# GPSDO (100 s loop, 20 ns PPS noise). Sampling starts 50 ns after truth time 0.
+clock = { offset = "50 ns", frequency_error_ppm = 0.2, aging_ppb_per_day = 10.0, random_walk_per_sqrt_s = 1e-10, gpsdo = { time_constant = "100 s", pps_noise = "20 ns" } }
+# Timestamps count oscillator samples, labelled from the epoch.
+timestamp = { model = "sample_counter" }
+# The LO shares the oscillator (the default once the receiver has a clock table).
+lo = { coupling = "oscillator" }
+
+[[receivers.channels]]
+name = "ch0"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+front_end = { gain = "30 dB", noise_figure = "5 dB" }
+adc = { full_scale = "-30 dBm", bits = 16 }
+sinks = ["strict", "vrt", "look"]
+
+[[receivers.channels]]
+name = "ch1"
+center_frequency = "1090 MHz"
+sample_rate = "4 MS/s"
+bandwidth = "3 MHz"
+front_end = { gain = "30 dB", noise_figure = "5 dB" }
+adc = { full_scale = "-30 dBm", bits = 16 }
+sinks = ["strict"]
+
+[[sinks]]
+name = "strict"
+kind = "zmq_framed"
+endpoint = "tcp://127.0.0.1:5555"
+consumers = ["geoloc"]
+window_blocks = 8
+startup_timeout = "60 s"
+resources = ["lan"]
+
+[[sinks]]
+name = "vrt"
+kind = "vita49"
+endpoint = "udp://127.0.0.1:4991"
+mtu = 1500
+context_interval = "10 ms"
+resources = ["lan"]
+
+[[sinks]]
+name = "look"
+kind = "zmq_preview"
+endpoint = "tcp://127.0.0.1:5601"
+queue_blocks = 8
+resources = ["lan"]
+
+[[resources]]
+name = "lan"
+kind = "nic"
+capacity = "1 Gb/s"

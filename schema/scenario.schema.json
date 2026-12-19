@@ -815,6 +815,21 @@
         "path"
       ]
     },
+    "GpsdoSpec": {
+      "description": "A GPSDO discipline of a receiver oscillator.",
+      "type": "object",
+      "properties": {
+        "pps_noise": {
+          "description": "RMS PPS measurement noise per update (default 20 ns).",
+          "$ref": "#/$defs/Duration"
+        },
+        "time_constant": {
+          "description": "Loop time constant (at least 20 update intervals; default 100 s).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
     "Ident": {
       "description": "An entity name or a reference to one: ASCII letters, digits, '_' and '-'.",
       "type": "string",
@@ -991,6 +1006,21 @@
         }
       },
       "additionalProperties": false
+    },
+    "LoCoupling": {
+      "description": "LO coupling to the sampling oscillator.",
+      "oneOf": [
+        {
+          "description": "Synthesized from the sampling oscillator (common reference): the LO phase error\nis the centre frequency times the oscillator's gained time.",
+          "type": "string",
+          "const": "oscillator"
+        },
+        {
+          "description": "An independent reference with its own constant `frequency_error_ppm`.",
+          "type": "string",
+          "const": "independent"
+        }
+      ]
     },
     "LoModel": {
       "description": "Available local-oscillator models.",
@@ -1468,6 +1498,14 @@
             "$ref": "#/$defs/Channel"
           }
         },
+        "clock": {
+          "description": "The receiver's sampling oscillator, shared by all its channels (default: ideal).",
+          "$ref": "#/$defs/ReceiverClockSpec"
+        },
+        "lo": {
+          "description": "The receiver's common LO error and its coupling (default: coupled to the\nsampling oscillator).",
+          "$ref": "#/$defs/ReceiverLoSpec"
+        },
         "mount": {
           "description": "The mount the receiver antenna sits on (default: the platform origin).",
           "$ref": "#/$defs/Ident"
@@ -1479,6 +1517,10 @@
         "platform": {
           "description": "The platform carrying the receiver antenna.",
           "$ref": "#/$defs/Ident"
+        },
+        "timestamp": {
+          "description": "The receiver's timestamp clock (default: ideal, reports truth time).",
+          "$ref": "#/$defs/TimestampSpec"
         }
       },
       "additionalProperties": false,
@@ -1487,6 +1529,56 @@
         "platform",
         "channels"
       ]
+    },
+    "ReceiverClockSpec": {
+      "description": "A receiver's sampling oscillator (contracts §3.1). Every channel samples on its own\nnominal grid of this oscillator's time, so channels at different rates share one\nerror process.",
+      "type": "object",
+      "properties": {
+        "aging_ppb_per_day": {
+          "description": "Linear frequency drift (aging), ppb per day.",
+          "type": "number",
+          "format": "double"
+        },
+        "frequency_error_ppm": {
+          "description": "Fractional frequency error at truth time 0, ppm (positive = fast: samples come\nearly). |error| plus drift over the run must stay below 1953 ppm.",
+          "type": "number",
+          "format": "double"
+        },
+        "gpsdo": {
+          "description": "Optional GPSDO discipline.",
+          "$ref": "#/$defs/GpsdoSpec"
+        },
+        "offset": {
+          "description": "Truth time at which the oscillator's time is 0 (default 0 s): every sample is\nacquired this much later than nominal.",
+          "$ref": "#/$defs/Duration"
+        },
+        "random_walk_per_sqrt_s": {
+          "description": "Random-walk FM: the free-running frequency changes by this times √h (h the\nupdate interval in seconds, unit Gaussian from Philox) at each update.",
+          "type": "number",
+          "format": "double"
+        },
+        "update_interval": {
+          "description": "Update interval of the random processes (default 100 ms, 1 µs to 1 s). The\nfrequency is held constant over each interval.",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ReceiverLoSpec": {
+      "description": "A receiver's common LO error (contracts §3.3).",
+      "type": "object",
+      "properties": {
+        "coupling": {
+          "description": "How the LO relates to the sampling oscillator.",
+          "$ref": "#/$defs/LoCoupling"
+        },
+        "frequency_error_ppm": {
+          "description": "Its own fractional frequency error, ppm (`independent` only): every channel's\nLO is off by its centre frequency times this.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false
     },
     "Render": {
       "description": "Render settings (`sim run`).",
@@ -1647,6 +1739,25 @@
       "description": "An output sink (placeholder: endpoint and file settings come with the sinks).",
       "type": "object",
       "properties": {
+        "bind": {
+          "description": "`vita49`: local address to send from (default `0.0.0.0:0`).",
+          "type": "string"
+        },
+        "consumers": {
+          "description": "`zmq_framed`: the consumers that must connect. Each receives every stream of\nthe sink on its own session and queue (explicit fan-out).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ident"
+          }
+        },
+        "context_interval": {
+          "description": "`vita49`: context packet cadence (default 1 s of samples; also at start).",
+          "$ref": "#/$defs/Duration"
+        },
+        "endpoint": {
+          "description": "Network endpoint (required except for `sigmf`): the ROUTER bind address of a\n`zmq_framed` sink and the PUB bind address of a `zmq_preview` sink\n(`tcp://host:port` or `ipc://path`); the UDP destination of a `vita49` sink\n(`udp://host:port`).",
+          "type": "string"
+        },
         "format": {
           "description": "Sample format (default `ci16_le`).",
           "$ref": "#/$defs/SampleFormatSpec"
@@ -1655,9 +1766,26 @@
           "description": "Sink type.",
           "$ref": "#/$defs/SinkKind"
         },
+        "mtu": {
+          "description": "`vita49`: path MTU in bytes (default 1500, 576 to 9000).",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
         "name": {
           "description": "Unique entity name.",
           "$ref": "#/$defs/Ident"
+        },
+        "operation_timeout": {
+          "description": "`zmq_framed`: offline operation timeout for a block's acknowledgement and the\nend-of-stream acknowledgement (default 30 s). Real-time runs use the block\ndelivery deadline instead.",
+          "$ref": "#/$defs/Duration"
+        },
+        "queue_blocks": {
+          "description": "`zmq_preview`: publisher queue in blocks (ZMQ send high-water mark, default 16).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         },
         "resources": {
           "description": "Shared resources this sink's traffic crosses.",
@@ -1665,6 +1793,22 @@
           "items": {
             "$ref": "#/$defs/Ident"
           }
+        },
+        "startup_timeout": {
+          "description": "`zmq_framed`: how long to wait for every consumer's READY (default 30 s).",
+          "$ref": "#/$defs/Duration"
+        },
+        "window_blocks": {
+          "description": "`zmq_framed`: most unacknowledged blocks per session (default 8).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "window_bytes": {
+          "description": "`zmq_framed`: most unacknowledged payload bytes per session (default 64 MiB).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "additionalProperties": false,
@@ -1805,6 +1949,46 @@
         "control_antenna",
         "prf"
       ]
+    },
+    "TimestampModel": {
+      "description": "Timestamp-clock models.",
+      "oneOf": [
+        {
+          "description": "Reports truth time (plus `offset`).",
+          "type": "string",
+          "const": "ideal"
+        },
+        {
+          "description": "Counts the sampling oscillator: reports its time (plus `offset`), so it shares\nthe oscillator's frequency error and process.",
+          "type": "string",
+          "const": "sample_counter"
+        },
+        {
+          "description": "An independent clock with its own `frequency_error_ppm` (plus `offset`).",
+          "type": "string",
+          "const": "independent"
+        }
+      ]
+    },
+    "TimestampSpec": {
+      "description": "A receiver's timestamp clock (contracts §3.2).",
+      "type": "object",
+      "properties": {
+        "frequency_error_ppm": {
+          "description": "Its own fractional frequency error, ppm (`independent` only).",
+          "type": "number",
+          "format": "double"
+        },
+        "model": {
+          "description": "The timestamp model.",
+          "$ref": "#/$defs/TimestampModel"
+        },
+        "offset": {
+          "description": "Constant offset added to every reported time (default 0 s).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
     },
     "TrackPointSpec": {
       "description": "A recorded track position.",

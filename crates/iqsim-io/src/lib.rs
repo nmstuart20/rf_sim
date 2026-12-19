@@ -15,9 +15,13 @@
 #![forbid(unsafe_code)]
 
 mod error;
+pub mod gr_bridge;
 pub mod iq_input;
 pub mod sigmf;
 pub mod table;
 pub mod utc;
+pub mod vita49;
+pub mod zmq_framed;
+pub mod zmq_preview;
 
 pub use error::IoError;

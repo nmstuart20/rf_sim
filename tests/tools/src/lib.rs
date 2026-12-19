@@ -17,3 +17,4 @@ pub mod knowledge;
 pub mod modeac;
 pub mod pulses;
 pub mod sigmf;
+pub mod vita49;

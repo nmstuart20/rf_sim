@@ -40,6 +40,7 @@ schemars = "1.2.3"
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 parquet = { version = "60.2.0", default-features = false }
 bytes = "1.12.2"
+zmq = "0.10.0"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
