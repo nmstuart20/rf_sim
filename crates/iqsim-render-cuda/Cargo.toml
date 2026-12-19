@@ -6,10 +6,25 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The CUDA backend proper: nvcc builds the kernels (build.rs) and cudarc loads the
+# driver at run time. Off by default, so the workspace builds without a CUDA toolkit;
+# without it the crate only reports that CUDA was not built.
+cuda = ["dep:cudarc"]
+
 [dependencies]
 iqsim-core.workspace = true
 iqsim-worklist.workspace = true
 iqsim-render.workspace = true
+iqsim-receiver.workspace = true
+cudarc = { workspace = true, optional = true }
+
+[build-dependencies]
+sha2.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+libm.workspace = true
 
 [lints]
 workspace = true

@@ -72,7 +72,7 @@ fn run_toml(tag: &str, toml: &str) -> (PathBuf, RunManifest) {
     let file = dir.join("scenario.toml");
     fs::write(&file, toml).unwrap();
     let out = dir.join("out");
-    let m = run_offline(&file, &out, RunOptions { threads: 4 }).unwrap_or_else(|e| panic!("{e}"));
+    let m = run_offline(&file, &out, RunOptions::with_threads(4)).unwrap_or_else(|e| panic!("{e}"));
     (out, m)
 }
 
@@ -687,7 +687,7 @@ fn minimal_example_golden_hashes() {
     let m = run_offline(
         &workspace_file("examples/minimal.toml"),
         &out,
-        RunOptions { threads: 3 },
+        RunOptions::with_threads(3),
     )
     .unwrap();
     assert_eq!(m.outputs.len(), 2);
@@ -738,13 +738,13 @@ fn replay_matches_and_rejects_changed_inputs() {
     let original = fs::read_to_string(workspace_file("examples/minimal.toml")).unwrap();
     fs::write(&file, &original).unwrap();
     let out = dir.join("out");
-    let m = run_offline(&file, &out, RunOptions { threads: 4 }).unwrap();
+    let m = run_offline(&file, &out, RunOptions::with_threads(4)).unwrap();
     let manifest = out.join("run/manifest.json");
-    let report = replay(&manifest, RunOptions { threads: 1 }).unwrap();
+    let report = replay(&manifest, RunOptions::with_threads(1)).unwrap();
     assert_eq!(report.outputs_matched, 2);
     assert_eq!(report.deterministic_sha256, m.deterministic_sha256());
 
-    let expect = |what: &str, needle: &str| match replay(&manifest, RunOptions { threads: 2 }) {
+    let expect = |what: &str, needle: &str| match replay(&manifest, RunOptions::with_threads(2)) {
         Err(RunError::Replay(msg)) => assert!(msg.contains(needle), "{what}: {msg}"),
         other => panic!("{what}: expected a replay rejection, got {other:?}"),
     };
@@ -754,7 +754,7 @@ fn replay_matches_and_rejects_changed_inputs() {
     fs::remove_file(&file).unwrap();
     expect("scenario removed", "cannot be read");
     fs::write(&file, &original).unwrap();
-    replay(&manifest, RunOptions { threads: 2 }).unwrap();
+    replay(&manifest, RunOptions::with_threads(2)).unwrap();
 
     let text = fs::read_to_string(&manifest).unwrap();
     let edit = |f: &dyn Fn(&mut RunManifest)| {
@@ -819,7 +819,7 @@ fn replay_matches_and_rejects_changed_inputs() {
         text.replace("\"seed\":", "\"extra\": 1,\n  \"seed\":"),
     )
     .unwrap();
-    assert!(replay(&manifest, RunOptions { threads: 1 }).is_err());
+    assert!(replay(&manifest, RunOptions::with_threads(1)).is_err());
 }
 
 /// A run refuses to write into a non-empty directory and reports unsupported scenario

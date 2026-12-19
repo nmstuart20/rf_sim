@@ -27,7 +27,7 @@ share/licenses/iqsim/                   THIRD-PARTY.md and every bundled crate's
 
 `sim` finds the starter library at `<bin>/../share/iqsim/library`, so `sim new --template …` works from the RPM and from an unpacked tarball alike. `BUILD-INFO.txt` records the target, compiler, git commit, `Cargo.lock` hash and the binary's SHA-256.
 
-The default build needs no CUDA toolkit or driver. The CUDA backend sits behind the `cuda` cargo feature, which is off by default. Packaging fails if the default binary links any CUDA, NVIDIA or UHD library. The `cuda` feature is a placeholder until prompt 20; prompt 20 adds the runtime driver loading and the CUDA packaging checks.
+The default build needs no CUDA toolkit or driver. The CUDA backend sits behind the `cuda` cargo feature, which is off by default. Packaging fails if any binary, the CUDA one included, links a CUDA, NVIDIA or UHD library. A release built with `--cuda` carries a second binary, `sim-cuda`, in the same package; see [GPU rendering with sim-cuda](#gpu-rendering-with-sim-cuda).
 
 ## Runtime prerequisites
 
@@ -39,6 +39,31 @@ The default build needs no CUDA toolkit or driver. The CUDA backend sits behind 
 | GNU Radio 3.10 with gr-zeromq, `python3-zmq` | EPEL or site build | Optional, for the GNU Radio steps. `gnuradio.zeromq` imports pyzmq when it loads. |
 
 A packaged `sim` links only `libc`, `libm`, `libgcc_s`, `libstdc++` and the dynamic loader, which `cargo xtask package` checks with `readelf -d`. libzmq is built without libsodium, so ZMQ CURVE encryption is not available. Keep strict and control endpoints on trusted networks or IPC.
+
+## GPU rendering with sim-cuda
+
+A package built with `cargo xtask package --cuda` holds both binaries: `bin/sim`, the default CPU-only build, and `bin/sim-cuda`, the same simulator with the CUDA render backend. The output is bit-identical on every backend (contracts §23), so the choice affects only speed. The install tree also gains `share/iqsim/cuda/iqsim.fatbin`.
+
+| | Build machine | Target machine |
+| --- | --- | --- |
+| CUDA toolkit (`nvcc` 13.x, tested 13.4.92) | **required** (compiles the kernels) | not needed |
+| NVIDIA driver | not needed | optional: supporting CUDA 13.0 or later (R580+). Without it, `sim-cuda` uses the CPU. |
+| GPU | not needed | optional: compute capability 7.5 (e.g. T1000, RTX 20xx, GTX 16xx), 8.6 to 8.9 (RTX 30xx/40xx, A-series workstation), or 9.0+ (JIT-compiled from PTX). A 7.0, 7.2 or 8.0 device (V100, A100) has no image and falls back. |
+
+`sim-cuda` loads `libcuda.so` when it starts. It links no CUDA library, so the one RPM installs and runs on machines with and without a GPU:
+
+```sh
+sudo rpm -i iqsim-0.1.0-1.el9.x86_64.rpm         # installs /usr/bin/sim and /usr/bin/sim-cuda
+sim --version                                   # sim 0.1.0
+sim-cuda --version                              # sim 0.1.0 (features: cuda)
+sim-cuda backend                                # toolkit, fatbin hash, GPUs found, default backend
+sim-cuda run --offline scenario.toml --out out   # auto: GPU 0 if usable, else the CPU, with a message:
+#   sim: CUDA unavailable (no NVIDIA CUDA driver (libcuda.so) was found); using the CPU backend
+sim-cuda run --offline scenario.toml --out out --backend cuda:1   # this GPU or fail (exit 1)
+sim-cuda run --offline scenario.toml --out out --backend cpu      # never touch the driver
+```
+
+`run` and `replay` take `--backend auto|cpu|cuda|cuda:N`. With plain `sim`, `auto` and `cpu` are the CPU, and `cuda` fails. The manifest's `backend` section records the backend used: the device, or the reason for a fallback. `sim` and `sim-cuda` are different builds. A `sim-cuda` manifest records `features: ["cuda"]` and the fatbin's SHA-256, and replays only with `sim-cuda` from the same package, on any backend. A `sim` run replays only with `sim`. `share/iqsim/cuda/iqsim.fatbin` is a copy of the embedded kernels, kept for audit. `BUILD-INFO.txt` lists the toolkit, the architectures, the nvcc flags and the driver requirement.
 
 ## Install
 
@@ -109,6 +134,13 @@ The package step builds `sim` with `cargo build --release --locked --offline`, s
 - every shipped example lints;
 - only the libraries allowed above are linked.
 
+`cargo xtask package --cuda` builds `sim` as above and then `sim-cuda` (`--features cuda`), and puts both into the same tree, tarball and `iqsim` RPM in `target/package/`. It needs `nvcc` (set `NVCC` or `CUDA_HOME` if it is not in `/usr/local/cuda/bin` or on `PATH`), but no GPU or driver. Besides the checks above, it checks that:
+
+- `sim --version` still shows no features, and `sim-cuda --version` shows `(features: cuda)`;
+- `sim-cuda` links only the allowed libraries;
+- the shipped fatbin is the one embedded in `sim-cuda`;
+- with every GPU hidden (`CUDA_VISIBLE_DEVICES=`), `sim-cuda` falls back to the CPU, says so and records the fallback in its manifest.
+
 Only then does it write the archives. The tarball is deterministic: entries are sorted, owned by root:root, and dated to `SOURCE_DATE_EPOCH` or the last commit. The RPM repackages the checked tree as built: it does no strip and no debuginfo split, so the binary hash in `BUILD-INFO.txt` stays true.
 
 ### Native build prerequisites
@@ -121,7 +153,7 @@ Only then does it write the archives. The tarball is deterministic: entries are 
 | `ar` | `binutils` | static libzmq archive; `readelf` for the package check |
 | `rpmbuild`, `gzip` | `rpm-build`, `gzip` | `cargo xtask package` |
 
-No cmake, autotools, pkg-config or libsodium is needed, and no build script downloads anything. Later features extend this list. The CUDA backend (prompt 20) adds build-time `nvcc` and a runtime NVIDIA driver, behind the `cuda` feature only. HIL (prompt 24) adds the UHD runtime and device images.
+No cmake, autotools, pkg-config or libsodium is needed, and no build script downloads anything. `package --cuda` also needs the CUDA 13.x toolkit's `nvcc` (`cuda-nvcc-13-x` from NVIDIA's RHEL 9 repository, or the runfile installer), at build time only. The vendored crates already include cudarc and libloading. HIL (prompt 24) adds the UHD runtime and device images.
 
 ## Building from source without network access
 
@@ -171,4 +203,13 @@ If podman is available, `cargo xtask container-test` exercises the whole air-gap
 2. In the builder, with `--network=none` and the source mounted read-only, it runs `verify-offline-build.sh --isolation external`, then `cargo xtask package` from `vendor/`.
 3. In a fresh base container, also with `--network=none`, it installs the RPM with `rpm -i` and verifies it with `rpm -V`. It runs `quickstart-check.sh` there, and checks that the unpacked tarball finds its own starter library.
 
-It runs `cargo xtask vendor` first if `vendor/` is missing, and builds for the podman machine's architecture. On a small podman machine, pass `--jobs 2` to limit build memory. When podman is not usable, the command prints a message and exits successfully.
+`cargo xtask container-test --cuda` checks the `sim-cuda` fallback instead. It runs `cargo xtask package --cuda` on the host, since `nvcc` is a build-time tool and is not in the builder image. It then installs that RPM in a fresh base container that has no NVIDIA driver and no network, and checks that:
+
+- `sim` is the default build;
+- `sim-cuda backend` reports no driver;
+- `sim-cuda run` falls back and records the fallback;
+- the run replays with `sim-cuda`, and `sim` refuses it;
+- `--backend cuda` fails;
+- the quickstart passes with `SIM=sim-cuda`.
+
+It runs `cargo xtask vendor` first if `vendor/` is missing or lacks a crate in `Cargo.lock`, and builds for the podman machine's architecture. On a small podman machine, pass `--jobs 2` to limit build memory. When podman is not usable, the command prints a message and exits successfully.

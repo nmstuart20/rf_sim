@@ -86,7 +86,7 @@ fn strict_vita_preview_and_sigmf_carry_the_same_samples_and_replay() {
         .map(|r| r.streams[&id].clone())
     });
     let out = dir.join("out");
-    let m = run_offline(&file, &out, RunOptions { threads: 2 }).unwrap_or_else(|e| panic!("{e}"));
+    let m = run_offline(&file, &out, RunOptions::with_threads(2)).unwrap_or_else(|e| panic!("{e}"));
     let (epoch, streams) = consumer.join().unwrap().unwrap();
     let vita = vita_thread.join().unwrap().unwrap();
 
@@ -146,7 +146,7 @@ fn strict_vita_preview_and_sigmf_carry_the_same_samples_and_replay() {
         "2026-01-01T00:00:00.000000000000Z"
     );
 
-    let r = replay(&out.join("run/manifest.json"), RunOptions { threads: 3 }).unwrap();
+    let r = replay(&out.join("run/manifest.json"), RunOptions::with_threads(3)).unwrap();
     assert_eq!(r.outputs_matched, m.outputs.len());
 }
 
@@ -162,7 +162,7 @@ fn a_missing_consumer_fails_the_run_without_a_manifest() {
     let file = dir.join("case.toml");
     fs::write(&file, text).unwrap();
     let out = dir.join("out");
-    let e = run_offline(&file, &out, RunOptions { threads: 1 }).unwrap_err();
+    let e = run_offline(&file, &out, RunOptions::with_threads(1)).unwrap_err();
     assert!(
         matches!(&e, RunError::Sink { sink, message } if sink == "strict" && message.contains("nobody")),
         "{e}"
@@ -194,7 +194,7 @@ fn a_slow_consumer_fails_a_realtime_run() {
         })
     });
     let out = dir.join("out");
-    let e = run_realtime(&file, &out, RunOptions { threads: 2 }).unwrap_err();
+    let e = run_realtime(&file, &out, RunOptions::with_threads(2)).unwrap_err();
     assert!(
         matches!(e, RunError::Sink { .. } | RunError::DeliveryTimeout { .. }),
         "{e}"
@@ -231,7 +231,7 @@ fn a_stalled_preview_subscriber_never_stalls_required_output() {
         })
     };
     let out = dir.join("out");
-    let m = run_offline(&file, &out, RunOptions { threads: 2 }).unwrap_or_else(|e| panic!("{e}"));
+    let m = run_offline(&file, &out, RunOptions::with_threads(2)).unwrap_or_else(|e| panic!("{e}"));
     let got = reader.join().unwrap();
     drop(stalled);
     let sigmf = &m.outputs[0];

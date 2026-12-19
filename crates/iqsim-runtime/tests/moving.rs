@@ -24,7 +24,7 @@ fn moving_example_renders_doppler_logs_its_splits_and_replays() {
     let m = run_offline(
         &workspace_file("examples/moving.toml"),
         &out,
-        RunOptions { threads: 3 },
+        RunOptions::with_threads(3),
     )
     .unwrap();
     assert_eq!(m.outputs.len(), 2);
@@ -96,7 +96,7 @@ fn moving_example_renders_doppler_logs_its_splits_and_replays() {
         "runtime/moving_truth",
         &fs::read(out.join("run/truth.json")).unwrap(),
     );
-    let report = replay(&out.join("run/manifest.json"), RunOptions { threads: 1 }).unwrap();
+    let report = replay(&out.join("run/manifest.json"), RunOptions::with_threads(1)).unwrap();
     assert_eq!(report.outputs_matched, 2);
     let _ = fs::remove_dir_all(out);
 }

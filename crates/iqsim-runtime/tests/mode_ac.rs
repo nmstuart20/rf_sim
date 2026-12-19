@@ -61,7 +61,7 @@ fn pulses(e: &Value) -> Vec<EmittedPulse> {
 /// Runs the example once (shared by the tests that only read its output).
 fn run_example(tag: &str, threads: usize) -> (PathBuf, iqsim_contracts::RunManifest) {
     let out = scratch(tag);
-    let m = run_offline(&example(), &out, RunOptions { threads }).unwrap();
+    let m = run_offline(&example(), &out, RunOptions::with_threads(threads)).unwrap();
     (out, m)
 }
 
@@ -82,7 +82,7 @@ fn mode_ac_example_is_deterministic_and_replays() {
             &fs::read(out.join(&o.path)).unwrap(),
         );
     }
-    replay(&out.join("run/manifest.json"), RunOptions { threads: 3 }).unwrap();
+    replay(&out.join("run/manifest.json"), RunOptions::with_threads(3)).unwrap();
 }
 
 /// Azimuth of (lat, lon) from (lat0, lon0), degrees clockwise from north (local flat
@@ -410,7 +410,7 @@ fn replay_rejects_an_altered_export_record() {
     v["exports"][3]["sha256"] = Value::String("0".repeat(64));
     let name = v["exports"][3]["name"].as_str().unwrap().to_owned();
     fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
-    let err = replay(&path, RunOptions { threads: 2 })
+    let err = replay(&path, RunOptions::with_threads(2))
         .unwrap_err()
         .to_string();
     assert!(err.contains(&format!("export \"{name}\" differs")), "{err}");
@@ -441,7 +441,7 @@ fn exports_follow_the_transmitter_lookback_of_a_late_trajectory() {
     let scenario = dir.join("late.toml");
     fs::write(&scenario, text).unwrap();
     let out = dir.join("out");
-    let m = run_offline(&scenario, &out, RunOptions { threads: 2 }).unwrap();
+    let m = run_offline(&scenario, &out, RunOptions::with_threads(2)).unwrap();
     assert_eq!(m.exports.len(), 9);
     let k: Value =
         serde_json::from_str(&fs::read_to_string(out.join("consumer/knowledge.json")).unwrap())
@@ -452,5 +452,5 @@ fn exports_follow_the_transmitter_lookback_of_a_late_trajectory() {
         "{scan}"
     );
     assert_eq!(scan["direction"], "clockwise");
-    replay(&out.join("run/manifest.json"), RunOptions { threads: 2 }).unwrap();
+    replay(&out.join("run/manifest.json"), RunOptions::with_threads(2)).unwrap();
 }

@@ -102,6 +102,22 @@ pub struct BuildIdentity {
     /// Fingerprint of the workspace sources the binary was built from (see
     /// `iqsim-runtime/build.rs`), so a code change is a different build.
     pub source_sha256: String,
+    /// The embedded CUDA kernels, when the binary was built with the `cuda` feature
+    /// (contracts §23.6), whichever backend the run used. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cuda: Option<CudaBuildRecord>,
+}
+
+/// The CUDA kernels compiled into a build (contracts §23.6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CudaBuildRecord {
+    /// `nvcc --version` release line of the toolkit that compiled the kernels.
+    pub toolkit: String,
+    /// SHA-256 of the embedded fatbin.
+    pub fatbin_sha256: String,
+    /// Real and virtual architectures in the fatbin (`sm_75`, …, `compute_86`).
+    pub architectures: Vec<String>,
 }
 
 /// The scenario a run used.
@@ -426,10 +442,16 @@ pub struct ExportRecord {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendRecord {
-    /// Backend name (`cpu`).
+    /// Backend name (`cpu` or `cuda`).
     pub name: String,
     /// Worker threads.
     pub threads: u32,
+    /// The GPU used (`cuda` only): name, ordinal, compute capability, driver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// Why a requested GPU backend fell back to the CPU (`--backend auto`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
 }
 
 /// Measurements that differ between identical runs.

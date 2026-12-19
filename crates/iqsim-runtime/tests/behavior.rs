@@ -68,7 +68,7 @@ fn behavior_example_is_deterministic_and_matches_its_truth() {
         let m = run_offline(
             &workspace_file("examples/behavior.toml"),
             &out,
-            RunOptions { threads },
+            RunOptions::with_threads(threads),
         )
         .unwrap();
         (out, m)
@@ -86,7 +86,7 @@ fn behavior_example_is_deterministic_and_matches_its_truth() {
             &fs::read(out.join(&o.path)).unwrap(),
         );
     }
-    replay(&out.join("run/manifest.json"), RunOptions { threads: 2 }).unwrap();
+    replay(&out.join("run/manifest.json"), RunOptions::with_threads(2)).unwrap();
 
     let truth: serde_json::Value = serde_json::from_slice(&truth_bytes).unwrap();
     let b = &truth["behavior"];

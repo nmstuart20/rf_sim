@@ -35,13 +35,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use iqsim_contracts::{
-    AssetKind, AssetRecord, AssetRegistry, BackendRecord, BuildIdentity, MANIFEST_SCHEMA_VERSION,
-    NondeterministicRecord, OutputRecord, RunManifest, ScenarioRecord, TruthRecord, canonical_json,
-    canonical_sha256, sha256_hex,
+    AssetKind, AssetRecord, AssetRegistry, BackendRecord, BuildIdentity, CudaBuildRecord,
+    MANIFEST_SCHEMA_VERSION, NondeterministicRecord, OutputRecord, RunManifest, ScenarioRecord,
+    TruthRecord, canonical_json, canonical_sha256, sha256_hex,
 };
 use iqsim_core::{
     AcqInstant, ClockMap, NUMERIC_CONTRACT_VERSION, SampleIndex, TapKind, TapResponse,
@@ -50,7 +50,7 @@ use iqsim_geo::trajectory::Lookback;
 use iqsim_io::IoError;
 use iqsim_io::sigmf::{CheckedSampleSink, SampleFormat, SigmfCapture, SigmfGlobal, SigmfWriter};
 use iqsim_receiver::{ChainError, OutputFormat, PortError, ReceiverChannelState, Samples};
-use iqsim_render::RenderError;
+use iqsim_render::{Backend, RenderError};
 use iqsim_scenario::{LibraryFile, LibrarySearch};
 use serde_json::{Value, json};
 
@@ -169,32 +169,93 @@ fn io_err(path: &Path, e: std::io::Error) -> RunError {
 }
 
 /// Run options that cannot change output bits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct RunOptions {
-    /// CPU render threads (≥ 1).
+    /// Render worker threads (≥ 1).
     pub threads: usize,
+    /// The render backend. `None` is the CPU backend (contracts §23.4).
+    pub backend: Option<RunBackend>,
+}
+
+impl RunOptions {
+    /// The CPU backend on `threads` workers.
+    pub fn with_threads(threads: usize) -> Self {
+        Self {
+            threads,
+            backend: None,
+        }
+    }
 }
 
 impl Default for RunOptions {
     fn default() -> Self {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-        Self { threads }
+        Self::with_threads(threads)
+    }
+}
+
+/// A render backend chosen by the caller, with what the manifest records about it.
+/// Every backend produces the same bits (contracts §23.5), so the choice is
+/// recorded in the manifest's `backend` section, outside every deterministic hash.
+#[derive(Clone)]
+pub struct RunBackend {
+    /// The backend, shared by every render worker.
+    pub backend: Arc<dyn Backend + Send + Sync>,
+    /// Backend name for the manifest (`cpu`, `cuda`).
+    pub name: String,
+    /// The device used, for the manifest.
+    pub device: Option<String>,
+    /// Why a requested GPU fell back to the CPU, for the manifest.
+    pub fallback: Option<String>,
+}
+
+impl std::fmt::Debug for RunBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunBackend")
+            .field("name", &self.name)
+            .field("device", &self.device)
+            .field("fallback", &self.fallback)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The CUDA kernels compiled into this binary, registered once at startup by the
+/// executable that links the CUDA backend (the runtime does not depend on it).
+static CUDA_BUILD: OnceLock<CudaBuildRecord> = OnceLock::new();
+
+/// Records that this binary was built with the `cuda` feature and which kernels it
+/// embeds, so [`build_identity`] lists the feature and the fatbin (contracts §23.6).
+/// Call it once, before the first run or replay; a later different value is an error.
+pub fn register_cuda_build(record: CudaBuildRecord) -> Result<(), RunError> {
+    let set = CUDA_BUILD.get_or_init(|| record.clone());
+    if *set == record {
+        Ok(())
+    } else {
+        Err(RunError::Io(
+            "a different CUDA build identity is already registered".into(),
+        ))
     }
 }
 
 /// The build identity of this binary (contracts §6).
 pub fn build_identity() -> BuildIdentity {
+    let cuda = CUDA_BUILD.get().cloned();
     BuildIdentity {
         package_version: env!("CARGO_PKG_VERSION").to_owned(),
         rustc: env!("IQSIM_RUSTC_RELEASE").to_owned(),
         target: env!("IQSIM_TARGET").to_owned(),
         profile: env!("IQSIM_PROFILE").to_owned(),
-        features: Vec::new(),
+        features: if cuda.is_some() {
+            vec!["cuda".to_owned()]
+        } else {
+            Vec::new()
+        },
         cargo_lock_sha256: sha256_hex(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../Cargo.lock"
         ))),
         source_sha256: env!("IQSIM_SOURCE_SHA256").to_owned(),
+        cuda,
     }
 }
 
@@ -749,13 +810,32 @@ struct SinkSpec<'a> {
     streams: Vec<StreamMeta>,
 }
 
+/// The manifest's record of the backend `options` select.
+fn backend_record(options: &RunOptions) -> BackendRecord {
+    let threads = options.threads.max(1) as u32;
+    match &options.backend {
+        None => BackendRecord {
+            name: "cpu".to_owned(),
+            threads,
+            device: None,
+            fallback: None,
+        },
+        Some(b) => BackendRecord {
+            name: b.name.clone(),
+            threads,
+            device: b.device.clone(),
+            fallback: b.fallback.clone(),
+        },
+    }
+}
+
 /// Use the same scheduler, delivery path and ordered owners for replay and recording.
 /// Required sinks are built in order of first attachment (stream order, then each
 /// stream's sink order); `zmq_preview` sinks run on the preview thread when
 /// `preview` is set and are never required.
 fn render_all(
     plan: &RunPlan,
-    options: RunOptions,
+    options: &RunOptions,
     pacer: &mut dyn Pacer,
     mut make_sink: impl FnMut(SinkSpec<'_>) -> Result<Box<dyn BlockSink>, RunError>,
     preview: bool,
@@ -794,8 +874,10 @@ fn render_all(
         Some((tx, p)) => (Some(tx), Some(p)),
         None => (None, None),
     };
-    let (recordings, mut telemetry) =
-        scheduler.controlled(control, || scheduler.run(pacer, Sinks { sinks }, tx))?;
+    let (recordings, mut telemetry) = scheduler.controlled(control, || match &options.backend {
+        None => scheduler.run(pacer, Sinks { sinks }, tx),
+        Some(b) => scheduler.run_with_backend(pacer, Sinks { sinks }, tx, &*b.backend),
+    })?;
     telemetry.preview_publisher_drops = preview.map_or(0, Preview::join);
     scheduler.control_metrics(&mut telemetry);
     let run = scheduler.finish();
@@ -1146,7 +1228,7 @@ fn record(
 
     let (outputs, run, telemetry) = render_all(
         &plan,
-        options,
+        &options,
         pacer,
         |spec| match spec.network {
             None => {
@@ -1222,10 +1304,7 @@ fn record(
             .iter()
             .map(crate::exports::ExportFile::record)
             .collect(),
-        backend: BackendRecord {
-            name: "cpu".to_owned(),
-            threads: options.threads.max(1) as u32,
-        },
+        backend: backend_record(&options),
         nondeterministic: NondeterministicRecord {
             wall_clock_start_unix_ms: start_ms,
             wall_clock_end_unix_ms: unix_ms(),
@@ -1539,7 +1618,7 @@ pub(crate) fn render_replay(
     let plan = RunPlan::new(resolved)?;
     let (outputs, run, _) = render_all(
         &plan,
-        options,
+        &options,
         &mut Unpaced,
         |spec| {
             let writers = spec

@@ -99,7 +99,7 @@ fn run(tag: &str, text: &str) -> (PathBuf, iqsim_contracts::RunManifest) {
     let file = dir.join("scenario.toml");
     fs::write(&file, text).unwrap();
     let out = dir.join("out");
-    let m = run_offline(&file, &out, RunOptions { threads: 4 }).unwrap_or_else(|e| panic!("{e}"));
+    let m = run_offline(&file, &out, RunOptions::with_threads(4)).unwrap_or_else(|e| panic!("{e}"));
     (out, m)
 }
 

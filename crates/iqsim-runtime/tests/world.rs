@@ -66,7 +66,7 @@ fn stream_position(file: &Path, id: &str) -> Ecef {
 }
 
 fn expect_replay_error(manifest: &Path, what: &str, needle: &str) {
-    match replay(manifest, RunOptions { threads: 1 }) {
+    match replay(manifest, RunOptions::with_threads(1)) {
         Err(RunError::Replay(msg)) => assert!(msg.contains(needle), "{what}: {msg}"),
         other => panic!("{what}: expected a replay rejection, got {other:?}"),
     }

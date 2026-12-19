@@ -713,7 +713,7 @@ fn port_power_matches_the_link_budget_for_both_formats_and_normalizations() {
             let file = dir.join(format!("{stem}-{norm}.toml"));
             fs::write(&file, toml).unwrap();
             let out = dir.join(format!("out-{stem}-{norm}"));
-            let m = run_offline(&file, &out, RunOptions { threads: 2 }).unwrap();
+            let m = run_offline(&file, &out, RunOptions::with_threads(2)).unwrap();
             let port = m.outputs.iter().find(|o| o.stream_id == "port").unwrap();
             let bytes = fs::read(out.join(&port.path)).unwrap();
             let fs_eff = iqsim_core::TargetScale::new(
@@ -778,7 +778,7 @@ fn replay_rejects_changed_iq_bytes_and_metadata() {
     )
     .unwrap();
     let out = dir.join("out");
-    let m = run_offline(&file, &out, RunOptions { threads: 3 }).unwrap();
+    let m = run_offline(&file, &out, RunOptions::with_threads(3)).unwrap();
     assert_eq!(m.assets.len(), 2);
     assert!(
         m.assets
@@ -787,13 +787,13 @@ fn replay_rejects_changed_iq_bytes_and_metadata() {
     );
     let manifest = out.join("run/manifest.json");
     assert_eq!(
-        replay(&manifest, RunOptions { threads: 1 })
+        replay(&manifest, RunOptions::with_threads(1))
             .unwrap()
             .outputs_matched,
         2
     );
 
-    let expect = |what: &str, needle: &str| match replay(&manifest, RunOptions { threads: 2 }) {
+    let expect = |what: &str, needle: &str| match replay(&manifest, RunOptions::with_threads(2)) {
         Err(RunError::Replay(msg)) => assert!(msg.contains(needle), "{what}: {msg}"),
         other => panic!("{what}: expected a replay rejection, got {other:?}"),
     };
@@ -814,7 +814,7 @@ fn replay_rejects_changed_iq_bytes_and_metadata() {
     fs::remove_file(&data).unwrap();
     expect("missing data", "missing");
     fs::write(&data, &original).unwrap();
-    replay(&manifest, RunOptions { threads: 2 }).unwrap();
+    replay(&manifest, RunOptions::with_threads(2)).unwrap();
 }
 
 #[test]
@@ -831,7 +831,7 @@ fn stop_policy_fails_a_run_that_outlasts_the_recording() {
         ),
     )
     .unwrap();
-    let e = run_offline(&file, &dir.join("out"), RunOptions { threads: 1 }).unwrap_err();
+    let e = run_offline(&file, &dir.join("out"), RunOptions::with_threads(1)).unwrap_err();
     assert!(e.to_string().contains("ends before block"), "{e}");
 }
 
@@ -845,7 +845,7 @@ fn malformed_recordings_are_rejected_at_resolution() {
         run_offline(
             &file,
             &dir.join(format!("out-{tag}")),
-            RunOptions { threads: 1 },
+            RunOptions::with_threads(1),
         )
         .unwrap_err()
         .to_string()
@@ -958,7 +958,7 @@ fn iq_file_example_golden_hashes() {
     let m = run_offline(
         &workspace_file("examples/iq_file.toml"),
         &out,
-        RunOptions { threads: 3 },
+        RunOptions::with_threads(3),
     )
     .unwrap();
     assert_eq!(m.outputs.len(), 2);
@@ -973,7 +973,7 @@ fn iq_file_example_golden_hashes() {
     }
     let truth = fs::read(out.join("run/truth.json")).unwrap();
     iqsim_testkit::assert_golden("runtime/iq_file_truth", &truth);
-    let report = replay(&out.join("run/manifest.json"), RunOptions { threads: 1 }).unwrap();
+    let report = replay(&out.join("run/manifest.json"), RunOptions::with_threads(1)).unwrap();
     assert_eq!(report.outputs_matched, 2);
 }
 

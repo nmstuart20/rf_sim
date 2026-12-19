@@ -2,8 +2,712 @@
 //! Per the plan section "Compute backends and scaling", this crate owns CUDA
 //! backend loading and partition execution matching the CPU reference bit for bit.
 //! Emitter partitions return raw i64 sums before receiver effects or finalization.
-//! Unsafe will be allowed only in narrowly scoped, documented FFI modules (cudarc).
+//! Unsafe is allowed only in the narrowly scoped, documented FFI module (cudarc).
 //!
-//! Dependencies: iqsim-core, iqsim-worklist, iqsim-render.
+//! # Build and load (contracts §23)
+//!
+//! With the `cuda` feature, `build.rs` compiles `src/kernels/iqsim.cu` with nvcc into
+//! one fatbin (machine code for sm_75 and sm_86, plus compute_86 PTX) with
+//! `--fmad=false -ftz=false -prec-div=true -prec-sqrt=true`, and the fatbin is embedded
+//! in the binary. At run time cudarc loads the driver library (`libcuda.so`) with
+//! `dlopen`: nothing links against CUDA, so the same binary starts on a machine with
+//! no NVIDIA driver, where [`select`] falls back to the CPU backend and says why.
+//! Without the feature, the crate builds without a toolkit and [`CudaBackend::new`]
+//! reports [`Unavailable::NotBuilt`].
+//!
+//! # Operations
+//!
+//! - **Raw sums** ([`CudaBackend::render_sums`]): one block of one render target into
+//!   i64 I/Q accumulators that stay on the device ([`DeviceSums`]). Each thread owns a
+//!   chunk of output samples and adds every path's contributions with checked i64
+//!   adds: no atomics, no receiver effects. [`DeviceSums::download`] returns the raw
+//!   sums, which is what an emitter partition hands to the global reduction.
+//!   [`CudaBackend`] also implements [`Backend`] this way, so the runtime can use it in
+//!   place of the CPU backend.
+//! - **Finalization**, only on a complete sum: [`CudaBackend::finalize_receiver`] runs
+//!   the virtual-receiver chain (stages 0–7) on the device, taking the channel's
+//!   carried state from its [`ReceiverChannelState`] and handing it back, so the owner
+//!   stays the single holder of the history whichever device finalizes a block.
+//!   [`CudaBackend::finalize_port`] converts an antenna-port sum with no receiver
+//!   effect. A sum reduced on the host comes back with [`CudaBackend::upload_sums`].
+//!
+//! Dependencies: iqsim-core, iqsim-worklist, iqsim-render, iqsim-receiver (the chain
+//! constants and state handoff), and with the `cuda` feature cudarc.
 
 #![deny(unsafe_code)]
+
+use std::fmt;
+use std::str::FromStr;
+use std::sync::Arc;
+
+use iqsim_core::{ClockMap, SampleIndex};
+use iqsim_receiver::{
+    ChainError, ChannelOutput, OutputFormat, PortError, ReceiverChannelState, Samples,
+};
+use iqsim_render::{Backend, CpuBackend, RenderError};
+use iqsim_worklist::BlockWorkList;
+
+#[cfg(feature = "cuda")]
+#[allow(unsafe_code)]
+mod device;
+
+/// GPU code in the fatbin: machine code for sm_75 (Turing, e.g. T1000, GTX 16xx) and
+/// sm_86 (Ampere GA10x), and compute_86 PTX that newer GPUs JIT-compile.
+pub const ARCHITECTURES: &[&str] = &["sm_75", "sm_86", "compute_86"];
+
+/// Oldest supported driver API version (`cuDriverGetVersion`): CUDA 13.0, Linux
+/// driver R580 or later. The fatbin is built by a 13.x toolkit.
+pub const MIN_DRIVER_VERSION: i32 = 13_000;
+
+/// What the embedded kernels were built with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CudaBuildInfo {
+    /// The `nvcc --version` release line.
+    pub toolkit: &'static str,
+    /// SHA-256 of the embedded fatbin, hex.
+    pub fatbin_sha256: &'static str,
+    /// The nvcc flags.
+    pub nvcc_flags: &'static str,
+    /// [`ARCHITECTURES`].
+    pub architectures: &'static [&'static str],
+}
+
+/// The kernels' build record, or `None` when the crate was built without `cuda`.
+pub fn build_info() -> Option<CudaBuildInfo> {
+    #[cfg(feature = "cuda")]
+    {
+        Some(CudaBuildInfo {
+            toolkit: env!("IQSIM_CUDA_TOOLKIT"),
+            fatbin_sha256: env!("IQSIM_FATBIN_SHA256"),
+            nvcc_flags: env!("IQSIM_NVCC_FLAGS"),
+            architectures: ARCHITECTURES,
+        })
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        None
+    }
+}
+
+/// The embedded fatbin, or `None` without `cuda`.
+pub fn fatbin() -> Option<&'static [u8]> {
+    #[cfg(feature = "cuda")]
+    {
+        Some(device::FATBIN)
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        None
+    }
+}
+
+/// Why the CUDA backend cannot run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// This binary was built without the `cuda` feature.
+    NotBuilt,
+    /// No CUDA driver library (`libcuda.so`) could be loaded.
+    NoDriver,
+    /// The driver is older than [`MIN_DRIVER_VERSION`].
+    DriverTooOld {
+        /// The driver's API version (e.g. 12040 for 12.4).
+        version: i32,
+    },
+    /// The requested device does not exist.
+    NoDevice {
+        /// Requested ordinal.
+        ordinal: usize,
+        /// Devices present.
+        count: usize,
+    },
+    /// The driver reported an error while starting up.
+    Driver(String),
+}
+
+impl fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotBuilt => f.write_str("this sim was built without the `cuda` feature"),
+            Self::NoDriver => f.write_str("no NVIDIA CUDA driver (libcuda.so) was found"),
+            Self::DriverTooOld { version } => write!(
+                f,
+                "the NVIDIA driver supports CUDA {}.{}, older than the required {}.{} (R580 or later)",
+                version / 1000,
+                version % 1000 / 10,
+                MIN_DRIVER_VERSION / 1000,
+                MIN_DRIVER_VERSION % 1000 / 10
+            ),
+            Self::NoDevice { ordinal, count } => {
+                write!(f, "CUDA device {ordinal} requested, {count} present")
+            }
+            Self::Driver(e) => write!(f, "CUDA driver error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
+/// One CUDA device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// Device ordinal.
+    pub ordinal: usize,
+    /// Device name.
+    pub name: String,
+    /// Compute capability (major, minor).
+    pub compute_capability: (i32, i32),
+    /// Total device memory, bytes.
+    pub total_memory_bytes: u64,
+    /// Driver API version (`cuDriverGetVersion`).
+    pub driver_version: i32,
+}
+
+impl DeviceInfo {
+    /// One line: name, ordinal, architecture, memory and driver.
+    pub fn describe(&self) -> String {
+        format!(
+            "{} (device {}, sm_{}{}, {:.1} GiB, driver CUDA {}.{})",
+            self.name,
+            self.ordinal,
+            self.compute_capability.0,
+            self.compute_capability.1,
+            self.total_memory_bytes as f64 / (1u64 << 30) as f64,
+            self.driver_version / 1000,
+            self.driver_version % 1000 / 10
+        )
+    }
+
+    /// Whether the fatbin carries machine code for this device (otherwise the driver
+    /// JIT-compiles the compute_86 PTX, which needs compute capability ≥ 8.6).
+    pub fn has_machine_code(&self) -> bool {
+        matches!(self.compute_capability, (7, 5) | (8, 6))
+    }
+}
+
+/// Lists the CUDA devices, or says why there are none usable.
+pub fn probe() -> Result<Vec<DeviceInfo>, Unavailable> {
+    #[cfg(feature = "cuda")]
+    {
+        device::probe()
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        Err(Unavailable::NotBuilt)
+    }
+}
+
+/// A CUDA backend failure.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CudaError {
+    /// A driver call failed.
+    Driver {
+        /// The `CUresult` code.
+        code: u32,
+        /// The driver's message.
+        message: String,
+    },
+    /// The block failed exactly as the CPU backend would fail it.
+    Render(RenderError),
+    /// The receiver chain rejected the block.
+    Chain(ChainError),
+    /// The antenna-port conversion rejected the block.
+    Port(PortError),
+    /// A length or index argument is inconsistent.
+    Argument(&'static str),
+}
+
+impl fmt::Display for CudaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Driver { code, message } => {
+                write!(f, "CUDA driver error {code}: {message}")
+            }
+            Self::Render(e) => write!(f, "{e}"),
+            Self::Chain(e) => write!(f, "{e}"),
+            Self::Port(e) => write!(f, "{e}"),
+            Self::Argument(e) => write!(f, "invalid CUDA backend call: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for CudaError {}
+
+impl From<RenderError> for CudaError {
+    fn from(e: RenderError) -> Self {
+        Self::Render(e)
+    }
+}
+
+impl From<ChainError> for CudaError {
+    fn from(e: ChainError) -> Self {
+        Self::Chain(e)
+    }
+}
+
+impl From<PortError> for CudaError {
+    fn from(e: PortError) -> Self {
+        Self::Port(e)
+    }
+}
+
+/// A polynomial register as `[lo, hi]` by jump and by stepping ([`CudaBackend::poly_many`]).
+pub type PolyResult = ([u64; 2], [u64; 2]);
+
+/// Default render chunk: output samples per GPU thread.
+pub const DEFAULT_CHUNK_LEN: u64 = 32;
+
+/// The CUDA render backend on one device.
+pub struct CudaBackend {
+    #[cfg(feature = "cuda")]
+    inner: Arc<device::Device>,
+    #[cfg(feature = "cuda")]
+    chunk_len: u64,
+    #[cfg(not(feature = "cuda"))]
+    never: std::convert::Infallible,
+}
+
+impl fmt::Debug for CudaBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CudaBackend")
+            .field("device", &self.device().describe())
+            .finish()
+    }
+}
+
+/// A block's raw i64 I/Q sums, resident on the device that rendered (or received)
+/// them.
+pub struct DeviceSums {
+    #[cfg(feature = "cuda")]
+    inner: device::Sums,
+    #[cfg(not(feature = "cuda"))]
+    never: std::convert::Infallible,
+}
+
+impl DeviceSums {
+    /// Complex samples held.
+    pub fn len(&self) -> usize {
+        #[cfg(feature = "cuda")]
+        {
+            self.inner.len()
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            match self.never {}
+        }
+    }
+
+    /// True when no samples are held.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Copies the raw sums to the host, I/Q interleaved.
+    pub fn download(&self) -> Result<Vec<i64>, CudaError> {
+        #[cfg(feature = "cuda")]
+        {
+            self.inner.download()
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            match self.never {}
+        }
+    }
+}
+
+impl CudaBackend {
+    /// Opens device `ordinal`: loads the driver, creates the context, loads the
+    /// embedded fatbin and fills its constant tables (sin table, Farrow matrix).
+    pub fn new(ordinal: usize) -> Result<Self, Unavailable> {
+        #[cfg(feature = "cuda")]
+        {
+            Ok(Self {
+                inner: Arc::new(device::Device::new(ordinal)?),
+                chunk_len: DEFAULT_CHUNK_LEN,
+            })
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = ordinal;
+            Err(Unavailable::NotBuilt)
+        }
+    }
+
+    /// Uses `chunk_len` output samples per GPU thread (at least 1). Output does not
+    /// depend on it; the tests vary it against the CPU's chunking.
+    pub fn with_chunk_len(self, chunk_len: u64) -> Self {
+        #[cfg(feature = "cuda")]
+        {
+            Self {
+                chunk_len: chunk_len.max(1),
+                ..self
+            }
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = chunk_len;
+            match self.never {}
+        }
+    }
+
+    /// The device.
+    pub fn device(&self) -> &DeviceInfo {
+        #[cfg(feature = "cuda")]
+        {
+            self.inner.info()
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            match self.never {}
+        }
+    }
+
+    /// Renders one block of `work` into raw i64 sums on the device. The work list is
+    /// validated first, and a failure is the CPU backend's failure: a contribution
+    /// that is not finite or does not fit i64 ([`RenderError::Contribution`]) or an
+    /// accumulator overflow ([`RenderError::Overflow`]), reported for the lowest
+    /// failing chunk.
+    pub fn render_sums(&self, work: &BlockWorkList) -> Result<DeviceSums, CudaError> {
+        work.validate().map_err(RenderError::WorkList)?;
+        #[cfg(feature = "cuda")]
+        {
+            Ok(DeviceSums {
+                inner: self.inner.render(work, self.chunk_len, None)?,
+            })
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            match self.never {}
+        }
+    }
+
+    /// Places a complete sum reduced elsewhere (I/Q interleaved) on this device for
+    /// finalization.
+    pub fn upload_sums(&self, acc: &[i64]) -> Result<DeviceSums, CudaError> {
+        if !acc.len().is_multiple_of(2) {
+            return Err(CudaError::Argument("sums must be interleaved I/Q pairs"));
+        }
+        #[cfg(feature = "cuda")]
+        {
+            Ok(DeviceSums {
+                inner: self.inner.upload_sums(acc)?,
+            })
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            match self.never {}
+        }
+    }
+
+    /// Runs the virtual-receiver chain on the first `take` samples of a complete sum
+    /// (`take` < the block length only for a final partial block). `state` must
+    /// expect block `block` at channel sample `first`; it supplies every constant and
+    /// the carried decimation and AGC state, and receives the new state on success,
+    /// exactly as [`ReceiverChannelState::process`] would leave it. `clock` gives the
+    /// LO stage its acquisition instants. The output equals the CPU chain's bit for
+    /// bit.
+    pub fn finalize_receiver(
+        &self,
+        sums: &DeviceSums,
+        take: usize,
+        state: &mut ReceiverChannelState,
+        block: u64,
+        first: SampleIndex,
+        clock: &dyn ClockMap,
+    ) -> Result<ChannelOutput, CudaError> {
+        if take > sums.len() {
+            return Err(CudaError::Argument("take exceeds the sums"));
+        }
+        #[cfg(feature = "cuda")]
+        {
+            self.inner
+                .finalize_receiver(&sums.inner, take, state, block, first, clock)
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (state, block, first, clock);
+            match self.never {}
+        }
+    }
+
+    /// Converts the first `take` samples of a complete antenna-port sum to `format`,
+    /// as [`iqsim_receiver::PortConverter`] does: no gain, noise, LO, IQ, decimation,
+    /// AGC or ADC. A clipping sc16 code is [`PortError::Clip`].
+    pub fn finalize_port(
+        &self,
+        sums: &DeviceSums,
+        take: usize,
+        format: OutputFormat,
+    ) -> Result<Samples, CudaError> {
+        if take > sums.len() {
+            return Err(CudaError::Argument("take exceeds the sums"));
+        }
+        #[cfg(feature = "cuda")]
+        {
+            self.inner.finalize_port(&sums.inner, take, format)
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = format;
+            match self.never {}
+        }
+    }
+
+    /// Device `sincos` of each phase (bits), for the primitive tests.
+    pub fn sincos_many(&self, phases: &[u64]) -> Result<Vec<(f32, f32)>, CudaError> {
+        #[cfg(feature = "cuda")]
+        {
+            self.inner.sincos_many(phases)
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = phases;
+            match self.never {}
+        }
+    }
+
+    /// Device `ln` of each positive finite input, for the primitive tests.
+    pub fn ln_many(&self, x: &[f32]) -> Result<Vec<f32>, CudaError> {
+        #[cfg(feature = "cuda")]
+        {
+            self.inner.ln_many(x)
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = x;
+            match self.never {}
+        }
+    }
+
+    /// Device Gaussian noise samples `first..first + count` of the Philox stream with
+    /// `key`, for the primitive tests.
+    pub fn noise_many(
+        &self,
+        key: [u32; 2],
+        first: u64,
+        count: usize,
+    ) -> Result<Vec<(f32, f32)>, CudaError> {
+        #[cfg(feature = "cuda")]
+        {
+            self.inner.noise_many(key, first, count)
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (key, first, count);
+            match self.never {}
+        }
+    }
+
+    /// For each `(registers, k, from)`: the polynomial register at k by a jump, and by
+    /// a cursor jumped to `from` ≤ k and stepped to k, for the primitive tests.
+    pub fn poly_many(&self, cases: &[([u64; 8], u64, u64)]) -> Result<Vec<PolyResult>, CudaError> {
+        #[cfg(feature = "cuda")]
+        {
+            self.inner.poly_many(cases)
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = cases;
+            match self.never {}
+        }
+    }
+
+    /// Device f32 → i64 ties-even conversion with the range check, `None` where the
+    /// CPU returns an error, for the primitive tests.
+    pub fn round_many(&self, x: &[f32]) -> Result<Vec<Option<i64>>, CudaError> {
+        #[cfg(feature = "cuda")]
+        {
+            self.inner.round_many(x)
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = x;
+            match self.never {}
+        }
+    }
+}
+
+/// Adds into the caller's accumulator exactly as [`iqsim_render::CpuBackend`] does:
+/// the device starts from a copy of `acc` and adds path by path with checked adds, so
+/// an overflow is reported where the CPU reports it (even when later paths would
+/// cancel it). On success `acc` holds the result; on failure it is left unchanged.
+impl Backend for CudaBackend {
+    fn render(&self, work: &BlockWorkList, acc: &mut [i64]) -> Result<(), RenderError> {
+        work.validate().map_err(RenderError::WorkList)?;
+        let expected = 2 * work.len as usize;
+        if acc.len() != expected {
+            return Err(RenderError::AccumulatorLength {
+                expected,
+                actual: acc.len(),
+            });
+        }
+        let device = |e: CudaError| match e {
+            CudaError::Render(e) => e,
+            other => RenderError::Device {
+                code: device_code(&other),
+            },
+        };
+        #[cfg(feature = "cuda")]
+        {
+            let sums = self
+                .inner
+                .render(work, self.chunk_len, Some(acc))
+                .map_err(device)?;
+            let out = sums.download().map_err(device)?;
+            acc.copy_from_slice(&out[..expected]);
+            Ok(())
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = device;
+            match self.never {}
+        }
+    }
+}
+
+/// The driver error code inside a failure, for [`RenderError::Device`] (0 when the
+/// failure carries none).
+fn device_code(e: &CudaError) -> u32 {
+    match e {
+        CudaError::Driver { code, .. } => *code,
+        _ => 0,
+    }
+}
+
+/// Which backend a run asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendRequest {
+    /// CUDA device 0 when available, otherwise the CPU backend (logged).
+    Auto,
+    /// The CPU backend.
+    Cpu,
+    /// CUDA device N, or an error.
+    Cuda(usize),
+}
+
+impl FromStr for BackendRequest {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "cpu" => Ok(Self::Cpu),
+            "cuda" => Ok(Self::Cuda(0)),
+            _ => s
+                .strip_prefix("cuda:")
+                .and_then(|n| n.parse().ok())
+                .map(Self::Cuda)
+                .ok_or_else(|| {
+                    format!("unknown backend {s:?}: expected auto, cpu, cuda or cuda:N")
+                }),
+        }
+    }
+}
+
+/// The backend a run renders with.
+#[derive(Clone)]
+pub struct Selection {
+    /// The backend.
+    pub backend: Arc<dyn Backend + Send + Sync>,
+    /// `cpu` or `cuda`.
+    pub name: &'static str,
+    /// The device, for CUDA.
+    pub device: Option<DeviceInfo>,
+    /// Why CUDA was not used, when `auto` fell back to the CPU.
+    pub fallback: Option<Unavailable>,
+}
+
+impl fmt::Debug for Selection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Selection")
+            .field("name", &self.name)
+            .field("device", &self.device)
+            .field("fallback", &self.fallback)
+            .finish()
+    }
+}
+
+/// The CPU backend each runtime worker uses (one thread, short chunks that skip the
+/// empty regions of sparse pulse trains).
+pub fn cpu_backend() -> CpuBackend {
+    CpuBackend::new(1).with_chunk_len(256)
+}
+
+/// Chooses the backend for `request`. `Auto` falls back to the CPU backend when CUDA
+/// is unavailable and records why in [`Selection::fallback`] (the caller logs it);
+/// `Cuda(n)` fails instead.
+pub fn select(request: BackendRequest) -> Result<Selection, Unavailable> {
+    let cpu = |fallback| Selection {
+        backend: Arc::new(cpu_backend()),
+        name: "cpu",
+        device: None,
+        fallback,
+    };
+    let ordinal = match request {
+        BackendRequest::Cpu => return Ok(cpu(None)),
+        BackendRequest::Auto => 0,
+        BackendRequest::Cuda(n) => n,
+    };
+    match CudaBackend::new(ordinal) {
+        Ok(b) => {
+            let device = Some(b.device().clone());
+            Ok(Selection {
+                backend: Arc::new(b),
+                name: "cuda",
+                device,
+                fallback: None,
+            })
+        }
+        Err(e) if request == BackendRequest::Auto => Ok(cpu(Some(e))),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_parse() {
+        assert_eq!("auto".parse(), Ok(BackendRequest::Auto));
+        assert_eq!("cpu".parse(), Ok(BackendRequest::Cpu));
+        assert_eq!("cuda".parse(), Ok(BackendRequest::Cuda(0)));
+        assert_eq!("cuda:3".parse(), Ok(BackendRequest::Cuda(3)));
+        assert!("gpu".parse::<BackendRequest>().is_err());
+        assert!("cuda:x".parse::<BackendRequest>().is_err());
+    }
+
+    #[cfg(not(feature = "cuda"))]
+    #[test]
+    fn without_the_feature_auto_falls_back_and_cuda_fails() {
+        assert_eq!(build_info(), None);
+        assert_eq!(fatbin(), None);
+        assert_eq!(probe(), Err(Unavailable::NotBuilt));
+        assert_eq!(CudaBackend::new(0).err(), Some(Unavailable::NotBuilt));
+        let s = select(BackendRequest::Auto).unwrap();
+        assert_eq!(s.name, "cpu");
+        assert_eq!(s.fallback, Some(Unavailable::NotBuilt));
+        assert_eq!(select(BackendRequest::Cpu).unwrap().fallback, None);
+        assert_eq!(
+            select(BackendRequest::Cuda(0)).err(),
+            Some(Unavailable::NotBuilt)
+        );
+    }
+
+    #[test]
+    fn unavailable_messages_say_what_is_missing() {
+        assert!(
+            Unavailable::DriverTooOld { version: 12040 }
+                .to_string()
+                .contains("CUDA 12.4")
+        );
+        assert!(Unavailable::NoDriver.to_string().contains("libcuda.so"));
+        assert!(
+            Unavailable::NoDevice {
+                ordinal: 2,
+                count: 1
+            }
+            .to_string()
+            .contains("device 2")
+        );
+    }
+}

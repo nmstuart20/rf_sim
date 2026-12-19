@@ -14,9 +14,7 @@
 
 #![forbid(unsafe_code)]
 
-// Linked only with the `cuda` feature; the default build has no CUDA dependency.
-#[cfg(feature = "cuda")]
-use iqsim_render_cuda as _;
+mod backend;
 
 use std::env;
 use std::ffi::OsString;
@@ -56,11 +54,16 @@ Commands:
   bridge gnuradio <ENDPOINT> --consumer <NAME> --push <ENDPOINT> [--stream <ID>] [--tags]
                                          Strict consumer that forwards one stream to a
                                          GNU Radio ZMQ PULL Source (optionally with tags)
+  backend [--json]                       Show the build's CUDA support and the GPUs found
 
 Options:
   -h, --help       Print help
   -V, --version    Print version
   --threads <N>    Render threads for run and replay (output does not depend on it)
+  --backend <B>    Render backend for run and replay: auto (default; CUDA device 0
+                   when built with cuda and a driver and GPU are found, else the CPU,
+                   logged), cpu, cuda or cuda:N (fail if unavailable). Output does not
+                   depend on it.
 
 Exit status: 0 success (warnings allowed), 1 lint, dry-run, run, replay or receive
              failure, 2 usage error,
@@ -228,6 +231,23 @@ fn dry_run(mut args: Vec<OsString>) -> ExitCode {
     }
 }
 
+/// Splits `--threads N` and `--backend B` out of `args`. A malformed option is a usage
+/// error (status 2); a requested GPU that cannot be used fails the command (status 1).
+fn take_run_options(
+    args: &mut Vec<OsString>,
+    command: &str,
+) -> Result<iqsim_runtime::RunOptions, ExitCode> {
+    let mut options = take_threads(args).map_err(|e| usage_error(&format!("{command}: {e}")))?;
+    match backend::take_backend(args, &mut options) {
+        Ok(()) => Ok(options),
+        Err(backend::Refusal::Usage(e)) => Err(usage_error(&format!("{command}: {e}"))),
+        Err(backend::Refusal::Unavailable(e)) => {
+            eprintln!("sim {command}: error: {e}");
+            Err(ExitCode::FAILURE)
+        }
+    }
+}
+
 /// Splits `--threads N` out of `args`.
 fn take_threads(args: &mut Vec<OsString>) -> Result<iqsim_runtime::RunOptions, String> {
     let mut options = iqsim_runtime::RunOptions::default();
@@ -246,9 +266,9 @@ fn take_threads(args: &mut Vec<OsString>) -> Result<iqsim_runtime::RunOptions, S
 
 /// Record a scenario using the selected pacer.
 fn run(mut args: Vec<OsString>) -> ExitCode {
-    let options = match take_threads(&mut args) {
+    let options = match take_run_options(&mut args, "run") {
         Ok(o) => o,
-        Err(e) => return usage_error(&format!("run: {e}")),
+        Err(code) => return code,
     };
     let mut run = None;
     let mut control = None;
@@ -357,9 +377,9 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
 
 /// `sim replay <MANIFEST> [--library-bundle <DIR>]` or `sim replay --bundle <DIR>`.
 fn replay(mut args: Vec<OsString>) -> ExitCode {
-    let options = match take_threads(&mut args) {
+    let options = match take_run_options(&mut args, "replay") {
         Ok(o) => o,
-        Err(e) => return usage_error(&format!("replay: {e}")),
+        Err(code) => return code,
     };
     if let Some(i) = args.iter().position(|a| a == "--bundle") {
         let Some(dir) = args.get(i + 1).cloned() else {
@@ -892,6 +912,7 @@ fn usage_error(message: &str) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    backend::register_build();
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
         [] => println!("{USAGE}"),
@@ -915,6 +936,15 @@ fn main() -> ExitCode {
         [command, rest @ ..] if command == "bundle" => return bundle(rest.to_vec()),
         [command, rest @ ..] if command == "receive" => return receive(rest.to_vec()),
         [command, rest @ ..] if command == "bridge" => return bridge(rest.to_vec()),
+        [command, rest @ ..] if command == "backend" => {
+            return match backend::info(rest) {
+                Ok(text) => {
+                    println!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => usage_error(&e),
+            };
+        }
         _ => {
             return usage_error(&format!(
                 "unsupported command or arguments: {}",

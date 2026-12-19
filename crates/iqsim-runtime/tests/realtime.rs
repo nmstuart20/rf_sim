@@ -44,10 +44,10 @@ fn paced_and_offline_recordings_match_including_a_partial_final_block() {
             "[render]\nlatency_budget = \"300 ms\"\ndelivery_timeout = \"250 ms\"",
         );
     fs::write(&file, text).unwrap();
-    let offline = run_offline(&file, &dir.join("offline"), RunOptions { threads: 1 }).unwrap();
+    let offline = run_offline(&file, &dir.join("offline"), RunOptions::with_threads(1)).unwrap();
     let out = dir.join("paced");
     let start = Instant::now();
-    let paced = run_realtime(&file, &out, RunOptions { threads: 3 }).unwrap();
+    let paced = run_realtime(&file, &out, RunOptions::with_threads(3)).unwrap();
     assert!(start.elapsed() >= Duration::from_millis(304));
     assert_eq!(paced.run_mode, "realtime");
     assert_eq!(offline.outputs, paced.outputs);
@@ -65,7 +65,7 @@ fn paced_and_offline_recordings_match_including_a_partial_final_block() {
     }
     assert!(!out.join("consumer/telemetry.json").exists());
     fs::remove_file(path).unwrap();
-    replay(&out.join("run/manifest.json"), RunOptions { threads: 2 }).unwrap();
+    replay(&out.join("run/manifest.json"), RunOptions::with_threads(2)).unwrap();
 }
 
 #[derive(Default)]
@@ -261,7 +261,7 @@ fn reference_realtime() {
     let run = run_realtime(
         &example("reference_modeac.toml"),
         &out,
-        RunOptions { threads: 8 },
+        RunOptions::with_threads(8),
     )
     .unwrap();
     for o in &run.outputs {
@@ -365,7 +365,7 @@ fn reference_control_admission() {
     iqsim_runtime::run_controlled(
         &example("reference_modeac.toml"),
         &out,
-        RunOptions { threads: 8 },
+        RunOptions::with_threads(8),
         true,
         &mut script,
     )
@@ -464,7 +464,7 @@ fn reference_control_flood() {
         iqsim_runtime::run_controlled(
             &example("reference_modeac.toml"),
             &out,
-            RunOptions { threads: 8 },
+            RunOptions::with_threads(8),
             true,
             &mut flood,
         )

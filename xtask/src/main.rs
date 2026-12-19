@@ -25,14 +25,19 @@ Commands:
   deps                Check architectural dependency boundaries
   bless [TEST ARGS]   Regenerate golden hashes and show changed goldens
   schema              Regenerate scenario and control schemas
-  gpu-test            Placeholder for CUDA tests (prompt 20)
+  gpu-test            CUDA backend: clippy and rustdoc with the cuda feature, CPU-vs-GPU
+                      equivalence tests on every GPU, the CLI backend tests and a
+                      throughput report (skips without nvcc; the tests skip without a
+                      GPU). IQSIM_GPU_CASES sets the random work-list count (3000)
   package [--no-rpm]  Release build, then a tarball, an RPM (Linux with rpmbuild) and
-                      SHA256SUMS in <target>/package (docs/install.md)
+    [--cuda]          SHA256SUMS in <target>/package (docs/install.md); --cuda also
+                      builds and ships bin/sim-cuda, the CUDA build (needs nvcc)
   vendor [DIR]        cargo vendor every locked crate into DIR (default vendor/) for
                       an air-gapped build (.cargo/vendored.toml)
   container-test      Build the RPM offline in a RHEL 9-compatible container, install
     [--base IMAGE]    it in a clean one and run the quickstart (needs podman; skips
-    [--jobs N]        without it)
+    [--jobs N]        without it). --cuda: package with sim-cuda here, install it on
+    [--cuda]          a clean image without a driver and check the CPU fallback
   help                Print help";
 
 type TaskResult = Result<(), Box<dyn Error>>;
@@ -202,6 +207,87 @@ fn deps() -> TaskResult {
     Ok(())
 }
 
+/// The nvcc that `iqsim-render-cuda/build.rs` would use (same search order).
+fn find_nvcc() -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(p) = env::var_os("NVCC") {
+        candidates.push(std::path::PathBuf::from(p));
+    }
+    for var in ["CUDA_HOME", "CUDA_PATH"] {
+        if let Some(home) = env::var_os(var) {
+            candidates.push(Path::new(&home).join("bin/nvcc"));
+        }
+    }
+    candidates.push("/usr/local/cuda/bin/nvcc".into());
+    candidates.push("nvcc".into());
+    candidates.into_iter().find(|c| {
+        Command::new(c)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+/// `cargo xtask gpu-test` (contracts §23.5).
+fn gpu_test() -> TaskResult {
+    let Some(nvcc) = find_nvcc() else {
+        println!(
+            "gpu-test skipped: nvcc not found (set NVCC or CUDA_HOME, or install the CUDA 13.x toolkit). \
+             The CUDA backend needs nvcc to build; running needs only the driver."
+        );
+        return Ok(());
+    };
+    println!("nvcc: {}", nvcc.display());
+    let features = ["--features", "iqsim-render-cuda/cuda,iqsim-cli/cuda"];
+    run(
+        "cargo clippy (cuda feature) -- -D warnings",
+        cargo()
+            .args(["clippy", "--offline", "--locked", "--all-targets"])
+            .args(["-p", "iqsim-render-cuda", "-p", "iqsim-cli"])
+            .args(features)
+            .args(["--", "-D", "warnings"]),
+    )?;
+    run(
+        "cargo doc (cuda feature, RUSTDOCFLAGS=-D warnings)",
+        cargo()
+            .args(["doc", "--no-deps", "--offline", "--locked"])
+            .args(["-p", "iqsim-render-cuda", "-p", "iqsim-cli"])
+            .args(features)
+            .env("RUSTDOCFLAGS", "-D warnings"),
+    )?;
+    run(
+        "cargo test -p iqsim-render-cuda --features cuda --release (CPU vs every GPU)",
+        cargo()
+            .args(["test", "--offline", "--locked", "--release"])
+            .args(["-p", "iqsim-render-cuda", "--features", "cuda"])
+            .args(["--", "--nocapture"]),
+    )?;
+    run(
+        "cargo test -p iqsim-cli --features cuda --release (backends, fallback, replay)",
+        cargo()
+            .args(["test", "--offline", "--locked", "--release"])
+            .args(["-p", "iqsim-cli", "--features", "cuda"]),
+    )?;
+    run(
+        "throughput (CPU vs GPU, recorded in docs/progress.md)",
+        cargo()
+            .args(["test", "--offline", "--locked", "--release"])
+            .args([
+                "-p",
+                "iqsim-render-cuda",
+                "--features",
+                "cuda",
+                "--test",
+                "gpu",
+            ])
+            .args(["throughput", "--", "--ignored", "--nocapture"]),
+    )?;
+    println!("\ngpu-test passed.");
+    Ok(())
+}
+
 fn bless(args: &[std::ffi::OsString]) -> TaskResult {
     run(
         "cargo test --workspace --offline --locked (IQSIM_BLESS=1)",
@@ -280,10 +366,7 @@ fn main() -> ExitCode {
         Some("package") => package::package(&args[1..]),
         Some("vendor") => package::vendor(&args[1..]),
         Some("container-test") => package::container_test(&args[1..]),
-        Some("gpu-test") if args.len() == 1 => {
-            println!("CUDA tests arrive in prompt 20.");
-            Ok(())
-        }
+        Some("gpu-test") if args.len() == 1 => gpu_test(),
         Some("help" | "--help" | "-h") if args.len() == 1 => {
             println!("{USAGE}");
             Ok(())

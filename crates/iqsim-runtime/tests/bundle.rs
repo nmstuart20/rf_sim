@@ -47,7 +47,7 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 fn opts() -> RunOptions {
-    RunOptions { threads: 2 }
+    RunOptions::with_threads(2)
 }
 
 /// A coarse, smooth pattern grid.
@@ -189,7 +189,7 @@ fn bundles_replay_after_the_original_inputs_are_gone() {
     fs::remove_dir_all(&src).unwrap();
     fs::remove_dir_all(dir.join("runs")).unwrap();
     for (bundle, sha) in &bundles {
-        let r = replay_bundle(bundle, RunOptions { threads: 1 }).unwrap();
+        let r = replay_bundle(bundle, RunOptions::with_threads(1)).unwrap();
         assert_eq!(&r.deterministic_sha256, sha);
         assert_eq!(r.outputs_matched, 2);
     }
@@ -197,7 +197,7 @@ fn bundles_replay_after_the_original_inputs_are_gone() {
     let moved = dir.join("elsewhere/deeper");
     fs::create_dir_all(moved.parent().unwrap()).unwrap();
     fs::rename(&bundles[0].0, &moved).unwrap();
-    replay_bundle(&moved, RunOptions { threads: 3 }).unwrap();
+    replay_bundle(&moved, RunOptions::with_threads(3)).unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -277,7 +277,7 @@ kind = "sigmf"
     fs::remove_dir_all(&lib).unwrap();
     fs::remove_dir_all(&out).unwrap();
     fs::remove_file(&scenario).unwrap();
-    replay_bundle(&bundle, RunOptions { threads: 1 }).unwrap();
+    replay_bundle(&bundle, RunOptions::with_threads(1)).unwrap();
     // A changed item inside the bundle is rejected.
     let item = bundle.join("library/emitters/ssr_terminal.toml");
     let mut text = fs::read_to_string(&item).unwrap();

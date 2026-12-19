@@ -149,7 +149,7 @@ kind = "sigmf"
 fn library_items_are_assets_and_the_run_keeps_a_bundle() {
     let (dir, lib, scenario) = setup("assets");
     let out = dir.join("out");
-    let m = run_offline(&scenario, &out, RunOptions { threads: 2 }).unwrap();
+    let m = run_offline(&scenario, &out, RunOptions::with_threads(2)).unwrap();
     let items: Vec<_> = m
         .assets
         .iter()
@@ -193,7 +193,7 @@ fn library_items_are_assets_and_the_run_keeps_a_bundle() {
     // fuselage), and the template transponder is in truth.
     let truth = fs::read_to_string(out.join("run/truth.json")).unwrap();
     assert!(truth.contains("ac_xpdr"));
-    replay(&out.join("run/manifest.json"), RunOptions { threads: 1 }).unwrap();
+    replay(&out.join("run/manifest.json"), RunOptions::with_threads(1)).unwrap();
 }
 
 /// Replay never picks a changed search-path item: edited content, a new item earlier
@@ -204,9 +204,9 @@ fn library_items_are_assets_and_the_run_keeps_a_bundle() {
 fn replay_rejects_changed_items_and_accepts_a_matching_bundle() {
     let (dir, lib, scenario) = setup("replay");
     let out = dir.join("out");
-    run_offline(&scenario, &out, RunOptions { threads: 2 }).unwrap();
+    run_offline(&scenario, &out, RunOptions::with_threads(2)).unwrap();
     let path = out.join("run/manifest.json");
-    let options = RunOptions { threads: 1 };
+    let options = RunOptions::with_threads(1);
     let err = |r: Result<iqsim_runtime::ReplayReport, iqsim_runtime::RunError>| {
         r.map(|_| ()).unwrap_err().to_string()
     };
@@ -214,7 +214,7 @@ fn replay_rejects_changed_items_and_accepts_a_matching_bundle() {
     let item = lib.join("antennas/lva_sum.toml");
     let original = fs::read(&item).unwrap();
     fs::write(&item, [original.as_slice(), b"# edited\n"].concat()).unwrap();
-    let changed = err(replay(&path, options));
+    let changed = err(replay(&path, options.clone()));
     assert!(
         changed.contains("antennas/lva_sum") && changed.contains("changed"),
         "{changed}"
@@ -224,31 +224,31 @@ fn replay_rejects_changed_items_and_accepts_a_matching_bundle() {
     let shadow = dir.join("shadow/antennas/lva_sum.toml");
     fs::create_dir_all(shadow.parent().unwrap()).unwrap();
     fs::write(&shadow, &original).unwrap();
-    let shadowed = err(replay(&path, options));
+    let shadowed = err(replay(&path, options.clone()));
     assert!(shadowed.contains("asset list differs"), "{shadowed}");
     fs::remove_file(&shadow).unwrap();
 
     fs::remove_file(&item).unwrap();
-    let missing = err(replay(&path, options));
+    let missing = err(replay(&path, options.clone()));
     assert!(missing.contains("antennas/lva_sum"), "{missing}");
 
     // The library is now broken; the run's own bundle still replays it.
     let bundle = out.join("run/library");
-    replay_with(&path, options, Some(&bundle)).unwrap();
+    replay_with(&path, options.clone(), Some(&bundle)).unwrap();
     // A bundle copied elsewhere works too.
     let moved = dir.join("bundle");
     copy_dir(&bundle, &moved);
-    replay_with(&path, options, Some(&moved)).unwrap();
+    replay_with(&path, options.clone(), Some(&moved)).unwrap();
     let tampered = moved.join("receivers/dual_1030_1090.toml");
     let bytes = fs::read(&tampered).unwrap();
     fs::write(&tampered, [bytes.as_slice(), b"\n"].concat()).unwrap();
-    let differs = err(replay_with(&path, options, Some(&moved)));
+    let differs = err(replay_with(&path, options.clone(), Some(&moved)));
     assert!(
         differs.contains("receivers/dual_1030_1090") && differs.contains("differs"),
         "{differs}"
     );
     fs::remove_file(&tampered).unwrap();
-    let absent = err(replay_with(&path, options, Some(&moved)));
+    let absent = err(replay_with(&path, options.clone(), Some(&moved)));
     assert!(absent.contains("not in the bundle"), "{absent}");
 
     // A bundle must hold its items itself: a directory linked to a library with the
@@ -259,7 +259,7 @@ fn replay_rejects_changed_items_and_accepts_a_matching_bundle() {
         copy_dir(&bundle, &linked);
         fs::remove_dir_all(linked.join("receivers")).unwrap();
         std::os::unix::fs::symlink(bundle.join("receivers"), linked.join("receivers")).unwrap();
-        let escapes = err(replay_with(&path, options, Some(&linked)));
+        let escapes = err(replay_with(&path, options.clone(), Some(&linked)));
         assert!(escapes.contains("links out of the bundle"), "{escapes}");
     }
 }
@@ -284,7 +284,7 @@ fn a_bundle_name_collision_fails_the_run() {
     fs::write(&scenario, text).unwrap();
     assert!(lib.join("antennas/Lva_Sum.toml").exists());
     let out = dir.join("out");
-    let e = run_offline(&scenario, &out, RunOptions { threads: 1 })
+    let e = run_offline(&scenario, &out, RunOptions::with_threads(1))
         .map(|_| ())
         .unwrap_err()
         .to_string();

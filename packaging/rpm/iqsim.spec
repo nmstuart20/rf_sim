@@ -1,7 +1,9 @@
 # Binary RPM for RHEL 9 (prompt 19, docs/install.md). Built by `cargo xtask package`
 # from the staged, already checked tarball; nothing is compiled here. The macros
-# iqsim_version, iqsim_stage (the tarball's top directory) and iqsim_tarball are
-# defined by the xtask on the rpmbuild command line.
+# iqsim_version, iqsim_stage (the tarball's top directory), iqsim_tarball and
+# iqsim_cuda (1 for `cargo xtask package --cuda`, prompt 20) are defined by the xtask
+# on the rpmbuild command line. With iqsim_cuda=1 the one package also carries
+# /usr/bin/sim-cuda, the CUDA-enabled build, beside the default /usr/bin/sim.
 #
 # The binary is shipped exactly as built and hashed in BUILD-INFO.txt: no strip, no
 # debuginfo split, no build-id links, no other post-install processing, because run
@@ -10,6 +12,8 @@
 %global debug_package %{nil}
 %global __os_install_post %{nil}
 %global _build_id_links none
+
+%{!?iqsim_cuda:%global iqsim_cuda 0}
 
 Name:           iqsim
 Version:        %{iqsim_version}
@@ -29,7 +33,14 @@ bit-identical output, identified by a run manifest. Output goes to SigMF files,
 strict acknowledged framed ZMQ streams, VITA-49 over UDP and a best-effort raw ZMQ
 preview. The package holds the `sim` command, the starter library, example scenarios,
 the scenario and control JSON Schemas, a GNU Radio receiver script and the documentation.
-No CUDA toolkit or driver is needed.
+`sim` needs no CUDA toolkit or driver.
+%if %{iqsim_cuda}
+`sim-cuda` is the same simulator with the CUDA render backend (identical output). It
+needs no CUDA toolkit either: it loads the NVIDIA driver (CUDA 13.0 or newer, R580+)
+at run time, renders on a GPU of compute capability 7.5 or 8.6+, and falls back to the
+CPU backend, with a message, when no driver or GPU is found. The fatbin it embeds is
+also shipped in /usr/share/iqsim/cuda for audit.
+%endif
 
 %prep
 %setup -q -n %{iqsim_stage}
@@ -43,6 +54,9 @@ cp -a bin share %{buildroot}%{_prefix}/
 
 %files
 %{_bindir}/sim
+%if %{iqsim_cuda}
+%{_bindir}/sim-cuda
+%endif
 %{_datadir}/iqsim
 %doc %{_docdir}/iqsim
 %license %{_datadir}/licenses/iqsim
@@ -50,3 +64,4 @@ cp -a bin share %{buildroot}%{_prefix}/
 %changelog
 * Sat Dec 19 2026 iqsim maintainers - 0.1.0-1
 - First package (prompt 19).
+- Optional sim-cuda binary with the CUDA backend in the same package (prompt 20).

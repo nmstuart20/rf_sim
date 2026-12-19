@@ -67,7 +67,7 @@ fn render(tag: &str, patches: &[(&str, &str)]) -> Run {
     let scenario = dir.join("scenario.toml");
     fs::write(&scenario, text).unwrap();
     let out = dir.join("out");
-    let manifest = run_offline(&scenario, &out, RunOptions { threads: 4 }).unwrap();
+    let manifest = run_offline(&scenario, &out, RunOptions::with_threads(4)).unwrap();
     // From here on, consumer-visible files only.
     let consumer = out.join("consumer");
     let knowledge = Knowledge::read(&consumer.join("knowledge.json")).unwrap();
@@ -989,7 +989,7 @@ fn reference_run_is_deterministic_replays_and_keeps_truth_out_of_consumer_files(
     // Replay re-renders and compares every output and export.
     replay(
         &run.dir.join("run/manifest.json"),
-        RunOptions { threads: 2 },
+        RunOptions::with_threads(2),
     )
     .unwrap();
 }

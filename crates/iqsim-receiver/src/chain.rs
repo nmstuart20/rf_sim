@@ -736,6 +736,193 @@ impl ReceiverChannelState {
     }
 }
 
+/// The stage-3 rotation angle of sample `n`: minus the LO's excess phase
+/// `Δf·t_acq(n)` (plus `f_LO·e(n)` for a coupled LO), exact modular phase.
+fn lo_rotation(
+    off: OffsetFrequency,
+    coupled: Option<i64>,
+    n: SampleIndex,
+    clock: &dyn ClockMap,
+) -> Result<Phase, ChainError> {
+    let t = clock.instant(n)?;
+    let mut excess = off.phase_at(t);
+    if let Some(f) = coupled {
+        // The exact modular phase f_LO·e at any RF frequency (contracts §3.3).
+        let e = clock.oscillator_time_error(n)?;
+        excess = excess.wrapping_add(carrier_phase(f, e)?);
+    }
+    Ok(Phase::from_bits(0).wrapping_sub(excess))
+}
+
+/// Thermal-noise constants of stage 2: the Philox key of the channel's
+/// `ReceiverThermalNoise` stream and the shaping taps (unit-power noise in, volts out).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoiseConstants {
+    /// Philox key, as `iqsim_core::stream_key` gives it.
+    pub key: [u32; 2],
+    /// Taps t_0..t_L, applied as `Σ_m t_m·w[n + m]` in increasing m.
+    pub taps: Vec<f32>,
+}
+
+/// Every constant the chain applies, exactly as [`ReceiverChannelState`] applies it,
+/// for a finalizer on another device (contracts §23.3). Each `Option` is a stage
+/// switch, as in [`ChainConfig`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChainConstants {
+    /// Stage 0: the accumulator scale (LSB per volt).
+    pub lsb_per_volt: f32,
+    /// Stage 1: the voltage gain.
+    pub gain: Option<f32>,
+    /// Stage 2.
+    pub noise: Option<NoiseConstants>,
+    /// Stage 3 is on. Its per-sample angles come from
+    /// [`ReceiverChannelState::lo_phases`].
+    pub lo: bool,
+    /// Stage 4: `[a·cos φ, a·sin φ, dc_i, dc_q]`.
+    pub iq: Option<[f32; 4]>,
+    /// Stage 5: factor M and taps.
+    pub decimation: Option<(u32, Vec<f32>)>,
+    /// Stage 6: `[T², α, β/T², g_min, g_max]`.
+    pub agc: Option<[f32; 5]>,
+    /// Stage 7: bits and the volts → code scale.
+    pub adc: Option<(u32, f32)>,
+    /// `1 / V_adc`, for cf32 output with the ADC off.
+    pub inv_fs: f32,
+    /// Output format.
+    pub output: OutputFormat,
+}
+
+/// The state a channel carries across a block boundary: the decimation history (the
+/// last L − 1 inputs, oldest first) and the AGC gain and power.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChainHistory {
+    /// Decimation filter history (empty without decimation).
+    pub decimation: Vec<[f32; 2]>,
+    /// AGC gain.
+    pub agc_gain: f32,
+    /// AGC power estimate.
+    pub agc_power: f32,
+}
+
+impl ReceiverChannelState {
+    /// The constants of every enabled stage (contracts §23.3).
+    pub fn constants(&self) -> ChainConstants {
+        let p = &self.p;
+        ChainConstants {
+            lsb_per_volt: p.lsb_per_volt,
+            gain: p.gain,
+            noise: self
+                .config
+                .noise
+                .zip(p.noise.as_ref())
+                .map(|(n, (_, taps))| NoiseConstants {
+                    key: iqsim_core::stream_key(
+                        n.seed,
+                        n.entity,
+                        StreamId::receiver_thermal_noise(n.channel),
+                    ),
+                    taps: taps.clone(),
+                }),
+            lo: p.lo.is_some(),
+            iq: p.iq.map(|[ac, as_, dci, dcq, _]| [ac, as_, dci, dcq]),
+            decimation: p.decim.clone(),
+            agc: p.agc,
+            adc: p.adc,
+            inv_fs: p.inv_fs,
+            output: p.output,
+        }
+    }
+
+    /// The carried state at the current block boundary.
+    pub fn history(&self) -> ChainHistory {
+        ChainHistory {
+            decimation: self.history.clone(),
+            agc_gain: self.agc_gain,
+            agc_power: self.agc_power,
+        }
+    }
+
+    /// Checks that block `block` starting at channel sample `first` is the next one
+    /// this state accepts ([`ChainError::OutOfOrder`], [`ChainError::Gap`]).
+    pub fn check_next(&self, block: u64, first: SampleIndex) -> Result<(), ChainError> {
+        self.check_order(block, first)
+    }
+
+    /// The stage-3 rotation angle (bits of a `Phase`) of each of the `n` samples from
+    /// `first`, or `None` when the LO stage is off. These are the angles
+    /// [`Self::process`] applies.
+    pub fn lo_phases(
+        &self,
+        first: SampleIndex,
+        n: usize,
+        clock: &dyn ClockMap,
+    ) -> Result<Option<Vec<u64>>, ChainError> {
+        let Some((off, coupled)) = self.p.lo else {
+            return Ok(None);
+        };
+        let mut out = Vec::with_capacity(n);
+        for k in 0..n as u64 {
+            out.push(lo_rotation(off, coupled, first.checked_add(k)?, clock)?.to_bits());
+        }
+        Ok(Some(out))
+    }
+
+    /// The output-rate index of the first output and the number of outputs of an
+    /// `n`-sample block starting at channel sample `first`.
+    pub fn output_span(&self, first: SampleIndex, n: u64) -> Result<(u64, u64), ChainError> {
+        let end = first.checked_add(n)?.get();
+        match &self.p.decim {
+            Some((m, _)) => {
+                let m = u64::from(*m);
+                let first_out = first.get().div_ceil(m);
+                let last = end.div_ceil(m);
+                Ok((first_out, last - first_out))
+            }
+            None => Ok((first.get(), n)),
+        }
+    }
+
+    /// Accepts block `block` (n samples from `first`) finalized elsewhere: `history`
+    /// is the state after it and `output` its output. The order checks of
+    /// [`Self::process`] apply, and the state changes only on success, so the owner
+    /// stays the single holder of the channel's history whichever device ran the
+    /// stages.
+    pub fn commit_external(
+        &mut self,
+        block: u64,
+        first: SampleIndex,
+        n: u64,
+        history: ChainHistory,
+        output: ChannelOutput,
+    ) -> Result<ChannelOutput, ChainError> {
+        self.check_order(block, first)?;
+        if history.decimation.len() != self.history.len() {
+            return Err(ChainError::Config("decimation history length differs"));
+        }
+        let (first_out, count) = self.output_span(first, n)?;
+        // Exactly 2·count components of the configured format (review fix: `len()`
+        // rounds an odd component count down, and the variant was not checked).
+        let components = match (&output.samples, self.config.output) {
+            (Samples::Ci16(v), OutputFormat::Ci16) => v.len(),
+            (Samples::Cf32(v), OutputFormat::Cf32) => v.len(),
+            _ => return Err(ChainError::Config("external output has the wrong format")),
+        };
+        if output.first_index != first_out || components as u64 != 2 * count {
+            return Err(ChainError::Config(
+                "external output does not match the block",
+            ));
+        }
+        let next = first.checked_add(n)?.get();
+        self.history = history.decimation;
+        self.agc_gain = history.agc_gain;
+        self.agc_power = history.agc_power;
+        self.next_block += 1;
+        self.next_index = next;
+        self.clipped_total += output.clipped;
+        Ok(output)
+    }
+}
+
 /// Immutable stages 0–4, shared between workers of one channel.
 #[derive(Clone, Debug)]
 pub struct ReceiverFront(Arc<Prepared>);
@@ -812,14 +999,7 @@ impl ReceiverFront {
         if let Some((off, coupled)) = p.lo {
             for (k, v) in x.iter_mut().enumerate() {
                 let n = first.checked_add(k as u64)?;
-                let t = clock.instant(n)?;
-                let mut excess = off.phase_at(t);
-                if let Some(f) = coupled {
-                    // The exact modular phase f_LO·e at any RF frequency (contracts §3.3).
-                    let e = clock.oscillator_time_error(n)?;
-                    excess = excess.wrapping_add(carrier_phase(f, e)?);
-                }
-                let phi = Phase::from_bits(0).wrapping_sub(excess);
+                let phi = lo_rotation(off, coupled, n, clock)?;
                 let (s, c) = sincos(phi);
                 let re = v[0] * c - v[1] * s;
                 let im = v[0] * s + v[1] * c;

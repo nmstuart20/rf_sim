@@ -60,6 +60,12 @@ pub enum RenderError {
     },
     /// A polynomial operation failed.
     Numeric(NumericError),
+    /// A device backend failed outside the kernel's own checks (a GPU driver call),
+    /// with the device API's error code. The block has no valid output.
+    Device {
+        /// The device API's error code (CUDA: the `CUresult` value).
+        code: u32,
+    },
 }
 
 impl fmt::Display for RenderError {
@@ -74,6 +80,7 @@ impl fmt::Display for RenderError {
             }
             Self::Overflow { k } => write!(f, "accumulator overflow at sample {k}"),
             Self::Numeric(e) => write!(f, "numeric error: {e}"),
+            Self::Device { code } => write!(f, "GPU backend failed (CUDA error code {code})"),
         }
     }
 }

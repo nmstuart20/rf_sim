@@ -465,3 +465,130 @@ fn prepared_blocks_can_finish_out_of_order_but_history_has_one_owner() {
     }
     assert_eq!(owner.clipped_total(), serial.clipped_total());
 }
+
+/// `commit_external` (the device finalizer's commit, contracts §23.4) takes the
+/// history and output another device computed, checks them against the block, and
+/// changes nothing unless all of it fits.
+#[test]
+fn external_commits_check_order_shape_and_format() {
+    let acc = input(500);
+    let mut cpu = ReceiverChannelState::new(full()).unwrap();
+    let block0 = cpu
+        .process(0, SampleIndex::new(0), &acc[..600], &clock())
+        .unwrap();
+    let after0 = cpu.history();
+    // A state that takes block 0 from "elsewhere" ends exactly where the CPU did.
+    let mut ext = ReceiverChannelState::new(full()).unwrap();
+    assert_eq!(ext.output_span(SampleIndex::new(0), 300).unwrap(), (0, 100));
+    let fresh = ext.history();
+    let bad = |ext: &mut ReceiverChannelState, block, first, n, history, output| {
+        let before = (ext.history(), ext.next_block(), ext.clipped_total());
+        assert!(
+            ext.commit_external(block, SampleIndex::new(first), n, history, output)
+                .is_err()
+        );
+        assert_eq!(
+            before,
+            (ext.history(), ext.next_block(), ext.clipped_total())
+        );
+    };
+    let with = |samples: Samples| iqsim_receiver::ChannelOutput {
+        samples,
+        ..block0.clone()
+    };
+    let Samples::Ci16(codes) = &block0.samples else {
+        panic!("ci16 chain");
+    };
+    // Out of order, a gap, a wrong first index, a wrong history length.
+    bad(&mut ext, 1, 0, 300, after0.clone(), block0.clone());
+    bad(&mut ext, 0, 3, 300, after0.clone(), block0.clone());
+    let mut shifted = block0.clone();
+    shifted.first_index += 1;
+    bad(&mut ext, 0, 0, 300, after0.clone(), shifted);
+    let mut short = after0.clone();
+    short.decimation.pop();
+    bad(&mut ext, 0, 0, 300, short, block0.clone());
+    // An odd component count, the wrong sample count, the wrong format.
+    let mut odd = codes.clone();
+    odd.push(0);
+    bad(
+        &mut ext,
+        0,
+        0,
+        300,
+        after0.clone(),
+        with(Samples::Ci16(odd)),
+    );
+    bad(
+        &mut ext,
+        0,
+        0,
+        300,
+        after0.clone(),
+        with(Samples::Ci16(codes[2..].to_vec())),
+    );
+    let as_f32 = codes.iter().map(|&c| f32::from(c)).collect();
+    bad(
+        &mut ext,
+        0,
+        0,
+        300,
+        after0.clone(),
+        with(Samples::Cf32(as_f32)),
+    );
+    assert_eq!(ext.history(), fresh);
+    // The real thing commits and continues like the CPU state.
+    let out = ext
+        .commit_external(0, SampleIndex::new(0), 300, after0.clone(), block0.clone())
+        .unwrap();
+    assert_eq!(out, block0);
+    assert_eq!(ext.history(), after0);
+    assert_eq!(ext.clipped_total(), cpu.clipped_total());
+    let next_cpu = cpu
+        .process(1, SampleIndex::new(300), &acc[600..], &clock())
+        .unwrap();
+    let next_ext = ext
+        .process(1, SampleIndex::new(300), &acc[600..], &clock())
+        .unwrap();
+    assert_eq!(next_ext, next_cpu);
+}
+
+/// The constants and LO angles exported for a device are those `process` uses: the
+/// LO stage alone, applied by hand from `lo_phases`, gives `process`'s output.
+#[test]
+fn exported_lo_phases_are_the_applied_rotation() {
+    let config = ChainConfig {
+        lo: Some(LoConfig {
+            coupled_uhz: None,
+            offset_uhz: 1_234_567_890,
+            phase_noise: PhaseNoise::None,
+        }),
+        ..bare()
+    };
+    let mut state = ReceiverChannelState::new(config).unwrap();
+    let c = state.constants();
+    assert!(c.lo && c.noise.is_none() && c.iq.is_none() && c.decimation.is_none());
+    let acc = input(64);
+    let phases = state
+        .lo_phases(SampleIndex::new(0), 64, &clock())
+        .unwrap()
+        .unwrap();
+    let out = state
+        .process(0, SampleIndex::new(0), &acc, &clock())
+        .unwrap();
+    let Samples::Cf32(v) = out.samples else {
+        panic!("cf32 chain");
+    };
+    for k in 0..64 {
+        let x0 = acc[2 * k] as f32 / c.lsb_per_volt;
+        let x1 = acc[2 * k + 1] as f32 / c.lsb_per_volt;
+        let (sn, cs) = iqsim_core::sincos(iqsim_core::Phase::from_bits(phases[k]));
+        let y0 = x0 * cs - x1 * sn;
+        let y1 = x0 * sn + x1 * cs;
+        assert_eq!(
+            [(y0 * c.inv_fs).to_bits(), (y1 * c.inv_fs).to_bits()],
+            [v[2 * k].to_bits(), v[2 * k + 1].to_bits()],
+            "k = {k}"
+        );
+    }
+}

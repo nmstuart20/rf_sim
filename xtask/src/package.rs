@@ -156,8 +156,13 @@ const BUNDLING_BUILD_CRATES: &[&str] = &["zeromq-src"];
 
 /// Registry crates linked into `sim` (normal dependencies for `target`; proc-macros and
 /// workspace crates excluded), plus [`BUNDLING_BUILD_CRATES`].
-fn shipped_crates(target: &str, packages: &Packages) -> Result<Vec<Crate>, Box<dyn Error>> {
-    let text = output(cargo().args([
+fn shipped_crates(
+    target: &str,
+    packages: &Packages,
+    flavor: Flavor,
+) -> Result<Vec<Crate>, Box<dyn Error>> {
+    let mut tree = cargo();
+    tree.args([
         "tree",
         "--offline",
         "--locked",
@@ -171,7 +176,11 @@ fn shipped_crates(target: &str, packages: &Packages) -> Result<Vec<Crate>, Box<d
         "none",
         "--format",
         "{p}|{l}",
-    ]))?;
+    ]);
+    if flavor.cuda {
+        tree.args(["--features", "cuda"]);
+    }
+    let text = output(&mut tree)?;
     let mut found = BTreeMap::new();
     for line in text.lines() {
         let line = line.trim_end_matches(" (*)");
@@ -208,10 +217,17 @@ fn shipped_crates(target: &str, packages: &Packages) -> Result<Vec<Crate>, Box<d
 /// Every package by (name, version): its source directory and license expression.
 type Packages = BTreeMap<(String, String), (PathBuf, String)>;
 
-/// Every package of the workspace's lock file, from `cargo metadata`.
+/// Every package of the workspace's lock file, from `cargo metadata` with every
+/// feature (so optional dependencies such as cudarc are listed).
 fn package_dirs() -> Result<Packages, Box<dyn Error>> {
-    let text =
-        output(cargo().args(["metadata", "--format-version", "1", "--offline", "--locked"]))?;
+    let text = output(cargo().args([
+        "metadata",
+        "--format-version",
+        "1",
+        "--offline",
+        "--locked",
+        "--all-features",
+    ]))?;
     let json: serde_json::Value = serde_json::from_str(&text)?;
     let mut dirs = BTreeMap::new();
     for p in json["packages"].as_array().into_iter().flatten() {
@@ -302,9 +318,9 @@ fn leading_c_comment(text: &str) -> Option<String> {
 /// `share/licenses/iqsim`: THIRD-PARTY.md and each shipped crate's license files.
 /// Every shipped crate must come with license text, and every nested notice must be
 /// found: the package fails otherwise.
-fn third_party(stage: &Path, target: &str) -> TaskResult {
+fn third_party(stage: &Path, target: &str, flavor: Flavor) -> TaskResult {
     let dirs = package_dirs()?;
-    let crates = shipped_crates(target, &dirs)?;
+    let crates = shipped_crates(target, &dirs, flavor)?;
     let licenses = stage.join("share/licenses/iqsim");
     let mut table = String::new();
     for (name, version, license) in &crates {
@@ -456,15 +472,34 @@ fn check_libs(libs: &[String]) -> TaskResult {
     Ok(())
 }
 
-/// Runs the staged binary the way an installed one is run, and checks the result.
-fn check_stage(stage: &Path, version: &str) -> TaskResult {
-    let sim = stage.join("bin/sim");
-    let version_line = output(Command::new(&sim).arg("--version"))?;
-    if version_line.trim() != format!("sim {version}") {
+/// Checks that the staged binary `bin/<name>` prints exactly `expected` for `--version`.
+fn check_version(stage: &Path, name: &str, expected: &str) -> TaskResult {
+    let line = output(Command::new(stage.join("bin").join(name)).arg("--version"))?;
+    if line.trim() != expected {
         return Err(err(format!(
-            "staged sim reports {:?}; the default package must have no extra features",
-            version_line.trim()
+            "staged {name} reports {:?}, expected {expected:?}",
+            line.trim()
         )));
+    }
+    Ok(())
+}
+
+/// Runs the staged binaries the way installed ones are run, and checks the result.
+fn check_stage(stage: &Path, version: &str, flavor: Flavor) -> TaskResult {
+    let sim = stage.join("bin/sim");
+    // `sim` is always the default build: no CUDA, whatever else the package holds.
+    check_version(stage, "sim", &format!("sim {version}"))?;
+    if flavor.cuda {
+        check_version(stage, SIM_CUDA, &format!("sim {version} (features: cuda)"))?;
+        let cuda = stage.join("bin").join(SIM_CUDA);
+        check_cuda_stage(stage, &cuda)?;
+        match needed_libs(&cuda)? {
+            Some(libs) => {
+                check_libs(&libs)?;
+                println!("{SIM_CUDA} dynamic libraries: {}", libs.join(", "));
+            }
+            None => println!("{SIM_CUDA} dynamic libraries: not checked"),
+        }
     }
     // The starter library is found beside the binary, not through the source tree.
     let library = fs::canonicalize(stage.join("share/iqsim/library"))?;
@@ -516,13 +551,124 @@ fn check_stage(stage: &Path, version: &str) -> TaskResult {
     Ok(())
 }
 
-/// Stages the install tree into `stage`.
-fn stage_tree(stage: &Path, binary: &Path, target: &str, rustc: &str, mtime: u64) -> TaskResult {
+/// What `sim backend --json` says about the embedded kernels (`cuda_build`).
+fn cuda_build_info(sim: &Path) -> Result<serde_json::Value, Box<dyn Error>> {
+    let text = output(Command::new(sim).args(["backend", "--json"]))?;
+    let report: serde_json::Value = serde_json::from_str(&text)?;
+    let build = report["cuda_build"].clone();
+    if !build.is_object() {
+        return Err(err("the CUDA package's sim reports no CUDA build"));
+    }
+    Ok(build)
+}
+
+/// The fatbin that `cargo build --features cuda` embedded in `sim`: the
+/// `iqsim-render-cuda` build output whose SHA-256 is the one `sim` reports.
+fn find_fatbin(target_dir: &Path, sha256: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let build = target_dir.join("release/build");
+    let mut found = Vec::new();
+    for e in fs::read_dir(&build)? {
+        let e = e?;
+        if e.file_name()
+            .to_string_lossy()
+            .starts_with("iqsim-render-cuda-")
+        {
+            let f = e.path().join("out/iqsim.fatbin");
+            if f.is_file() && sha256_file(&f)? == sha256 {
+                found.push(f);
+            }
+        }
+    }
+    found.into_iter().next().ok_or_else(|| {
+        err(format!(
+            "no fatbin with SHA-256 {sha256} under {}",
+            build.display()
+        ))
+    })
+}
+
+/// The CUDA package's extra checks: the shipped fatbin is the embedded one, the
+/// binary does not link the driver (it loads it at run time), and with no usable
+/// device the same binary falls back to the CPU backend, logs it and records it.
+fn check_cuda_stage(stage: &Path, sim: &Path) -> TaskResult {
+    let build = cuda_build_info(sim)?;
+    let want = build["fatbin_sha256"].as_str().unwrap_or_default();
+    let shipped = sha256_file(&stage.join(CUDA_FATBIN))?;
+    if shipped != want {
+        return Err(err(format!(
+            "{CUDA_FATBIN} has SHA-256 {shipped}, the binary embeds {want}"
+        )));
+    }
+    let work = env::temp_dir().join(format!("iqsim-cuda-stage-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    // Hide every device: the driver (if any) reports none, so `auto` must fall back.
+    let run = Command::new(sim)
+        .args(["run", "--offline"])
+        .arg(stage.join("share/iqsim/examples/minimal.toml"))
+        .arg("--out")
+        .arg(&work)
+        .env("CUDA_VISIBLE_DEVICES", "")
+        .output()?;
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    let manifest = fs::read_to_string(work.join("run/manifest.json")).unwrap_or_default();
+    let _ = fs::remove_dir_all(&work);
+    if !run.status.success() || !stderr.contains("using the CPU backend") {
+        return Err(err(format!(
+            "with no visible GPU the CUDA sim must fall back to the CPU and say so:\n{stderr}"
+        )));
+    }
+    let m: serde_json::Value = serde_json::from_str(&manifest)?;
+    if m["backend"]["name"] != "cpu"
+        || !m["backend"]["fallback"].is_string()
+        || m["build"]["features"] != serde_json::json!(["cuda"])
+        || m["build"]["cuda"]["fatbin_sha256"] != want
+    {
+        return Err(err(format!(
+            "the fallback run's manifest does not record the CUDA build and the fallback: {} / {}",
+            m["backend"], m["build"]
+        )));
+    }
+    println!("cuda: fatbin {want} shipped; falls back to the CPU with no visible device");
+    Ok(())
+}
+
+/// Where a package with `sim-cuda` ships a copy of its embedded fatbin (for audit;
+/// the binary uses its own embedded copy).
+const CUDA_FATBIN: &str = "share/iqsim/cuda/iqsim.fatbin";
+
+/// Name of the CUDA-enabled binary beside `sim` (one package carries both; user
+/// decision, prompt 20).
+const SIM_CUDA: &str = "sim-cuda";
+
+/// What the package holds besides the default `sim`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Flavor {
+    /// Also `bin/sim-cuda`, built with `--features cuda` (the CUDA backend, loaded at
+    /// run time).
+    cuda: bool,
+}
+
+/// Stages the install tree into `stage`: `bin/sim` from `binary` and, when given,
+/// `bin/sim-cuda` from `cuda_binary`.
+fn stage_tree(
+    stage: &Path,
+    binary: &Path,
+    cuda_binary: Option<&Path>,
+    target: &str,
+    rustc: &str,
+    mtime: u64,
+) -> TaskResult {
+    let flavor = Flavor {
+        cuda: cuda_binary.is_some(),
+    };
     let root = workspace_root();
     if stage.exists() {
         fs::remove_dir_all(stage)?;
     }
     copy_file(binary, &stage.join("bin/sim"))?;
+    if let Some(cuda) = cuda_binary {
+        copy_file(cuda, &stage.join("bin").join(SIM_CUDA))?;
+    }
     let share = stage.join("share/iqsim");
     copy_dir(&root.join("library"), &share.join("library"))?;
     copy_dir(&root.join("examples"), &share.join("examples"))?;
@@ -557,17 +703,41 @@ fn stage_tree(stage: &Path, binary: &Path, target: &str, rustc: &str, mtime: u64
             || "unknown".to_owned(),
             |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
         );
-    fs::write(
-        doc.join("BUILD-INFO.txt"),
-        format!(
-            "package: iqsim {}\ntarget: {target}\nrustc: {rustc}\nprofile: release\nfeatures: (default: none)\n\
-             git commit: {commit}\nCargo.lock sha256: {}\nsim sha256: {}\nsource date epoch: {mtime}\n",
-            env!("CARGO_PKG_VERSION"),
-            sha256_file(&root.join("Cargo.lock"))?,
-            sha256_file(binary)?,
-        ),
-    )?;
-    third_party(stage, target)?;
+    let mut info = format!(
+        "package: iqsim {}\ntarget: {target}\nrustc: {rustc}\nprofile: release\n\
+         features: sim: (default: none){}\n\
+         git commit: {commit}\nCargo.lock sha256: {}\nsim sha256: {}\nsource date epoch: {mtime}\n",
+        env!("CARGO_PKG_VERSION"),
+        if flavor.cuda { "; sim-cuda: cuda" } else { "" },
+        sha256_file(&root.join("Cargo.lock"))?,
+        sha256_file(binary)?,
+    );
+    if let Some(cuda) = cuda_binary {
+        info.push_str(&format!("sim-cuda sha256: {}\n", sha256_file(cuda)?));
+        let build = cuda_build_info(cuda)?;
+        let sha = build["fatbin_sha256"].as_str().unwrap_or_default();
+        let fatbin = find_fatbin(&target_dir(), sha)?;
+        copy_file(&fatbin, &stage.join(CUDA_FATBIN))?;
+        let arches: Vec<&str> = build["architectures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str())
+            .collect();
+        info.push_str(&format!(
+            "cuda toolkit (build time only): {}\ncuda fatbin sha256: {sha} ({CUDA_FATBIN})\n\
+             cuda architectures: {}\nnvcc flags: {}\n\
+             runtime prerequisite: NVIDIA driver supporting CUDA {} or newer (R580+) and a GPU \
+             of compute capability 7.5 or 8.6 and newer within 8.x, or 9.0+ through PTX; \
+             no CUDA toolkit. Without a driver or GPU, sim-cuda falls back to the CPU backend.\n",
+            build["toolkit"].as_str().unwrap_or_default(),
+            arches.join(", "),
+            build["nvcc_flags"].as_str().unwrap_or_default(),
+            build["min_driver_cuda"].as_str().unwrap_or_default(),
+        ));
+    }
+    fs::write(doc.join("BUILD-INFO.txt"), info)?;
+    third_party(stage, target, flavor)?;
     Ok(())
 }
 
@@ -598,6 +768,7 @@ fn rpm(
     stage_name: &str,
     tarball_name: &str,
     version: &str,
+    flavor: Flavor,
 ) -> Result<PathBuf, Box<dyn Error>> {
     let topdir = out.join("rpmbuild");
     if topdir.exists() {
@@ -618,7 +789,9 @@ fn rpm(
             .arg("--define")
             .arg(format!("iqsim_stage {stage_name}"))
             .arg("--define")
-            .arg(format!("iqsim_tarball {tarball_name}")),
+            .arg(format!("iqsim_tarball {tarball_name}"))
+            .arg("--define")
+            .arg(format!("iqsim_cuda {}", u8::from(flavor.cuda))),
     )?;
     let mut rpms = Vec::new();
     for arch in fs::read_dir(topdir.join("RPMS"))? {
@@ -648,9 +821,11 @@ enum RpmMode {
 
 pub fn package(args: &[std::ffi::OsString]) -> TaskResult {
     let mut mode = RpmMode::Auto;
+    let mut flavor = Flavor { cuda: false };
     for a in args {
         match a.to_str() {
             Some("--no-rpm") => mode = RpmMode::Skip,
+            Some("--cuda") => flavor.cuda = true,
             _ => {
                 return Err(err(format!(
                     "package: unknown argument {}",
@@ -661,29 +836,58 @@ pub fn package(args: &[std::ffi::OsString]) -> TaskResult {
     }
     let version = env!("CARGO_PKG_VERSION");
     let (target, rustc) = rustc_info()?;
-    run(
-        "cargo build --release --locked --offline -p iqsim-cli",
-        cargo().args([
+    let target_dir = target_dir();
+    let out = target_dir.join("package");
+    fs::create_dir_all(&out)?;
+    // Both builds write target/release/sim, so each is copied aside before the next.
+    let built = out.join("build");
+    if built.exists() {
+        fs::remove_dir_all(&built)?;
+    }
+    let build_sim = |features: &[&str], copy_to: &Path| -> TaskResult {
+        let mut build = cargo();
+        build.args([
             "build",
             "--release",
             "--locked",
             "--offline",
             "-p",
             "iqsim-cli",
-        ]),
-    )?;
-    let target_dir = target_dir();
-    let binary = target_dir.join("release/sim");
-    let out = target_dir.join("package");
-    fs::create_dir_all(&out)?;
+        ]);
+        build.args(features);
+        run(
+            &format!(
+                "cargo build --release --locked --offline -p iqsim-cli {}",
+                features.join(" ")
+            ),
+            &mut build,
+        )?;
+        copy_file(&target_dir.join("release/sim"), copy_to)?;
+        Ok(())
+    };
+    let binary = built.join("sim");
+    build_sim(&[], &binary)?;
+    let cuda_binary = built.join(SIM_CUDA);
+    if flavor.cuda {
+        // nvcc is needed here (build.rs says so clearly when it is missing); the
+        // package itself needs only the driver, at run time.
+        build_sim(&["--features", "cuda"], &cuda_binary)?;
+    }
     let stage_name = format!("iqsim-{version}-{target}");
     let stage = out.join(&stage_name);
     let mtime = source_date_epoch();
     header("stage")?;
-    stage_tree(&stage, &binary, &target, &rustc, mtime)?;
+    stage_tree(
+        &stage,
+        &binary,
+        flavor.cuda.then_some(cuda_binary.as_path()),
+        &target,
+        &rustc,
+        mtime,
+    )?;
     println!("staged {}", stage.display());
     header("check the staged tree")?;
-    check_stage(&stage, version)?;
+    check_stage(&stage, version, flavor)?;
     header("tarball")?;
     let tarball_name = format!("{stage_name}.tar.gz");
     let tarball_path = out.join(&tarball_name);
@@ -708,7 +912,7 @@ pub fn package(args: &[std::ffi::OsString]) -> TaskResult {
         }
         RpmMode::Auto => {
             header("rpm")?;
-            let built = rpm(&out, &stage_name, &tarball_name, version)?;
+            let built = rpm(&out, &stage_name, &tarball_name, version, flavor)?;
             println!("wrote {}", built.display());
             artifacts.push(built);
         }
@@ -805,11 +1009,13 @@ fn current_artifacts(package: &Path) -> Result<(String, String), Box<dyn Error>>
 pub fn container_test(args: &[std::ffi::OsString]) -> TaskResult {
     let mut base = "registry.access.redhat.com/ubi9/ubi:latest".to_owned();
     let mut jobs: Option<String> = None;
+    let mut cuda = false;
     let mut it = args.iter().map(|a| a.to_string_lossy().into_owned());
     while let Some(a) = it.next() {
         match a.as_str() {
             "--base" => base = it.next().ok_or_else(|| err("--base needs an image"))?,
             "--jobs" => jobs = Some(it.next().ok_or_else(|| err("--jobs needs a number"))?),
+            "--cuda" => cuda = true,
             _ => return Err(err(format!("container-test: unknown argument {a}"))),
         }
     }
@@ -819,6 +1025,9 @@ pub fn container_test(args: &[std::ffi::OsString]) -> TaskResult {
         );
         return Ok(());
     }
+    if cuda {
+        return container_test_cuda(&base);
+    }
     let root = workspace_root();
     let toolchain = fs::read_to_string(root.join("rust-toolchain.toml"))?;
     let rust = toolchain
@@ -826,8 +1035,14 @@ pub fn container_test(args: &[std::ffi::OsString]) -> TaskResult {
         .find_map(|l| l.trim().strip_prefix("channel = "))
         .map(|v| v.trim_matches('"').to_owned())
         .ok_or_else(|| err("rust-toolchain.toml has no channel"))?;
-    if !root.join("vendor").is_dir() {
-        header("cargo xtask vendor (vendor/ is missing)")?;
+    let lock = fs::read_to_string(root.join("Cargo.lock"))?;
+    let missing = missing_vendored(&lock, &root.join("vendor"));
+    if !missing.is_empty() {
+        header(&format!(
+            "cargo xtask vendor (vendor/ lacks {} locked crates, e.g. {})",
+            missing.len(),
+            missing[0]
+        ))?;
         vendor(&[])?;
     }
     // The builder's identity: toolchain, base image and Containerfile. A changed base
@@ -922,9 +1137,105 @@ pub fn container_test(args: &[std::ffi::OsString]) -> TaskResult {
     Ok(())
 }
 
+/// The registry crates of `lock` (`Cargo.lock` text) that have no
+/// `<name>-<version>` directory in `vendor` (as `cargo vendor --versioned-dirs`
+/// writes them), e.g. a crate added after the last vendoring.
+fn missing_vendored(lock: &str, vendor: &Path) -> Vec<String> {
+    let mut missing = Vec::new();
+    for block in lock.split("[[package]]").skip(1) {
+        let field = |key: &str| {
+            block.lines().find_map(|l| {
+                l.strip_prefix(key)
+                    .and_then(|v| v.strip_prefix(" = "))
+                    .map(|v| v.trim_matches('"').to_owned())
+            })
+        };
+        let (Some(name), Some(version), Some(source)) =
+            (field("name"), field("version"), field("source"))
+        else {
+            continue; // workspace members have no source
+        };
+        if source.starts_with("registry+") && !vendor.join(format!("{name}-{version}")).is_dir() {
+            missing.push(format!("{name}-{version}"));
+        }
+    }
+    missing
+}
+
+/// `cargo xtask container-test --cuda`: builds the package with `sim-cuda` on this
+/// host (nvcc is a build-time tool, not in the builder image), then installs that
+/// RPM, holding the exact binaries checked by `package --cuda`, on a clean base image
+/// with no NVIDIA driver and no network. There `sim` is the default build and
+/// `sim-cuda` falls back to the CPU backend: it says so, records the fallback and the
+/// CUDA build in the manifest, replays (and `sim` refuses that run, a different
+/// build), refuses an explicit `--backend cuda`, and passes the quickstart.
+fn container_test_cuda(base: &str) -> TaskResult {
+    package(&["--cuda".into()])?;
+    let package = target_dir().join("package");
+    let (rpm, _) = current_artifacts(&package)?;
+    if !podman_has_image(base) {
+        run(
+            "podman pull (install-test base image)",
+            Command::new("podman").args(["pull", base]),
+        )?;
+    }
+    let script = "set -e; \
+        if ls /usr/lib64/libcuda.so* /usr/lib/libcuda.so* 2>/dev/null; then echo 'base image has a CUDA driver' >&2; exit 1; fi; \
+        rpm -i /pkg/RPM; rpm -V iqsim; rpm -qi iqsim | head -3; rpm -ql iqsim | grep -E '^/usr/bin/'; \
+        sim --version | grep -qx 'sim [0-9.]*'; \
+        sim-cuda --version | grep -qx 'sim [0-9.]* (features: cuda)'; \
+        sim backend | grep -q 'built without the cuda feature'; \
+        sim-cuda backend | tee /tmp/backend.txt; grep -q 'no CUDA device usable: no NVIDIA CUDA driver' /tmp/backend.txt; \
+        cd /tmp; sim-cuda run --offline /usr/share/iqsim/examples/minimal.toml --out /tmp/fb 2>/tmp/err.txt; cat /tmp/err.txt; \
+        grep -q 'CUDA unavailable (no NVIDIA CUDA driver' /tmp/err.txt; \
+        grep -Eq '\"fallback\": ?\"no NVIDIA CUDA driver' /tmp/fb/run/manifest.json; \
+        grep -q '\"features\"' /tmp/fb/run/manifest.json; \
+        sim-cuda replay /tmp/fb/run/manifest.json; \
+        if sim replay /tmp/fb/run/manifest.json 2>/dev/null; then echo 'sim must refuse a sim-cuda run (different build)' >&2; exit 1; fi; \
+        if sim-cuda run --offline /usr/share/iqsim/examples/minimal.toml --out /tmp/x --backend cuda; then echo 'explicit cuda must fail' >&2; exit 1; fi; \
+        SIM=sim-cuda bash /usr/share/iqsim/quickstart/quickstart-check.sh >/tmp/qs.txt 2>&1 || { cat /tmp/qs.txt; exit 1; }; tail -2 /tmp/qs.txt; \
+        echo 'iqsim with sim-cuda: sim-cuda falls back to the CPU with no driver'";
+    run(
+        "podman run --network=none: install the RPM with sim-cuda without a driver and check the CPU fallback",
+        Command::new("podman")
+            .args([
+                "run",
+                "--rm",
+                "--network=none",
+                "--security-opt",
+                "label=disable",
+            ])
+            .arg("-v")
+            .arg(format!("{}:/pkg:ro", package.display()))
+            .args([base, "bash", "-c"])
+            .arg(script.replace("RPM", &rpm)),
+    )?;
+    println!(
+        "\ncontainer-test --cuda passed: {}",
+        package.join(&rpm).display()
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_vendor_directories_are_detected() {
+        let lock = "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\n\
+                    source = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n\
+                    [[package]]\nname = \"iqsim-core\"\nversion = \"0.1.0\"\n\n\
+                    [[package]]\nname = \"cudarc\"\nversion = \"0.19.10\"\n\
+                    source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+        let dir = std::env::temp_dir().join(format!("iqsim-vendor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a-1.0.0")).unwrap();
+        assert_eq!(missing_vendored(lock, &dir), ["cudarc-0.19.10"]);
+        std::fs::create_dir_all(dir.join("cudarc-0.19.10")).unwrap();
+        assert!(missing_vendored(lock, &dir).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn cuda_and_unexpected_libraries_fail_the_package() {

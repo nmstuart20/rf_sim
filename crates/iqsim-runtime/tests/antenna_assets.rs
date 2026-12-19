@@ -67,7 +67,7 @@ fn pattern() -> String {
 const SHELTER: &str = "fuselage = { radius = \"1 m\", front = { x = \"40 m\", z = \"-1 m\" }, back = { x = \"35 m\", z = \"-1 m\" } }\n";
 
 fn expect_replay_error(manifest: &Path, what: &str, needle: &str) {
-    match replay(manifest, RunOptions { threads: 1 }) {
+    match replay(manifest, RunOptions::with_threads(1)) {
         Err(RunError::Replay(msg)) => assert!(msg.contains(needle), "{what}: {msg}"),
         other => panic!("{what}: expected a replay rejection, got {other:?}"),
     }

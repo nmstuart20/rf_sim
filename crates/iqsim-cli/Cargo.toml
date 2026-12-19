@@ -14,7 +14,7 @@ path = "src/main.rs"
 # The CUDA render backend (prompt 20). Off by default: the default build and package
 # need no CUDA toolkit or driver. The backend loads the driver at run time and falls
 # back to the CPU backend when none is found.
-cuda = ["dep:iqsim-render-cuda"]
+cuda = ["dep:iqsim-render-cuda", "iqsim-render-cuda/cuda"]
 
 [dependencies]
 iqsim-render-cuda = { workspace = true, optional = true }

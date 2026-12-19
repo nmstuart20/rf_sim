@@ -25,10 +25,12 @@ fn version_flags_report_the_package_version() {
         let output = sim(&[flag]);
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap(),
+        let expected = if cfg!(feature = "cuda") {
+            concat!("sim ", env!("CARGO_PKG_VERSION"), " (features: cuda)\n")
+        } else {
             concat!("sim ", env!("CARGO_PKG_VERSION"), "\n")
-        );
+        };
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
     }
 }
 

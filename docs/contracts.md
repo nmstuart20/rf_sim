@@ -26,6 +26,9 @@ Contents:
 18. Reference scenario, exports and the independent checks
 19. Bounded pipeline and pacing
 20. Libraries and templates
+21. Lint advisories and the dry run
+22. Packaging and replay bundles
+23. CUDA backend
 
 ---
 
@@ -98,7 +101,7 @@ Floating point is allowed only where its rounding is fixed by construction.
 - **Non-finite values:** NaN and ±Inf are rejected at every input validation and at every float → integer boundary (`require_finite_f64`/`require_finite_f32`, `NumericError::NonFinite`). A non-finite value never reaches an accumulator.
 - **Compiler settings (settled, prompt 2):**
   - CPU: the toolchain is pinned (`rust-toolchain.toml`), with no nightly features. Rust never contracts a·b + c into an FMA, even when the target has FMA, and stable Rust has no fast-math flag. `mul_add` is banned by clippy. `-C target-cpu=native` is banned, and the release target is plain `x86_64-unknown-linux-gnu`.
-  - CUDA: `nvcc --fmad=false -ftz=false -prec-div=true -prec-sqrt=true`, never `--use_fast_math`, and no `__f*` fast intrinsics (`__sinf`, `__fdividef`, …). Fatbins are built offline for sm_75 and sm_86 with these flags, and their hashes go in the run manifest.
+  - CUDA: `nvcc --fmad=false -ftz=false -prec-div=true -prec-sqrt=true`, never `--use_fast_math`, and no `__f*` fast intrinsics (`__sinf`, `__fdividef`, …). Fatbins are built offline for sm_75 and sm_86 with these flags, and their hashes go in the run manifest. Implemented in prompt 20 (§23.1): the fatbin also carries compute_86 PTX, and its SHA-256 is `build.cuda.fatbin_sha256`.
 
 ### 1.5 sin/cos, ln, Gaussian
 
@@ -466,7 +469,8 @@ A versioned document written alongside every run. It is never part of consumer-v
 - **Since prompt 15 (resolver 9; manifest, truth schemas unchanged).** The resolved scenario may record `receiver_clocks` (per receiver: entity id, offset, frequency error, drift, random walk, update interval, GPSDO, span, timestamp and LO models), per chain `lo_coupled_uhz` (the coupled LO's f_c), and `network_sinks` (kind, format, endpoint and every transport setting with its default applied). All are omitted when absent, so earlier resolved scenarios serialize unchanged. Output records of network sinks have `path = <configured endpoint>#<stream id>`, the count and SHA-256 that were confirmed (framed: by END_ACK) or sent (VITA-49). Replay re-hashes the same streams. The preview is not an output record. The truth arrivals table gains `render_sample_acquisition_ps` and `render_sample_reported_ps`. Every earlier sample, truth and behavior golden is unchanged.
 - **Since prompt 14 (resolver 8).** The resolved scenario includes `latency_budget_ps` (null selects automatic sizing) and `delivery_timeout_ps`. The actual mode is `offline` or `realtime`. Replay verifies either mode through the unpaced pipeline. The effective queue capacity and wall measurements are in `run/telemetry.json` (§19), outside the manifest, consumer files and deterministic hashes.
 - **Since prompt 17 (resolver 10; manifest and truth schemas unchanged).** Every library item a scenario uses is an asset of kind `library_item`, logical name `<kind dir>/<name>` (e.g. `platforms/generic_transport`), format `iqsim-library/1`, no metadata (§20). The resolved scenario may record `library`: `items` (kind directory, name, byte length, SHA-256, sorted by directory and name; **not** the path, so a bundle with the same bytes resolves to the same scenario) and `expanded_sha256`, the SHA-256 of the canonical JSON of the expanded scenario. It is omitted when no item is used, so other resolved scenarios change only in `resolver_version`. A run that uses the library also writes `run/expanded_scenario.json` (that canonical JSON) and `run/library/<kind dir>/<name>.toml`, a byte copy of every item laid out as a library root. Both are privileged. Every earlier sample, truth and behavior golden is unchanged, and the converted reference scenario keeps its hashes.
-- `backend` (name, threads) and `nondeterministic` (wall-clock start/end, host, render seconds) are excluded from `deterministic_sha256`.
+- **Since prompt 20 (manifest schema unchanged).** `build.features` is `["cuda"]` and `build.cuda` is `{toolkit, fatbin_sha256, architectures}` when the binary was built with the CUDA backend, whichever backend the run used. `backend.name` may be `cuda`, and `backend` may hold `device` and `fallback` (§23.6). Every new field is omitted when absent, so default-build manifests are unchanged.
+- `backend` (name, threads, device, fallback) and `nondeterministic` (wall-clock start/end, host, render seconds) are excluded from `deterministic_sha256`.
 - **Canonical JSON (decided, prompt 6):** "iqsim canonical JSON v1": no whitespace, object keys sorted by UTF-8 bytes, serde_json string escaping, decimal integers and serde_json's shortest round-trip floats (`float_roundtrip` is enabled so parsing gives the same bits back). It is RFC 8785 except for float formatting outside 10⁻⁶..10²¹; exact quantities are integers, so they never reach that difference.
 - **Run directory:** `consumer/<sink>/<stream>.sigmf-{data,meta}` and (since prompt 13) `consumer/knowledge.json` for consumers; `run/manifest.json`, `run/truth.json` and `run/truth/<table>.parquet` are privileged and never under `consumer/`.
 
@@ -576,8 +580,9 @@ iqsim-core ─┬─ iqsim-units ─┬─ iqsim-contracts ─┬─ iqsim-contr
             │               │                   └─ iqsim-runtime     (implements handler traits)
             │               ├─ iqsim-geo ── iqsim-antenna, iqsim-terrain
             │               └─ iqsim-waveform ── iqsim-behavior   (since prompt 12)
-            └─ iqsim-worklist ── iqsim-render ── iqsim-render-cuda
+            └─ iqsim-worklist ── iqsim-render ── iqsim-render-cuda ── (also iqsim-receiver, prompt 20)
 iqsim-cli = runtime + control + hil + scenario + contracts + io + core (wiring and reference consumers)
+            + iqsim-render-cuda with the `cuda` feature
 ```
 
 - **iqsim-core:** TruthTime, SampleIndex, SampleRate, `ClockMap` trait and ideal map, commit-boundary time types, fixed point, sin/cos, Philox, the amplitude scale and headroom proof (§2), tap responses and their identities (§5.1), `NUMERIC_CONTRACT_VERSION`. `libm` is a normal dependency since prompt 5, for the control-plane response math only.
@@ -591,6 +596,7 @@ iqsim-cli = runtime + control + hil + scenario + contracts + io + core (wiring a
 - **SSR and Mode A/C (prompt 12):** the standard pulse layouts, reply code bits and decoder in **iqsim-waveform** (`mode_ac`); `Scan` on an antenna `Installation` in **iqsim-antenna** (`link`); auxiliary antennas, emission channels and the pressure-altitude link query in the **iqsim-behavior** engine, the interrogator and transponder in **iqsim-behavior** (`mode_ac`); resolution, the control-channel scene link and the altitude answer in **iqsim-runtime**. **New internal edge: iqsim-behavior → iqsim-waveform**, so the behavior that decides a reply and the renderer's pulse layout share one table of standard timings (waveform depends only on core and worklist, so no cycle can form). `libm` added to iqsim-behavior (a workspace dependency already) for the SLS margin in dB.
 - **Reference scenario and exports (prompt 13):** the column-table type and the deterministic Parquet writer/reader in **iqsim-io** (`table`; new external dependencies `parquet` without default features, and `bytes`, §18.1); the truth tables and the consumer-knowledge file in **iqsim-runtime** (`exports`); `StreamKind::SurveyError` in **iqsim-core**. The independent checks live in a new workspace member **iqsim-testtools** (`tests/tools`): SigMF reader, pulse detector, Mode A/C decoder, Gillham table, geodesy, knowledge parser and the bistatic estimator, depending only on `libm` and `serde_json`. `cargo xtask deps` requires that it depends on **no** iqsim crate, normal or dev (it must not share code with what it checks); iqsim-runtime and iqsim-cli use it, and iqsim-testkit, as dev-dependencies only.
 - **Receiver clocks and transports (prompt 15):** the oscillator, `OscillatorClockMap`, `SamplingClock`, `ReportedClock` and `StreamKind::ReceiverClock` in **iqsim-core** (`oscillator`); the framed-IQ protocol and the VITA-49 profile codec in **iqsim-contracts** (`iqframe`, `vita49`); the strict framed sender and consumer, the VITA-49 sender and consumer, the preview publisher and subscriber and the GNU Radio bridge in **iqsim-io** (`zmq_framed`, `vita49`, `zmq_preview`, `gr_bridge`), with the new external dependency **`zmq` 0.10** (libzmq built from vendored source by `zeromq-src`, so the C++ toolchain is the only system requirement) initially kept in iqsim-io; clock resolution and the `BlockSink` set in **iqsim-runtime** (`clocks`, `sinks`); `sim receive` and `sim bridge` in **iqsim-cli**. **New internal edges:** iqsim-cli → iqsim-io and iqsim-cli → iqsim-core (both already transitive through the runtime). The independent VITA-49 parser is in iqsim-testtools (`vita49`, no iqsim dependency).
+- **CUDA backend (prompt 20, §23):** kernels, the FFI host module and backend selection in **iqsim-render-cuda**, with the new external dependency **cudarc 0.19** (optional, the `cuda` feature; only dependency `libloading`). **New internal edge: iqsim-render-cuda → iqsim-receiver**, so the device finalizer reads and commits the one `ReceiverChannelState` (receiver depends only on core, units and contracts, so no cycle can form). The runtime still does not depend on the CUDA crate: the CLI passes a `RunBackend` and registers the build identity.
 - **Libraries (prompt 17):** loading, expansion, the multi-file diagnostic span space (`Sources`) and scenario-template instantiation in **iqsim-scenario** (`library`, §20), which now reads library files itself (std only); hashing, the asset records, the run's bundle and bundle replay in **iqsim-runtime**; `sim new` and the template search path in **iqsim-cli**. No new dependency or edge.
 - **iqsim-receiver:** the virtual-receiver chain and the antenna-port conversion (§5.4, §5.5). **iqsim-io:** SigMF and UTC labels (sha2, serde_json). **iqsim-runtime:** scenario resolution, the bounded pipeline and pacer, truth record, manifest and replay (sha2, serde, serde_json, hex, libm; a `build.rs` that only runs `rustc -vV`).
 - **iqsim-contracts:** pure data and pure encode/decode, with no sockets, files or simulation logic (serde, serde_json, sha2, hex since prompt 6). It holds:
@@ -1302,7 +1308,7 @@ Artifacts: `iqsim-<version>-<target>.tar.gz` and, on Linux with `rpmbuild`, `iqs
 
 ### 22.2 Features and native prerequisites
 
-The default build has no CUDA dependency. `iqsim-cli`'s `cuda` feature (off by default) pulls in `iqsim-render-cuda`, and `sim --version` then reads `sim <version> (features: cuda)`. `cargo xtask deps` fails if the default `iqsim-cli` tree contains `iqsim-render-cuda`, or if `--features cuda` does not. The driver is loaded at run time once prompt 20 implements the backend. The run manifest's `build.features` stays empty until then (open question in progress.md).
+The default build has no CUDA dependency. `iqsim-cli`'s `cuda` feature (off by default) pulls in `iqsim-render-cuda` with its own `cuda` feature, and `sim --version` then reads `sim <version> (features: cuda)`. `cargo xtask deps` fails if the default `iqsim-cli` tree contains `iqsim-render-cuda`, or if `--features cuda` does not. Since prompt 20, the CUDA build needs `nvcc` (CUDA 13.x) at build time only. At run time it loads the NVIDIA driver (CUDA 13.0+, R580+) when present and falls back to the CPU backend otherwise. Its manifest's `build.features` is `["cuda"]` (§23.6). Packaging of the CUDA variant is described in §23.7.
 
 Build prerequisites: the pinned toolchain, a C and a C++ compiler and `ar` for the vendored libzmq 4.3.4 (`zeromq-src` compiles it with the `cc` crate: no cmake, autotools, pkg-config or libsodium, so no ZMQ CURVE). `rpmbuild` and `gzip` are needed for packaging. Runtime prerequisites: glibc 2.34 or later (RHEL 9), `libstdc++` and `libgcc_s`; libzmq is static.
 
@@ -1361,3 +1367,121 @@ The layout is a function of the manifest and the recorded root alone. The index 
 4. The re-render, compared output by output with truth and exports (§6). Rendering uses the bundle paths; no path enters a sample, truth or export hash.
 
 Bundle paths are handled as UTF-8 text; a bundle directory whose path is not UTF-8 is refused. A bundle replays only on the build that made the run (§6).
+
+## 23. CUDA backend (prompt 20)
+
+Plan, "Compute backends and scaling", "Time, numerics and determinism", "Receiver model". Code: `crates/iqsim-render-cuda` (`build.rs`, `src/kernels/iqsim.cu`, `src/device.rs`, the FFI module, and `src/lib.rs`), the `ChainConstants`/`ChainHistory`/`commit_external` interface in **iqsim-receiver**, `RunOptions::backend` and `register_cuda_build` in **iqsim-runtime**, `--backend` and `sim backend` in **iqsim-cli**, `cargo xtask gpu-test`, `package --cuda` and `container-test --cuda`.
+
+### 23.1 Build
+
+- The crate's `cuda` feature (off by default; `iqsim-cli/cuda` turns it on) runs `nvcc` from `build.rs`. It looks in `$NVCC`, `$CUDA_HOME/bin`, `$CUDA_PATH/bin`, `/usr/local/cuda/bin` and then `PATH`. Without nvcc the build fails with a message that names the toolkit (CUDA 13.x, tested 13.4.92) and explains that only the build needs it. Without the feature, nvcc is never looked for and the crate only reports `NotBuilt`.
+- The command is `nvcc --fatbin -O3 --fmad=false -ftz=false -prec-div=true -prec-sqrt=true -std=c++17 -Werror all-warnings`, with SASS for sm_75 and sm_86 and compute_86 PTX. There is no `--use_fast_math` and no `__f*` fast intrinsic (§1.4). The PTX holds no `fma.` instruction. The SASS has FFMA only inside the correctly rounded division and square-root sequences, which `-prec-div/-prec-sqrt` define.
+- The fatbin is written to `OUT_DIR` and embedded with `include_bytes!`. Its SHA-256, the `nvcc --version` release line and the flags are compiled in as `build_info()`. The `.cu` file is under `src/`, so the source fingerprint (§6) covers it.
+- **Machine code.** SASS runs on compute capability 7.5 and on 8.6 to 8.9. The compute_86 PTX is JIT-compiled by the driver on 9.0 and later. A device of 7.0, 7.2 or 8.0 has no usable image: opening it fails, and `auto` falls back to the CPU.
+
+### 23.2 Runtime prerequisite and fallback
+
+- The host side uses cudarc 0.19 with `dynamic-loading`. `libcuda.so` is opened at run time, and the binary links no CUDA library, so the §22.1 link check applies to `sim-cuda` unchanged. nvrtc is never loaded.
+- The driver must support CUDA 13.0 or later (`MIN_DRIVER_VERSION` 13000, NVIDIA R580+). No CUDA toolkit is needed at run time.
+- `select(Auto)` opens device 0. When any of the following holds, `auto` uses the CPU backend and records the reason (`Unavailable`), and the CLI logs it on stderr:
+  - no `libcuda` (checked with `is_culib_present` before any call);
+  - a missing driver symbol (caught with `catch_unwind`);
+  - a driver that is too old;
+  - no device (`CUDA_ERROR_NO_DEVICE` counts as zero devices, so `CUDA_VISIBLE_DEVICES=` behaves like a machine without a GPU);
+  - a failure to create the context or load the module.
+- `cuda` and `cuda:N` fail instead (CLI exit status 1). `cpu` never touches the driver.
+
+### 23.3 Kernels (bit-exact ports)
+
+Every kernel follows the iqsim-core code line by line:
+
+- Each 128-bit polynomial cursor jumps once to its thread's chunk start (`C(k,1..3)` binomials, §1.3) and then steps with 128-bit adds.
+- sincos uses the 1024-entry table in `__constant__` memory, uploaded from `iqsim_core::SIN_TABLE`, plus the 24-bit remainder correction (§1.5).
+- `ln` uses the bit-pattern range reduction. Philox4x32-10, `radius_uniform` and Box-Muller follow §1.5.
+- f32 → i64 conversion is `rintf`, then the range check [−2⁶³, 2⁶³), then `__float2ll_rn` (§1.4). Every accumulator add is checked.
+- Pulse edges use edge-table linear interpolation from global memory. Continuous sources use the 6-tap Farrow resampler, with the `FARROW` matrix in `__constant__` memory (§5.3, §5.6).
+- The amplitude polynomial is evaluated by Horner's rule in `x = f32(j)·inv_len`.
+- Pulse trains are narrowed to the pulses whose extent overlaps the thread's chunk, exactly as on the CPU.
+
+Each render thread owns a contiguous chunk of output samples (`chunk_len`, default 32; any value ≥ 1 gives the same sums, up to `u64::MAX`, because threads past ⌈len/chunk⌉ leave before computing their start) and loops over every path. There are no atomics, and integer addition makes the order irrelevant. A thread records its first failure (`Contribution` or `Overflow` at sample k). The host reports the failure of the lowest failing chunk, as the CPU backend does, so with equal chunk lengths the error is identical. A work list is validated (`BlockWorkList::validate`) before anything is uploaded. The C structs mirror the `#[repr(C)]` work-list types, and sizes and offsets are checked on both sides (`static_assert`, and a Rust test with `offset_of!`).
+
+### 23.4 Raw sums, finalization and the runtime
+
+- `render_sums(work)` returns `DeviceSums`: the raw interleaved i64 I/Q accumulators of one work list, resident on the GPU. They hold no noise, gain or any other receiver effect. `download()` copies them to the host, and `upload_sums(acc)` puts a host sum (for example a global reduction of emitter partitions) on the GPU.
+- **Antenna port.** `finalize_port(sums, take, format)` is §5.5 on the device: ci16 is `round_shift(acc, 25)` with the clip error at the first clipping sample, and cf32 is `f32(acc)·2⁻⁴⁰`. It uses no virtual-receiver state.
+- **Virtual receiver.** `finalize_receiver(sums, take, state, block, first, clock)` runs the §5.4 chain on the device. The `ReceiverChannelState` stays the designated finalizer's single owner of the channel's history:
+  - The GPU reads the state's constants and history. It gets gain, noise key and taps, IQ coefficients, decimation taps, AGC, ADC and the output format from `ChainConstants`, and the decimation FIR tail and the AGC gain and power from `ChainHistory`.
+  - It writes the new history and output back through `commit_external`. That call checks block order and gap, history shape, the output's format (the configured `Samples` variant), its first index and its exact component count (2 per output sample). It changes nothing on error.
+  - Blocks therefore continue each other's filter, AGC and LO state: no CUDA chunk or block resets them. CPU (`process`) and GPU blocks may interleave on one state.
+- **The finalization stages:**
+  1. volts = f32(acc)/lsb_per_volt, then the gain.
+  2. Coloured noise: the white Philox samples `n` of the channel's stream, filtered by the noise taps (sum from 0.0 in increasing tap order).
+  3. The LO rotation by the exact modular phase. The host computes it per sample through the `ClockMap` (`lo_phases`) and uploads it as a u64 per sample.
+  4. The IQ imbalance and DC.
+  5. Decimation: the carried tail is joined to the block, and each output is the FIR sum in tap order at the absolute decimation phase.
+  6. AGC: one sequential thread, with Rust `clamp` semantics.
+  7. ADC (ties-even, clip count, then `code << shift` as i16; cf32 = code·2⁻¹⁵), or unquantized `x·inv_fs`.
+- Non-finite values and clips report the first index, as the CPU does.
+- **Order of operations across GPUs.** An emitter partition always yields raw sums (prompt 21 reduces them). The global reduction comes before exactly one finalization, which is one noise and receiver-chain pass and one output conversion. A complete channel may finalize on its owning GPU, so only ci16 or cf32 leaves it.
+- **In the runtime (this prompt).**
+  - `RunOptions::backend` (`RunBackend`: a shared `Backend` plus the manifest record) replaces the per-worker CPU backend.
+  - `CudaBackend` implements `Backend` as the CPU backend does: the device starts from a copy of the caller's accumulator and adds path by path with checked adds. So an overflow of what the caller already holds is reported at the same path and sample, even if a later path would cancel it. On success the result is copied back; on failure the caller's accumulator is unchanged. A driver failure is `RenderError::Device { code }`.
+  - The pipeline's host finalization is unchanged. Device-side finalization is exposed and tested, and prompt 21 schedules it.
+- **CLI.** `--backend auto|cpu|cuda|cuda:N` on `run` and `replay`. The default is `auto`, which in a build without the feature is the CPU, silently. `sim backend [--json]` lists the build, the fatbin, the devices and the default.
+
+### 23.5 Equivalence tests (`cargo xtask gpu-test`)
+
+The task skips with a message when nvcc is missing. Otherwise it runs, with the `cuda` feature:
+
+- clippy and rustdoc with `-D warnings`;
+- `cargo test -p iqsim-render-cuda --release` on every device present (each test skips with a message when there is none);
+- the CLI tests with the feature;
+- a throughput report.
+
+The tests compare bits, never tolerances:
+
+- **Primitives.** sincos on every table cell and 10⁶ random phases. `ln` on the 4095 smallest subnormals and on random positive floats. 750 000 Gaussian pairs at three counter origins, one of them near 2⁶⁴. 20 000 random polynomial jumps and steps, up to the end of `MAX_BLOCK_LEN`. f32 → i64 rounding at ties, at the range limits and on non-finite inputs.
+- **Random work lists.** `IQSIM_GPU_CASES` lists (default 3000), with lengths from 1 to 40 000, made of:
+  - CW, pulse trains with random edge tables, IQ-file windows and partial segments;
+  - phase registers that wrap every sample;
+  - exact rounding ties;
+  - subnormal amplitudes on a 2¹²⁷ scale;
+  - sums near the 2⁶² headroom;
+  - both taps;
+  - CPU thread and chunk counts that differ from the GPU chunk length.
+
+  For each list the raw sums must be equal, and so must both port formats from the device finalizer, compared byte for byte. The `Backend` path must add onto a random existing sum exactly as the CPU does, or fail identically and leave that sum unchanged. A running SHA-256 over all sums must match.
+- **Chunking.** GPU chunk lengths from 1 to `u64::MAX` give the same sums.
+- **Errors.** Overflow, out-of-range contributions and malformed lists give the CPU's error. An overflow of the caller's sum is reported even when a later path cancels it, as on the CPU.
+- **Receiver chains.** Random chains are run over 2–5 consecutive blocks of arbitrary length, which need not be multiples of the decimation factor. The chains combine gain, noise, a free or coupled LO, IQ, decimation, AGC, ADC with ci16/cf32 and unquantized output. The clocks are ideal and a perturbed random-walk oscillator. The checks:
+  - outputs (byte for byte), history (bit for bit), clip totals and errors equal the CPU's at every block;
+  - a state that alternates CPU and GPU blocks matches;
+  - out-of-order blocks, gaps and a bad `take` change nothing.
+- **Port clip.** The first clipping sample is reported.
+
+As a sensitivity check, rebuilding the kernels with `--fmad=true` fails six of these tests, and `-ftz=true` fails two. `compute-sanitizer --tool memcheck` reports no error on the render, chunking, receiver, port and error tests. The ADC stage forms `q·2^shift` with a multiply, because shifting a negative value left is undefined in C++17.
+
+### 23.6 Manifest and build identity
+
+- A binary built with the feature registers its kernels at startup (`iqsim_runtime::register_cuda_build`, since the runtime does not depend on the CUDA crate). Its `build.features` is then `["cuda"]`, and `build.cuda` is `{toolkit, fatbin_sha256, architectures}`.
+- These fields belong to the build, whichever backend a run uses. A run of a CUDA binary therefore replays with that same binary on any backend, `cpu` included, and only there (§6).
+- `backend` gains `device` (the GPU's description) and `fallback` (the `Unavailable` text, when `auto` fell back). Like the rest of `backend`, they are outside every deterministic hash.
+- All new fields are omitted when absent, so default-build manifests serialize as before. The manifest schema stays at 3.
+
+### 23.7 Packaging
+
+- **One package carries both binaries** (user decision, prompt 20). `cargo xtask package --cuda` builds the default `sim`, then builds again with `--features cuda`. It stages that second binary as `bin/sim-cuda` in the same `iqsim-<version>-<target>` tree, tarball and `iqsim` RPM in `<target>/package/`. The spec takes `iqsim_cuda=1` to list `/usr/bin/sim-cuda`. Without `--cuda`, the package is the §22.1 one, unchanged.
+- `sim` must still print exactly `sim <version>`. `sim-cuda` must print `sim <version> (features: cuda)` and pass the §22.1 link check, which forbids linking any CUDA library.
+- `share/iqsim/cuda/iqsim.fatbin` is a copy of `sim-cuda`'s embedded fatbin, kept for audit. Its SHA-256 must equal the one `sim-cuda` reports.
+- `BUILD-INFO.txt` lists the features of each binary and the SHA-256 of `sim-cuda`. It adds the toolkit (marked build-time only), the fatbin hash, the architectures, the nvcc flags and the runtime prerequisite.
+- With `CUDA_VISIBLE_DEVICES=`, the staged `sim-cuda` must fall back, say so, and record the fallback and the CUDA build in its manifest.
+- `sim` and `sim-cuda` are different builds under §6, because their `features` differ. Each replays only its own runs.
+- `cargo xtask container-test --cuda` builds that package on the host, since nvcc is a build-time tool and is not in the builder image. It then installs the RPM on a clean UBI 9 container with no NVIDIA driver and no network, and checks the following:
+  - `sim` is the default build;
+  - `sim-cuda backend` reports no driver;
+  - `sim-cuda run` logs the fallback and records it;
+  - the run replays with `sim-cuda`, and `sim` refuses it;
+  - `--backend cuda` fails;
+  - the quickstart passes with `SIM=sim-cuda`.
+
+  The binaries installed are the ones checked on the host. `rpm -V` verifies them, and `BUILD-INFO` records their hashes.
