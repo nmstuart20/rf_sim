@@ -1033,6 +1033,10 @@ impl Flight {
 }
 
 impl Trajectory for Flight {
+    fn flight(&self) -> Option<&Flight> {
+        Some(self)
+    }
+
     fn state(&self, t: AcqInstant) -> Result<State, GeoError> {
         let k = self.path.eval(t)?;
         let (q, w) = derive(&self.attitude, &k)?;

@@ -83,7 +83,8 @@ fn geo(e: iqsim_geo::GeoError) -> RunError {
 
 /// Every export of a run, sorted by name.
 pub fn run_exports(plan: &RunPlan, run: &PipelineResult) -> Result<Vec<ExportFile>, RunError> {
-    let mut files = truth_tables(plan, run)?;
+    let actual = crate::offline::final_plan(plan, run);
+    let mut files = truth_tables(&actual, run)?;
     let knowledge = consumer_knowledge(plan)?;
     let mut bytes = serde_json::to_vec_pretty(&knowledge).expect("knowledge serializes");
     bytes.push(b'\n');
@@ -592,7 +593,11 @@ pub fn truth_tables(plan: &RunPlan, run: &PipelineResult) -> Result<Vec<ExportFi
                 (
                     "action",
                     str_col(a.iter().map(|x| match x.command.action {
+                        CommandAction::Retire => "remove_entity".into(),
                         CommandAction::SetEnabled(on) => format!("set_enabled={on}"),
+                        CommandAction::Frequency(f) => format!("frequency_uhz={f}"),
+                        CommandAction::Power(bits) => format!("power_w={}", f64::from_bits(bits)),
+                        CommandAction::Squawk(code) => format!("squawk={code:04o}"),
                     })),
                 ),
                 (

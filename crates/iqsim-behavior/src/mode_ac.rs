@@ -293,8 +293,13 @@ impl Behavior for SsrInterrogator {
                 ctx.schedule_after(TruthDuration::from_ps(interval), 0)
             }
             EventKind::Command { action, .. } => {
-                let CommandAction::SetEnabled(on) = *action;
-                self.enabled = on;
+                match *action {
+                    CommandAction::SetEnabled(on) => self.enabled = on,
+                    CommandAction::Retire => self.enabled = false,
+                    CommandAction::Power(bits) => self.config.power_w = f64::from_bits(bits),
+                    CommandAction::Frequency(uhz) => self.config.carrier_uhz = uhz,
+                    CommandAction::Squawk(_) => return Err("squawk requires a transponder".into()),
+                }
                 Ok(())
             }
             EventKind::Reception(_) => Ok(()),
@@ -732,7 +737,7 @@ impl ModeAcTransponder {
     }
 
     fn radiate(&mut self, ctx: &mut Ctx<'_>, id: u64) -> Result<(), String> {
-        let Some(r) = self.planned.remove(&id) else {
+        let Some(mut r) = self.planned.remove(&id) else {
             return Ok(());
         };
         if !self.enabled {
@@ -740,6 +745,12 @@ impl ModeAcTransponder {
             self.counts.disabled += 1;
             self.busy_until = TruthTime::MIN;
             return Ok(());
+        }
+        // Timers are plans. RF parameters and Mode A code are settled at emission.
+        r.spec.power_w = self.config.power_w;
+        r.spec.carrier_uhz = self.config.carrier_uhz;
+        if r.mode == Mode::A {
+            r.spec = self.reply(ctx, Mode::A, ctx.now())?.spec;
         }
         let end = r
             .spec
@@ -795,8 +806,13 @@ impl Behavior for ModeAcTransponder {
                 }
             }
             EventKind::Command { action, .. } => {
-                let CommandAction::SetEnabled(on) = *action;
-                self.enabled = on;
+                match *action {
+                    CommandAction::SetEnabled(on) => self.enabled = on,
+                    CommandAction::Retire => self.enabled = false,
+                    CommandAction::Power(bits) => self.config.power_w = f64::from_bits(bits),
+                    CommandAction::Frequency(uhz) => self.config.carrier_uhz = uhz,
+                    CommandAction::Squawk(code) => self.config.squawk = code,
+                }
                 Ok(())
             }
             EventKind::Start => Ok(()),

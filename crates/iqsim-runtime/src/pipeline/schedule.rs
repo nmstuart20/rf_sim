@@ -251,12 +251,12 @@ impl Trace {
 /// A single-use concurrent run. Admission locks only the commit actor, never
 /// a blocking channel, a render worker, the pacer or a sink.
 pub struct Scheduler<'p> {
-    actor: Mutex<Pipeline<'p>>,
-    admissions: Mutex<Vec<u64>>,
+    pub(super) actor: Mutex<Pipeline<'p>>,
+    pub(super) admissions: Mutex<Vec<u64>>,
     threads: usize,
     started: std::sync::atomic::AtomicBool,
-    pending: AtomicUsize,
-    admitted: Condvar,
+    pub(super) pending: AtomicUsize,
+    pub(super) admitted: Condvar,
 }
 
 fn disconnected() -> RunError {
@@ -283,7 +283,7 @@ impl<'p> Scheduler<'p> {
 
     // Mutex acquisition alone does not guarantee that an already waiting
     // admission beats a producer reacquiring the lock for the next block.
-    fn before_advance(&self) -> MutexGuard<'_, Pipeline<'p>> {
+    pub(super) fn before_advance(&self) -> MutexGuard<'_, Pipeline<'p>> {
         self.admitted
             .wait_while(self.actor.lock().unwrap(), |_| {
                 self.pending.load(Ordering::SeqCst) != 0
@@ -373,15 +373,7 @@ impl<'p> Scheduler<'p> {
         for render in renderers.iter().flatten() {
             for (i, &(index, _)) in plan.channels.iter().enumerate() {
                 let e = &plan.resolved.emitters[index];
-                let edges = e
-                    .pulse
-                    .map(|p| [p.rise_ps, p.fall_ps])
-                    .or_else(|| e.ssr_interrogator.as_ref().map(|p| [p.rise_ps, p.fall_ps]))
-                    .or_else(|| {
-                        e.mode_ac_transponder
-                            .as_ref()
-                            .map(|p| [p.rise_ps, p.fall_ps])
-                    });
+                let edges = super::edge_shapes(e);
                 if let Some(edges) = edges {
                     render.builder.prepare_edges(i, edges)?;
                 }
@@ -393,7 +385,8 @@ impl<'p> Scheduler<'p> {
         let delivery = Delivery::start(sink)?;
 
         let (credits, returned) = sync_channel(depth);
-        let (jobs, requests) = sync_channel::<(u64, Trace, Result<super::Job, RunError>)>(depth);
+        let (jobs, requests) =
+            sync_channel::<(u64, Trace, Result<super::Job<'_>, RunError>)>(depth);
 
         let (done, completions) = sync_channel(depth);
         let (ready, output) = sync_channel(depth);
@@ -454,6 +447,9 @@ impl<'p> Scheduler<'p> {
                     trace.metrics.block = b;
                     let job = {
                         let mut actor = self.before_advance();
+                        if b >= actor.nblocks {
+                            break;
+                        }
                         let job = actor.reserve_block();
                         trace.metrics.commit_boundary_ps = actor.boundary.c().as_ps();
                         job
@@ -493,7 +489,12 @@ impl<'p> Scheduler<'p> {
             // Drop both ends on early return, before the scope joins workers.
             let (credits, output) = (credits, output);
             for b in 0..total {
-                let (mut trace, streams) = output.recv().map_err(|_| disconnected())?;
+                let Ok((mut trace, streams)) = output.recv() else {
+                    if self.actor.lock().unwrap().nblocks == b {
+                        break;
+                    }
+                    return Err(disconnected());
+                };
                 queues[3].fetch_sub(1, Ordering::Relaxed);
                 let block = Arc::new(OutputBlock {
                     number: b,
@@ -520,11 +521,12 @@ impl<'p> Scheduler<'p> {
                 }
                 trace.metrics.queue_depths =
                     std::array::from_fn(|i| queues[i].load(Ordering::Relaxed));
+                self.delivered(&trace.metrics);
                 telemetry.blocks.push(trace.metrics);
                 let _ = credits.send(());
             }
             let (_, result) = delivery.send(
-                total,
+                telemetry.blocks.len() as u64,
                 None,
                 epoch.map(|_| Instant::now() + finalize_timeout),
             )?;

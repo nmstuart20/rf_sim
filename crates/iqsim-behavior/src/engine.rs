@@ -359,6 +359,7 @@ impl From<TimeError> for EngineError {
 }
 
 struct Slot {
+    retired: bool,
     name: String,
     /// The next per-entity event sequence.
     next_seq: u64,
@@ -476,6 +477,7 @@ impl Engine {
         self.entities.insert(
             spec.id,
             Slot {
+                retired: false,
                 name: spec.name,
                 next_seq: 0,
                 antennas: spec.antenna.into_iter().chain(spec.aux_antennas).collect(),
@@ -729,6 +731,9 @@ impl Engine {
         while self.next_state <= t {
             let time = self.next_state;
             for (&entity, slot) in &self.entities {
+                if slot.retired {
+                    continue;
+                }
                 self.truth.states.push(StateRecord {
                     time,
                     entity,
@@ -757,6 +762,28 @@ impl Engine {
                 message: "event for an unknown entity".to_owned(),
             });
         };
+        if slot.retired {
+            return Ok(());
+        }
+        if let EventKind::Command {
+            action: crate::CommandAction::Retire,
+            ingress,
+        } = event.kind
+        {
+            slot.retired = true;
+            // Keep identity for historical truth and retain other listeners'
+            // in-flight receptions. No more events target the retired entity.
+            self.queue.retain(|_, e| e.target != entity);
+            for listeners in self.listeners.values_mut() {
+                listeners.retain(|id| *id != entity);
+            }
+            self.truth.applied.push(AppliedCommand {
+                ingress,
+                time: now,
+                target: entity,
+            });
+            return Ok(());
+        }
         let antennas = slot.antennas.clone();
         let mut ctx = Ctx {
             now,
@@ -927,6 +954,79 @@ impl Engine {
         Ok(())
     }
 
+    /// Re-query outstanding receptions and render windows after a trajectory
+    /// append. No change is installed if any query fails or crosses the horizon.
+    /// The emission, event identity and already processed arrivals stay fixed.
+    pub fn refresh_links(&mut self, links: &dyn LinkQuery) -> Result<(), String> {
+        let query = |e: &Emission, rx, emit_time| {
+            links.query(&LinkRequest {
+                tx: e.antenna,
+                rx,
+                emit_time,
+                carrier_uhz: e.carrier_uhz,
+                power_w: e.power_w,
+            })
+        };
+        let mut events = Vec::new();
+        for (key, event) in &self.queue {
+            let EventKind::Reception(rec) = &event.kind else {
+                continue;
+            };
+            let e = &rec.emission;
+            let report = query(e, self.entities[&event.target].antennas[0], e.time)?;
+            if report.arrival < self.processed {
+                return Err("maneuver would move a reception behind C".into());
+            }
+            events.push((*key, report));
+        }
+        let mut windows = Vec::new();
+        for (k, stored) in self.store.iter().enumerate() {
+            let e = &stored.emission;
+            for (i, r) in self.receivers.iter().enumerate() {
+                let index = e.id.0 as usize * self.receivers.len() + i;
+                let first = query(
+                    e,
+                    r.antenna,
+                    e.time.checked_add(e.extent.0).map_err(|e| e.to_string())?,
+                )?;
+                let last = query(
+                    e,
+                    r.antenna,
+                    e.time.checked_add(e.extent.1).map_err(|e| e.to_string())?,
+                )?;
+                let old = self.truth.arrivals[index];
+                if (old.arrival < self.processed || first.arrival < self.processed)
+                    && (old.arrival != first.arrival || old.delay_s != first.delay_s)
+                {
+                    return Err("maneuver would change a committed arrival".into());
+                }
+                let margin = self.config.window_margin;
+                let lo = sat_sub(
+                    sat_sub(first.arrival, r.lead),
+                    margin
+                        .checked_add(TruthDuration::from_ps(1))
+                        .map_err(|e| e.to_string())?,
+                );
+                let hi = sat_add(sat_add(last.arrival, r.lag), margin);
+                windows.push((k, i, index, first, (lo, hi)));
+            }
+        }
+        for (key, report) in events {
+            let mut event = self.queue.remove(&key).expect("pending reception");
+            event.key.time = report.arrival;
+            if let EventKind::Reception(r) = &mut event.kind {
+                r.link = report;
+            }
+            self.queue.insert(event.key, event);
+        }
+        for (k, i, index, first, window) in windows {
+            self.store[k].windows[i] = window;
+            self.truth.arrivals[index].arrival = first.arrival;
+            self.truth.arrivals[index].delay_s = first.delay_s;
+        }
+        Ok(())
+    }
+
     /// Every emission that can affect receiver `rx` in the receive interval
     /// `[from, to)`, in id order. It fails unless behavior has advanced to
     /// [`Self::horizon`]`(rx, to)`, so no emission can be missing.
@@ -970,6 +1070,7 @@ impl Engine {
     pub fn snapshot(&self) -> Vec<(EntityId, Vec<(&'static str, StateValue)>)> {
         self.entities
             .iter()
+            .filter(|(_, s)| !s.retired)
             .map(|(&e, s)| (e, s.behavior.state()))
             .collect()
     }

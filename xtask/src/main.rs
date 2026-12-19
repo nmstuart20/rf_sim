@@ -16,7 +16,7 @@ Commands:
   ci                  Check formatting, lints, tests, docs, and dependencies
   deps                Check architectural dependency boundaries
   bless [TEST ARGS]   Regenerate golden hashes and show changed goldens
-  schema              Regenerate schema/scenario.schema.json
+  schema              Regenerate scenario and control schemas
   gpu-test            Placeholder for CUDA tests (prompt 20)
   help                Print help";
 
@@ -191,9 +191,24 @@ fn bless(args: &[std::ffi::OsString]) -> TaskResult {
     )
 }
 
-/// Regenerates the checked-in scenario JSON Schema from the Rust types. A test in
-/// iqsim-scenario fails while the checked-in file is stale, so `ci` catches drift.
+/// Generate both schemas. Each owning crate checks its published file in CI.
 fn schema() -> TaskResult {
+    run(
+        "write control schema",
+        cargo()
+            .args([
+                "run",
+                "--quiet",
+                "--offline",
+                "--locked",
+                "-p",
+                "iqsim-contracts",
+                "--example",
+                "write_control_schema",
+                "--",
+            ])
+            .arg(workspace_root().join("docs/control.schema.json")),
+    )?;
     let output = workspace_root().join("schema/scenario.schema.json");
     run(
         "cargo run -p iqsim-scenario --example write_schema",
@@ -212,10 +227,13 @@ fn schema() -> TaskResult {
             .arg(&output),
     )?;
     run(
-        "git status --short schema",
-        Command::new("git")
-            .current_dir(workspace_root())
-            .args(["status", "--short", "schema"]),
+        "git status --short schema docs/control.schema.json",
+        Command::new("git").current_dir(workspace_root()).args([
+            "status",
+            "--short",
+            "schema",
+            "docs/control.schema.json",
+        ]),
     )
 }
 

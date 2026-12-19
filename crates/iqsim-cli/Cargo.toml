@@ -21,6 +21,7 @@ iqsim-core.workspace = true
 hex.workspace = true
 
 [dev-dependencies]
+zmq.workspace = true
 iqsim-testkit.workspace = true
 serde_json.workspace = true
 

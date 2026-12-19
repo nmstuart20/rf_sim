@@ -23,6 +23,7 @@ Commands:
   dry-run                                Check scenario capacity (not yet implemented)
   run --offline <FILE> --out <DIR>       Render a scenario as fast as possible into DIR
   run --realtime <FILE> --out <DIR>      Pace output on the wall clock with hard deadlines
+    [--control ENDPOINT [--telemetry ENDPOINT]]  Wait for a native Start command
   replay <MANIFEST>                      Verify a run's inputs, re-render it and compare
   receive framed <ENDPOINT> --consumer <NAME> [--out <DIR>] [--timeout <SECONDS>]
                                          Reference strict consumer: READY, check, ACK,
@@ -89,6 +90,8 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
         Err(e) => return usage_error(&format!("run: {e}")),
     };
     let mut run = None;
+    let mut control = None;
+    let mut telemetry = None;
     let mut out = None;
     let mut file = None;
     let mut i = 0;
@@ -98,11 +101,20 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
             if run.is_some() {
                 return usage_error("run: choose exactly one pacing mode");
             }
-            run = Some(if a == "--offline" {
-                iqsim_runtime::run_offline
+            run = Some(a == "--realtime");
+        } else if a == "--control" || a == "--telemetry" {
+            let Some(address) = args.get(i + 1).and_then(|x| x.to_str()) else {
+                return usage_error("run: missing endpoint");
+            };
+            let slot = if a == "--control" {
+                &mut control
             } else {
-                iqsim_runtime::run_realtime
-            });
+                &mut telemetry
+            };
+            if slot.replace(address).is_some() {
+                return usage_error("run: duplicate endpoint");
+            }
+            i += 1;
         } else if a == "--out" {
             let Some(dir) = args.get(i + 1) else {
                 return usage_error("run: --out needs a directory");
@@ -122,7 +134,27 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
     let (Some(file), Some(out)) = (file, out) else {
         return usage_error("run: needs a scenario <FILE> and --out <DIR>");
     };
-    match run(file.as_ref(), out.as_ref(), options) {
+    let result = if let Some(address) = control {
+        let mut service = match iqsim_control::Server::bind(address, telemetry) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("sim run: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        iqsim_runtime::run_controlled(file.as_ref(), out.as_ref(), options, run, &mut service)
+    } else {
+        if telemetry.is_some() {
+            return usage_error("run: --telemetry requires --control");
+        }
+        let f = if run {
+            iqsim_runtime::run_realtime
+        } else {
+            iqsim_runtime::run_offline
+        };
+        f(file.as_ref(), out.as_ref(), options)
+    };
+    match result {
         Ok(m) => {
             for w in &m.warnings {
                 eprintln!("warning: {w}");
@@ -143,6 +175,9 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
+            if control.is_some() {
+                eprintln!("sim run: incomplete controlled run");
+            }
             eprintln!("sim run: error: {e}");
             match e {
                 iqsim_runtime::RunError::Underrun { .. } => ExitCode::from(3),

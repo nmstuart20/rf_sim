@@ -102,6 +102,11 @@ impl Span {
 
 /// A platform's motion and attitude as a pure function of time.
 pub trait Trajectory: Send + Sync + fmt::Debug {
+    /// Access the flight plan when this trajectory supports runtime appends.
+    fn flight(&self) -> Option<&Flight> {
+        None
+    }
+
     /// The state at acquisition instant `t` (fractional picoseconds allowed). Outside
     /// [`span`](Self::span) it is [`GeoError::OutsideSpan`].
     fn state(&self, t: AcqInstant) -> Result<State, GeoError>;

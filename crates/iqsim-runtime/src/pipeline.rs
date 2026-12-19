@@ -23,7 +23,10 @@
 //! still take part in the horizons, so the behavior truth does not depend on which
 //! streams have sinks.
 
+mod changes;
+mod control;
 mod schedule;
+pub(crate) use control::Control;
 use schedule::Trace;
 pub use schedule::{
     BlockMetrics, OutputBlock, Pacer, RequiredSink, Scheduler, Telemetry, Unpaced, WallClock,
@@ -102,6 +105,14 @@ pub struct PipelineResult {
     pub receivers: Vec<String>,
     /// Entity names by id.
     pub entities: BTreeMap<u32, String>,
+    /// Reservations drained before finalization.
+    pub blocks: u64,
+    /// Control history, excluding retries and transport diagnostics.
+    pub commands: Vec<serde_json::Value>,
+    /// Final event log identity for a controlled run.
+    pub event_log: Option<iqsim_contracts::EventLogRecord>,
+    /// Flight plans after accepted maneuvers.
+    pub(crate) trajectories: Option<crate::plan::Trajectories>,
     /// The final commit boundary.
     pub commit_boundary: TruthTime,
     /// The final processed behavior horizon.
@@ -111,6 +122,9 @@ pub struct PipelineResult {
 /// The block pipeline of one run (module docs).
 pub struct Pipeline<'p> {
     plan: &'p RunPlan,
+    session: Option<control::Session>,
+    changes: Option<changes::Changes<'p>>,
+    cache: Arc<crate::scene::ResponseCache>,
     engine: Engine,
     boundary: CommitBoundary,
     links: LinkModel,
@@ -142,6 +156,16 @@ fn emission_spec(e: &ResolvedEmitter) -> Option<EmissionSpec> {
     })
 }
 
+fn edge_shapes(e: &ResolvedEmitter) -> Option<[i64; 2]> {
+    e.pulse
+        .map(|p| [p.rise_ps, p.fall_ps])
+        .or_else(|| e.ssr_interrogator.as_ref().map(|p| [p.rise_ps, p.fall_ps]))
+        .or_else(|| {
+            e.mode_ac_transponder
+                .as_ref()
+                .map(|p| [p.rise_ps, p.fall_ps])
+        })
+}
 impl<'p> Pipeline<'p> {
     /// Builds the engine, the link model and every stream's state.
     pub fn new(plan: &'p RunPlan) -> Result<Self, RunError> {
@@ -317,6 +341,7 @@ impl<'p> Pipeline<'p> {
         }
         let mut streams = Vec::with_capacity(plan.streams.len());
         let mut nblocks = 0;
+        let cache = Arc::default();
         let mut renderers = Vec::new();
         for ((s, &(lead, lag)), owner) in plan.streams.iter().zip(&supports).zip(&owners) {
             let res = &s.resolved;
@@ -333,8 +358,14 @@ impl<'p> Pipeline<'p> {
             let render = if let Some(owner) = owner {
                 let blocks = BlockSpec::new(res.block_len).map_err(SceneError::Time)?;
                 Some(Render {
-                    builder: SceneBuilder::new(&s.scene, &s.target, &s.clock, blocks)?
-                        .with_sample_limit(res.sample_count),
+                    builder: SceneBuilder::cached(
+                        s.scene.clone(),
+                        &s.target,
+                        &s.clock,
+                        blocks,
+                        Arc::clone(&cache),
+                    )?
+                    .with_sample_limit(res.sample_count),
                     front: owner.chain.as_ref().map(ReceiverChannelState::front),
                     port: PortConverter::new(s.format),
                 })
@@ -361,6 +392,9 @@ impl<'p> Pipeline<'p> {
         }
         Ok(Self {
             plan,
+            session: None,
+            changes: None,
+            cache,
             engine,
             boundary: CommitBoundary::new(),
             links,
@@ -463,7 +497,8 @@ impl<'p> Pipeline<'p> {
 
     // One atomic reservation for the union of dependencies. Only immutable
     // inputs and the reserved emission snapshots leave the commit actor.
-    fn reserve_block(&mut self) -> Result<Job, RunError> {
+    fn reserve_block(&mut self) -> Result<Job<'p>, RunError> {
+        self.replay_pending()?;
         let b = self.next_block;
         let mut spans = Vec::with_capacity(self.streams.len());
         let (mut render_at, mut until) = if self.streams.is_empty() {
@@ -501,11 +536,13 @@ impl<'p> Pipeline<'p> {
                     .engine
                     .emissions_for(s.rx, from, to)
                     .map_err(RunError::Behavior)?;
-                job.push((i, emissions));
+                let builder = self.changes.as_ref().and_then(|c| c.builders[i].clone());
+                job.push((i, emissions, builder));
             }
         }
         self.engine.retire(render_at);
         self.next_block += 1;
+        self.replay_pending()?;
         Ok(job)
     }
 
@@ -534,6 +571,13 @@ impl<'p> Pipeline<'p> {
             .map(|e| (e.entity_id, e.name.clone()))
             .collect();
         PipelineResult {
+            blocks: self.next_block,
+            commands: self
+                .session
+                .as_ref()
+                .map_or_else(Vec::new, control::Session::truth),
+            event_log: self.session.and_then(|s| s.identity),
+            trajectories: self.changes.map(|c| c.trajectories),
             clipped,
             geometry,
             truth: self.engine.truth().clone(),
@@ -545,16 +589,19 @@ impl<'p> Pipeline<'p> {
     }
 }
 
-type Job = Vec<(usize, Vec<Arc<Emission>>)>;
+type Job<'p> = Vec<(usize, Vec<Arc<Emission>>, Option<Arc<SceneBuilder<'p>>>)>;
 type Work = Vec<(usize, iqsim_worklist::BlockWorkList, BlockLog)>;
 
 // Build source windows in block order. Renderers only receive immutable
 // work lists, so they never compete for a reader or a table cache.
-fn build(renderers: &[Option<Render<'_>>], b: u64, job: Job) -> Result<Work, RunError> {
+fn build(renderers: &[Option<Render<'_>>], b: u64, job: Job<'_>) -> Result<Work, RunError> {
     job.into_iter()
-        .map(|(i, emissions)| {
+        .map(|(i, emissions, builder)| {
             let render = renderers[i].as_ref().expect("active stream");
-            let (work, log) = render.builder.build_block_with(b, &emissions)?;
+            let (work, log) = builder
+                .as_deref()
+                .unwrap_or(&render.builder)
+                .build_block_with(b, &emissions)?;
             Ok((i, work, log))
         })
         .collect()
@@ -609,6 +656,11 @@ fn finalize(
         for p in &log.paths {
             if p.fit.segments.is_empty() {
                 continue;
+            }
+            if p.link >= owner.summaries.len() {
+                owner
+                    .summaries
+                    .resize(p.link + 1, PathFitSummary::default());
             }
             let sum = &mut owner.summaries[p.link];
             sum.blocks += 1;

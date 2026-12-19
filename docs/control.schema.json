@@ -1,0 +1,692 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Envelope",
+  "description": "A single JSON frame.",
+  "type": "object",
+  "properties": {
+    "client_session_id": {
+      "description": "Stable across reconnects and unique per client session.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1
+    },
+    "id": {
+      "description": "Request identifier, echoed in the response.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1
+    },
+    "schema_version": {
+      "description": "Must be 1.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1
+    }
+  },
+  "oneOf": [
+    {
+      "description": "Submit a command.",
+      "type": "object",
+      "properties": {
+        "msg_type": {
+          "type": "string",
+          "const": "command"
+        },
+        "payload": {
+          "$ref": "#/$defs/Command"
+        }
+      },
+      "required": [
+        "msg_type",
+        "payload"
+      ]
+    },
+    {
+      "description": "Read current state and optionally recover an acknowledgement.",
+      "type": "object",
+      "properties": {
+        "msg_type": {
+          "type": "string",
+          "const": "status"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "command_id": {
+              "description": "Command ID in this session.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "msg_type",
+        "payload"
+      ]
+    },
+    {
+      "description": "Durable outcome.",
+      "type": "object",
+      "properties": {
+        "msg_type": {
+          "type": "string",
+          "const": "ack"
+        },
+        "payload": {
+          "$ref": "#/$defs/Ack"
+        }
+      },
+      "required": [
+        "msg_type",
+        "payload"
+      ]
+    },
+    {
+      "description": "Complete state after a status query.",
+      "type": "object",
+      "properties": {
+        "msg_type": {
+          "type": "string",
+          "const": "snapshot"
+        },
+        "payload": {
+          "$ref": "#/$defs/Snapshot"
+        }
+      },
+      "required": [
+        "msg_type",
+        "payload"
+      ]
+    },
+    {
+      "description": "Best effort operator broadcast.",
+      "type": "object",
+      "properties": {
+        "msg_type": {
+          "type": "string",
+          "const": "telemetry"
+        },
+        "payload": {
+          "$ref": "#/$defs/Snapshot"
+        }
+      },
+      "required": [
+        "msg_type",
+        "payload"
+      ]
+    },
+    {
+      "description": "Invalid frame or unavailable service.",
+      "type": "object",
+      "properties": {
+        "msg_type": {
+          "type": "string",
+          "const": "error"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "Reason.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "message"
+          ]
+        }
+      },
+      "required": [
+        "msg_type",
+        "payload"
+      ]
+    }
+  ],
+  "required": [
+    "schema_version",
+    "client_session_id",
+    "id"
+  ],
+  "unevaluatedProperties": false,
+  "$defs": {
+    "Ack": {
+      "description": "Original outcome returned unchanged on retry.",
+      "type": "object",
+      "properties": {
+        "effective_ps": {
+          "description": "Effective time of the request.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "final_output": {
+          "description": "Stop only, exclusive sample indices after draining.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "ingress": {
+          "description": "Unique command number.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rejection": {
+          "description": "Null for acceptance, otherwise the rejection reason.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ingress",
+        "effective_ps",
+        "final_output"
+      ]
+    },
+    "Action": {
+      "description": "Changes at an exclusive boundary. Entity names refer to emitters.",
+      "oneOf": [
+        {
+          "description": "Start the prepared run at epoch zero.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "start"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Close admission and drain committed blocks.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stop"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Append a flight primitive.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "maneuver"
+            },
+            "platform": {
+              "description": "Moving platform.",
+              "type": "string"
+            },
+            "primitive": {
+              "description": "Replacement plan from the effective time.",
+              "$ref": "#/$defs/Maneuver"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "platform",
+            "primitive"
+          ]
+        },
+        {
+          "description": "Add an isotropic CW emitter on an existing platform.",
+          "type": "object",
+          "properties": {
+            "frequency_uhz": {
+              "description": "Carrier in microhertz.",
+              "type": "integer",
+              "format": "int64"
+            },
+            "kind": {
+              "type": "string",
+              "const": "add_entity"
+            },
+            "name": {
+              "description": "Unique emitter name.",
+              "type": "string"
+            },
+            "platform": {
+              "description": "Existing platform.",
+              "type": "string"
+            },
+            "power_w": {
+              "description": "Transmit power in watts.",
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name",
+            "platform",
+            "frequency_uhz",
+            "power_w"
+          ]
+        },
+        {
+          "description": "Inject a narrowband CW jammer or band-limited Gaussian source.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "inject"
+            },
+            "noise_rate_hz": {
+              "description": "Noise sample rate in Hz. Omit for a tone.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "default": null,
+              "minimum": 0
+            },
+            "source": {
+              "description": "Emitter configuration.",
+              "$ref": "#/$defs/Source"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "source"
+          ]
+        },
+        {
+          "description": "Retire a named emitter for the remainder of the run.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "remove_entity"
+            },
+            "target": {
+              "description": "Emitter name.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target"
+          ]
+        },
+        {
+          "description": "Resume future emissions.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "enable"
+            },
+            "target": {
+              "description": "Emitter name.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target"
+          ]
+        },
+        {
+          "description": "Suppress future emissions.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "disable"
+            },
+            "target": {
+              "description": "Emitter name.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target"
+          ]
+        },
+        {
+          "description": "Change a single parameter atomically.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            },
+            "parameter": {
+              "description": "New value.",
+              "$ref": "#/$defs/Parameter"
+            },
+            "target": {
+              "description": "Emitter name.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "parameter"
+          ]
+        }
+      ]
+    },
+    "Command": {
+      "description": "One time-tagged operator action.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "Change to perform.",
+          "$ref": "#/$defs/Action"
+        },
+        "requested_ps": {
+          "description": "Requested truth time.",
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requested_ps",
+        "action"
+      ]
+    },
+    "Maneuver": {
+      "description": "One flight primitive using SI units or degrees.",
+      "oneOf": [
+        {
+          "description": "Change true airspeed in metres per second.",
+          "type": "object",
+          "properties": {
+            "speed_mps": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "speed_mps"
+          ]
+        },
+        {
+          "description": "Turn to a heading in degrees.",
+          "type": "object",
+          "properties": {
+            "turn": {
+              "type": "object",
+              "properties": {
+                "bank_deg": {
+                  "description": "Bank magnitude.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "heading_deg": {
+                  "description": "Heading relative to north.",
+                  "type": "number",
+                  "format": "double"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "heading_deg",
+                "bank_deg"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "turn"
+          ]
+        },
+        {
+          "description": "Continue straight and level for the given picoseconds.",
+          "type": "object",
+          "properties": {
+            "straight_ps": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "straight_ps"
+          ]
+        }
+      ]
+    },
+    "Parameter": {
+      "description": "Mutable emitter parameters.",
+      "oneOf": [
+        {
+          "description": "Four octal digits.",
+          "type": "object",
+          "properties": {
+            "squawk": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "squawk"
+          ]
+        },
+        {
+          "description": "Primary channel watts.",
+          "type": "object",
+          "properties": {
+            "power_w": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "power_w"
+          ]
+        },
+        {
+          "description": "Carrier in microhertz.",
+          "type": "object",
+          "properties": {
+            "frequency_uhz": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "frequency_uhz"
+          ]
+        }
+      ]
+    },
+    "Snapshot": {
+      "description": "Complete operator state. Never forwarded to IQ consumers.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "Recovered acknowledgement if requested and known.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ack"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "command_delay_ps": {
+          "description": "Latest command delay.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "commit_ps": {
+          "description": "Exclusive dependency boundary.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "delivered_blocks": {
+          "description": "Required blocks delivered.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "delivery_margin_ns": {
+          "description": "Latest delivery margin.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "entities": {
+          "description": "Current per-emitter state.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "final_output": {
+          "description": "Exclusive output indices when known.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "links": {
+          "description": "Latest received power in watts by transmitter and listener.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "processed_ps": {
+          "description": "Processed behavior horizon.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "render": {
+          "description": "Ordered render indices.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "render_margin_ns": {
+          "description": "Latest readiness margin.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reply_failures": {
+          "description": "Failed command reply sends.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sequence": {
+          "description": "Sequence of the last published snapshot.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "description": "Waiting, running, draining, finished or incomplete.",
+          "type": "string"
+        },
+        "underruns": {
+          "description": "Missed readiness deadlines.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "state",
+        "commit_ps",
+        "processed_ps",
+        "render",
+        "delivered_blocks",
+        "underruns",
+        "reply_failures",
+        "entities",
+        "links",
+        "final_output"
+      ]
+    },
+    "Source": {
+      "description": "Emitter on a platform origin.",
+      "type": "object",
+      "properties": {
+        "frequency_uhz": {
+          "description": "Carrier in microhertz.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "name": {
+          "description": "Unique emitter name.",
+          "type": "string"
+        },
+        "platform": {
+          "description": "Existing platform.",
+          "type": "string"
+        },
+        "power_w": {
+          "description": "Transmit power in watts.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "platform",
+        "frequency_uhz",
+        "power_w"
+      ]
+    }
+  }
+}

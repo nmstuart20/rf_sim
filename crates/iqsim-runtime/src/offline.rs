@@ -6,6 +6,7 @@
 //! <out>/consumer/<sink>/<stream>.sigmf-data   consumer-visible recordings
 //! <out>/consumer/<sink>/<stream>.sigmf-meta
 //! <out>/run/manifest.json                      privileged: run manifest
+//! <out>/run/events.jsonl                       privileged: controlled runs only
 //! <out>/run/truth.json                         privileged: canonical truth record
 //! ```
 //!
@@ -26,8 +27,8 @@
 //!
 //! [`replay`] checks, before rendering anything: the manifest schema, the numeric
 //! contract version, the build identity, the scenario file hash, the resolved-scenario
-//! hash, every asset and the absence of an event log (live commands arrive in prompt
-//! 16). It then re-renders and requires every output's count and SHA-256 and the truth
+//! hash, every asset and the complete journal for controlled runs.
+//! It then re-renders and requires every output's count and SHA-256 and the truth
 //! hash to match.
 
 use std::collections::BTreeMap;
@@ -53,7 +54,7 @@ use iqsim_render::RenderError;
 use serde_json::{Value, json};
 
 use crate::geometry::{PathGeometry, Residuals};
-use crate::pipeline::{Pacer, PipelineResult, Scheduler, Telemetry, Unpaced, WallClock};
+use crate::pipeline::{Control, Pacer, PipelineResult, Scheduler, Telemetry, Unpaced, WallClock};
 use crate::plan::{
     ResolveError, ResolvedGeoid, ResolvedScenario, RunPlan, StreamPlan, resolution_warnings,
     resolve,
@@ -447,15 +448,19 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
             links.push(link);
         }
     }
-    Ok(json!({
+    let mut record = json!({
         "truth_schema_version": TRUTH_SCHEMA_VERSION,
         "streams": streams,
         "links": links,
         "behavior": behavior_record(plan, run)?,
-    }))
+    });
+    if !run.commands.is_empty() {
+        record["control"] = json!(run.commands);
+    }
+    Ok(record)
 }
 
-fn state_value(v: StateValue) -> Value {
+pub(crate) fn state_value(v: StateValue) -> Value {
     match v {
         StateValue::Bool(b) => json!(b),
         StateValue::UInt(u) => json!(u),
@@ -567,7 +572,11 @@ pub fn behavior_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, Ru
                 "effective_ps": a.effective.as_ps(),
                 "target": name(a.command.target),
                 "action": match a.command.action {
+                    CommandAction::Retire=>json!({"remove_entity":true}),
                     CommandAction::SetEnabled(on) => json!({ "set_enabled": on }),
+                    CommandAction::Frequency(f)=>json!({"frequency_uhz":f}),
+                    CommandAction::Power(bits)=>json!({"power_w":f64::from_bits(bits)}),
+                    CommandAction::Squawk(code)=>json!({"squawk":format!("{code:04o}")}),
                 },
                 "outcome": match &a.outcome {
                     Outcome::Accepted => json!("accepted"),
@@ -635,6 +644,7 @@ fn render_all(
     pacer: &mut dyn Pacer,
     mut make_sink: impl FnMut(SinkSpec<'_>) -> Result<Box<dyn BlockSink>, RunError>,
     preview: bool,
+    control: Control<'_>,
 ) -> Result<(Vec<OutputRecord>, PipelineResult, Telemetry), RunError> {
     let scheduler = Scheduler::new(plan, options.threads.max(1))?;
     let network = |name: &str| plan.resolved.network_sinks.iter().find(|k| k.name == name);
@@ -669,8 +679,10 @@ fn render_all(
         Some((tx, p)) => (Some(tx), Some(p)),
         None => (None, None),
     };
-    let (recordings, mut telemetry) = scheduler.run(pacer, Sinks { sinks }, tx)?;
+    let (recordings, mut telemetry) =
+        scheduler.controlled(control, || scheduler.run(pacer, Sinks { sinks }, tx))?;
     telemetry.preview_publisher_drops = preview.map_or(0, Preview::join);
+    scheduler.control_metrics(&mut telemetry);
     let run = scheduler.finish();
     let mut outputs = Vec::new();
     for (i, s) in plan.streams.iter().enumerate() {
@@ -897,7 +909,7 @@ pub fn run_offline(
     out: &Path,
     options: RunOptions,
 ) -> Result<RunManifest, RunError> {
-    record(scenario, out, options, "offline", &mut Unpaced)
+    record(scenario, out, options, "offline", &mut Unpaced, None)
 }
 
 /// Record a wall-clock paced run. Late blocks and required delivery timeouts
@@ -907,7 +919,67 @@ pub fn run_realtime(
     out: &Path,
     options: RunOptions,
 ) -> Result<RunManifest, RunError> {
-    record(scenario, out, options, "realtime", &mut WallClock)
+    record(scenario, out, options, "realtime", &mut WallClock, None)
+}
+
+/// Record a run under an operator service. The scheduler waits for Start.
+pub fn run_controlled(
+    scenario: &Path,
+    out: &Path,
+    options: RunOptions,
+    realtime: bool,
+    service: &mut dyn iqsim_contracts::control::ControlService,
+) -> Result<RunManifest, RunError> {
+    if realtime {
+        record(
+            scenario,
+            out,
+            options,
+            "realtime",
+            &mut WallClock,
+            Some(service),
+        )
+    } else {
+        record(
+            scenario,
+            out,
+            options,
+            "offline",
+            &mut Unpaced,
+            Some(service),
+        )
+    }
+}
+
+// Keep the original resolved inputs in the manifest and consumer knowledge.
+// Privileged truth follows the actual flight plans and drained output prefix.
+pub(crate) fn final_plan<'a>(
+    plan: &'a RunPlan,
+    run: &PipelineResult,
+) -> std::borrow::Cow<'a, RunPlan> {
+    if run.commands.is_empty() {
+        return std::borrow::Cow::Borrowed(plan);
+    }
+    let mut result = plan.clone();
+    let r = &mut result.resolved;
+    r.duration_ps = r
+        .duration_ps
+        .min((run.blocks as i64).saturating_mul(r.block_ps));
+    if let Some(ts) = &run.trajectories {
+        r.trajectories = ts.clone();
+        for (i, e) in result.emitters.iter_mut().enumerate() {
+            e.trajectory = ts.0[&r.emitters[result.channels[i].0].platform].clone();
+        }
+    }
+    for s in &mut result.streams {
+        s.scene.emitters.clone_from(&result.emitters);
+        s.scene.receiver = r.trajectories.0[&s.resolved.platform].clone();
+        s.resolved.sample_count = s
+            .resolved
+            .sample_count
+            .min(run.blocks.saturating_mul(s.resolved.block_len));
+    }
+    std::borrow::Cow::Owned(result)
 }
 
 fn record(
@@ -916,6 +988,7 @@ fn record(
     options: RunOptions,
     mode: &str,
     pacer: &mut dyn Pacer,
+    service: Option<&mut dyn iqsim_contracts::control::ControlService>,
 ) -> Result<RunManifest, RunError> {
     let start_ms = unix_ms();
     let started = Instant::now();
@@ -963,6 +1036,7 @@ fn record(
             Some(k) => Ok(Box::new(VitaSink::start(k, spec.streams)?) as Box<dyn BlockSink>),
         },
         true,
+        service.map_or(Control::None, |service| Control::Live(&run_dir, service)),
     )?;
 
     let telemetry_path = run_dir.join("telemetry.json");
@@ -971,7 +1045,8 @@ fn record(
         serde_json::to_vec(&telemetry).expect("telemetry serializes"),
     )
     .map_err(|e| io_err(&telemetry_path, e))?;
-    let truth = canonical_json(&truth_record(&plan, &run)?);
+    let actual = final_plan(&plan, &run);
+    let truth = canonical_json(&truth_record(&actual, &run)?);
     let truth_path = run_dir.join("truth.json");
     fs::write(&truth_path, &truth).map_err(|e| io_err(&truth_path, e))?;
     let exports = crate::exports::run_exports(&plan, &run)?;
@@ -1000,7 +1075,7 @@ fn record(
         duration_ps: plan.resolved.duration_ps,
         assets: asset_registry(&plan.resolved)?.records(),
         warnings: resolution_warnings(&plan.resolved),
-        event_log: None,
+        event_log: run.event_log.clone(),
         outputs,
         truth: TruthRecord {
             path: "run/truth.json".to_owned(),
@@ -1038,6 +1113,11 @@ pub struct ReplayReport {
 /// Checks a run manifest's inputs, re-renders the run and compares every output and
 /// the truth record. Nothing is rendered unless every input check passes.
 pub fn replay(manifest_path: &Path, options: RunOptions) -> Result<ReplayReport, RunError> {
+    if !manifest_path.exists() && manifest_path.with_file_name("events.jsonl").exists() {
+        return Err(RunError::Replay(
+            "incomplete controlled run, missing manifest".into(),
+        ));
+    }
     let text = fs::read_to_string(manifest_path).map_err(|e| io_err(manifest_path, e))?;
     let m = RunManifest::from_json(&text).map_err(RunError::Replay)?;
     if m.numeric_contract_version != NUMERIC_CONTRACT_VERSION {
@@ -1056,9 +1136,10 @@ pub fn replay(manifest_path: &Path, options: RunOptions) -> Result<ReplayReport,
     if !matches!(m.run_mode.as_str(), "offline" | "realtime") {
         return Err(RunError::Replay(format!("unknown run mode {}", m.run_mode)));
     }
-    if m.event_log.is_some() {
+    let dir = manifest_path.parent().unwrap_or(Path::new("."));
+    if m.event_log.is_none() && dir.join("events.jsonl").exists() {
         return Err(RunError::Replay(
-            "runs with live commands need event-log replay (prompt 16)".to_owned(),
+            "event-log replay: missing log identity".into(),
         ));
     }
     let source = Path::new(&m.scenario.source_path);
@@ -1145,6 +1226,9 @@ pub fn replay(manifest_path: &Path, options: RunOptions) -> Result<ReplayReport,
             }) as Box<dyn BlockSink>)
         },
         false,
+        m.event_log
+            .as_ref()
+            .map_or(Control::None, |e| Control::Replay(dir, e)),
     )?;
     if outputs != m.outputs {
         let which = outputs
@@ -1156,7 +1240,8 @@ pub fn replay(manifest_path: &Path, options: RunOptions) -> Result<ReplayReport,
             });
         return Err(RunError::Replay(format!("{which} re-rendered differently")));
     }
-    let truth = canonical_json(&truth_record(&plan, &run)?);
+    let actual = final_plan(&plan, &run);
+    let truth = canonical_json(&truth_record(&actual, &run)?);
     if sha256_hex(&truth) != m.truth.sha256 {
         return Err(RunError::Replay("the truth record differs".to_owned()));
     }

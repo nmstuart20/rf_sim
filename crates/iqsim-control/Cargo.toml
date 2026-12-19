@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 iqsim-core.workspace = true
 iqsim-contracts.workspace = true
+zmq.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

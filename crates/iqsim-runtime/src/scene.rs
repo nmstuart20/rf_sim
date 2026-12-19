@@ -149,7 +149,7 @@ pub enum StaticWaveform {
     },
     /// Emissions scheduled by the behavior engine for this entity, handed to each
     /// block by [`SceneBuilder::build_block_with`] (prompt 11). Each emission keeps
-    /// its own carrier and power; the carrier must be the emitter's, and the power
+    /// its own carrier and power. A retune creates a new carrier epoch. The power
     /// scales the pulse amplitudes by `√(P_emission / P_emitter)`.
     Scheduled {
         /// The emitting entity's id.
@@ -412,7 +412,9 @@ struct Link {
     /// The antennas; `None` when both ends are the isotropic platform origin without
     /// an airframe (the gain is exactly 1).
     antennas: Option<LinkAntennas>,
-    /// Effective parameter changes (none are produced yet).
+    /// Original channel and half-open emission epoch for an operator-controlled link.
+    epoch: Option<(usize, TruthTime, TruthTime)>,
+    /// Effective parameter changes.
     boundaries: Vec<Boundary>,
     carrier_uhz: i64,
     /// Amplitude × range, V·m.
@@ -456,6 +458,15 @@ pub struct BlockLog {
     pub paths: Vec<PathLog>,
 }
 
+/// Immutable response data shared across scene revisions. Keys include the tap.
+#[derive(Default)]
+pub(crate) struct ResponseCache {
+    /// Edge tables built so far, by key (built when a segment first needs them).
+    tables: Mutex<BTreeMap<EdgeTableKey, Arc<BuiltEdgeTable>>>,
+    /// Resampling kernels built so far, by key.
+    kernels: Mutex<BTreeMap<ResampleKey, Arc<ResampleKernel>>>,
+}
+
 /// Builds work lists for one target of a [`Scene`].
 pub struct SceneBuilder<'c> {
     response: TapResponse,
@@ -467,10 +478,7 @@ pub struct SceneBuilder<'c> {
     blocks: BlockSpec,
     /// Doppler tolerance of the target response (pulses and continuous sources).
     doppler_tol_hz: f64,
-    /// Edge tables built so far, by key (built when a segment first needs them).
-    tables: Mutex<BTreeMap<EdgeTableKey, Arc<BuiltEdgeTable>>>,
-    /// Resampling kernels built so far, by key.
-    kernels: Mutex<BTreeMap<ResampleKey, Arc<ResampleKernel>>>,
+    cache: Arc<ResponseCache>,
     links: Vec<Link>,
     /// Samples the run keeps in total, if known: a final partial block is checked
     /// against the `stop` policy only up to it.
@@ -545,7 +553,16 @@ impl<'c> SceneBuilder<'c> {
         clock: &'c (dyn ClockMap + Sync),
         blocks: BlockSpec,
     ) -> Result<Self, SceneError> {
-        let scene: Scene = scene.into();
+        Self::cached(scene.into(), target, clock, blocks, Arc::default())
+    }
+
+    pub(crate) fn cached(
+        scene: Scene,
+        target: &StaticTarget,
+        clock: &'c (dyn ClockMap + Sync),
+        blocks: BlockSpec,
+        cache: Arc<ResponseCache>,
+    ) -> Result<Self, SceneError> {
         let response =
             TapResponse::new(target.kind, target.response, target.rate, target.center_uhz)?;
         let scale = TargetScale::new(target.full_scale_volts)?;
@@ -648,6 +665,7 @@ impl<'c> SceneBuilder<'c> {
             links.push(Link {
                 geometry: PathGeometry { rx: rx_traj, tx },
                 antennas,
+                epoch: None,
                 boundaries: Vec::new(),
                 carrier_uhz: e.carrier_uhz,
                 volts_m,
@@ -666,8 +684,7 @@ impl<'c> SceneBuilder<'c> {
             cull_threshold_lsb: target.cull_threshold_lsb,
             clock,
             blocks,
-            tables: Mutex::new(BTreeMap::new()),
-            kernels: Mutex::new(BTreeMap::new()),
+            cache,
             links,
             sample_limit: None,
         };
@@ -686,6 +703,29 @@ impl<'c> SceneBuilder<'c> {
             }
         }
         Ok(builder)
+    }
+
+    /// Bind each prepared path to its lifetime in transmitter time. Scheduled
+    /// pulses select by emission, so even a long train straddling a retune is intact.
+    pub(crate) fn set_epoch(
+        &mut self,
+        index: usize,
+        channel: usize,
+        from: TruthTime,
+        to: TruthTime,
+    ) {
+        let link = &mut self.links[index];
+        link.epoch = Some((channel, from, to));
+        if !matches!(link.wave, LinkWave::Scheduled { .. }) {
+            for at in [from, to] {
+                if at != TruthTime::MIN && at != TruthTime::MAX {
+                    link.boundaries.push(Boundary {
+                        at,
+                        side: crate::geometry::BoundarySide::Emit,
+                    });
+                }
+            }
+        }
     }
 
     /// Prepare scheduled edge shapes known at resolution, before starting the pacer.
@@ -716,15 +756,16 @@ impl<'c> SceneBuilder<'c> {
             shape: EdgeShape::Linear { rise_ps },
             offset_uhz,
         };
-        let mut cache = self
-            .tables
+        let cache = &self.cache.tables;
+        let current = cache
             .lock()
             .map_err(|_| ContinuousError::Source("table cache lock poisoned".to_owned()))?;
-        if let Some(t) = cache.get(&key) {
+        if let Some(t) = current.get(&key) {
             return Ok((key, Arc::clone(t)));
         }
+        drop(current);
         let t = Arc::new(build_edge_table(&self.response, key.shape, offset_uhz)?);
-        cache.insert(key, Arc::clone(&t));
+        cache.lock().unwrap().insert(key, Arc::clone(&t));
         Ok((key, t))
     }
 
@@ -739,15 +780,16 @@ impl<'c> SceneBuilder<'c> {
             target: self.response.id(),
             offset_uhz,
         };
-        let mut cache = self
-            .kernels
+        let cache = &self.cache.kernels;
+        let current = cache
             .lock()
             .map_err(|_| ContinuousError::Source("kernel cache lock poisoned".to_owned()))?;
-        if let Some(k) = cache.get(&key) {
+        if let Some(k) = current.get(&key) {
             return Ok(Arc::clone(k));
         }
+        drop(current);
         let k = Arc::new(ResampleKernel::build(phi, &self.response, offset_uhz)?);
-        cache.insert(key, Arc::clone(&k));
+        cache.lock().unwrap().insert(key, Arc::clone(&k));
         Ok(k)
     }
 
@@ -891,7 +933,13 @@ impl<'c> SceneBuilder<'c> {
                 } => {
                     let mine: Vec<&Arc<Emission>> = emissions
                         .iter()
-                        .filter(|e| e.emitter.0 == *entity && e.channel == *channel)
+                        .filter(|e| {
+                            e.emitter.0 == *entity
+                                && e.channel == *channel
+                                && link
+                                    .epoch
+                                    .is_none_or(|(_, lo, hi)| lo <= e.time && e.time < hi)
+                        })
                         .collect();
                     if mine.is_empty() {
                         None
@@ -977,7 +1025,7 @@ impl<'c> SceneBuilder<'c> {
                 continue;
             }
             let origin = waves[i].as_ref().map(|w| w.origin);
-            let fit =
+            let mut fit =
                 fit_path(&self.model(link, origin), self.clock, n0, len).map_err(|error| {
                     SceneError::Fit {
                         index: i,
@@ -985,6 +1033,19 @@ impl<'c> SceneBuilder<'c> {
                         error,
                     }
                 })?;
+            if let Some((_, lo, hi)) = link.epoch
+                && !link.boundaries.is_empty()
+            {
+                let mut active = Vec::new();
+                for seg in fit.segments {
+                    let t = self.clock.instant(n0.checked_add(seg.first)?)?;
+                    let emitted = link.geometry.at(t)?.tx.instant.ps();
+                    if lo <= emitted && emitted < hi {
+                        active.push(seg);
+                    }
+                }
+                fit.segments = active;
+            }
             fits.push(fit);
         }
 
@@ -1186,7 +1247,10 @@ impl<'c> SceneBuilder<'c> {
             paths: fits
                 .into_iter()
                 .enumerate()
-                .map(|(link, fit)| PathLog { link, fit })
+                .map(|(link, fit)| PathLog {
+                    link: self.links[link].epoch.map_or(link, |x| x.0),
+                    fit,
+                })
                 .collect(),
         };
         Ok((work, log))
@@ -1228,10 +1292,11 @@ impl<'c> SceneBuilder<'c> {
             };
             // `stop`: the exact retarded coordinate of the last kept sample (review
             // fix: the fitted one can fall short by up to the fit residual).
-            if keep > 0 {
+            if let Some(last) = fits[i].segments.iter().rev().find(|seg| seg.first < keep) {
+                let end = keep.min(last.first + last.len);
                 let w = self
                     .model(link, None)
-                    .exact_coord(self.clock, n0.checked_add(keep - 1)?)
+                    .exact_coord(self.clock, n0.checked_add(end - 1)?)
                     .map_err(|error| SceneError::Fit {
                         index: i,
                         block: b,

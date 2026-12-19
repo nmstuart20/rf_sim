@@ -366,6 +366,7 @@ dependencies = [
  "iqsim-scenario",
  "iqsim-testkit",
  "serde_json",
+ "zmq",
 ]
 
 [[package]]
@@ -375,6 +376,7 @@ dependencies = [
  "hex",
  "iqsim-core",
  "iqsim-units",
+ "schemars",
  "serde",
  "serde_json",
  "sha2",
@@ -386,6 +388,8 @@ version = "0.1.0"
 dependencies = [
  "iqsim-contracts",
  "iqsim-core",
+ "serde_json",
+ "zmq",
 ]
 
 [[package]]

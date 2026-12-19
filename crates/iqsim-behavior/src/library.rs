@@ -76,8 +76,13 @@ impl Behavior for Periodic {
                 ctx.schedule_after(self.interval, 0)
             }
             EventKind::Command { action, .. } => {
-                let CommandAction::SetEnabled(on) = *action;
-                self.enabled = on;
+                match *action {
+                    CommandAction::SetEnabled(on) => self.enabled = on,
+                    CommandAction::Retire => self.enabled = false,
+                    CommandAction::Power(bits) => self.waveform.power_w = f64::from_bits(bits),
+                    CommandAction::Frequency(uhz) => self.waveform.carrier_uhz = uhz,
+                    CommandAction::Squawk(_) => return Err("squawk requires a transponder".into()),
+                }
                 Ok(())
             }
             EventKind::Reception(_) => Ok(()),
@@ -183,8 +188,13 @@ impl Behavior for Responder {
                 Ok(())
             }
             EventKind::Command { action, .. } => {
-                let CommandAction::SetEnabled(on) = *action;
-                self.enabled = on;
+                match *action {
+                    CommandAction::SetEnabled(on) => self.enabled = on,
+                    CommandAction::Retire => self.enabled = false,
+                    CommandAction::Power(bits) => self.waveform.power_w = f64::from_bits(bits),
+                    CommandAction::Frequency(uhz) => self.waveform.carrier_uhz = uhz,
+                    CommandAction::Squawk(_) => return Err("squawk requires a transponder".into()),
+                }
                 Ok(())
             }
             EventKind::Start => Ok(()),

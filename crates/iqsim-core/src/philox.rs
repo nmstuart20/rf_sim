@@ -122,6 +122,8 @@ pub enum StreamKind {
     /// entity id, instance 0, counter = update index: I → PPS measurement noise,
     /// Q → random-walk FM step).
     ReceiverClock = 4,
+    /// Gaussian injection, keyed by emitter and native sample index.
+    InjectedNoise = 5,
 }
 
 impl StreamKind {
@@ -137,6 +139,7 @@ impl StreamKind {
             2 => Some(Self::Behavior),
             3 => Some(Self::SurveyError),
             4 => Some(Self::ReceiverClock),
+            5 => Some(Self::InjectedNoise),
             _ => None,
         }
     }
@@ -315,11 +318,12 @@ mod tests {
             StreamKind::Behavior,
             StreamKind::SurveyError,
             StreamKind::ReceiverClock,
+            StreamKind::InjectedNoise,
         ] {
             assert_eq!(StreamKind::from_code(kind.code()), Some(kind));
         }
         assert_eq!(StreamKind::SurveyError.code(), 3);
         assert_eq!(StreamKind::ReceiverClock.code(), 4);
-        assert_eq!(StreamKind::from_code(5), None);
+        assert_eq!(StreamKind::from_code(6), None);
     }
 }

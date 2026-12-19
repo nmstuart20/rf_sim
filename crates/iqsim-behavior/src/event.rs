@@ -72,12 +72,20 @@ impl EventKey {
     }
 }
 
-/// What an operator command does. Prompt 16 adds the rest of the command set.
+/// What an operator command does at a scheduled emitter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandAction {
     /// Enables or disables the target's future emissions. Emissions already made keep
     /// travelling (contracts §4, in-flight signals).
     SetEnabled(bool),
+    /// Stop the entity permanently, including its own timers and listening.
+    Retire,
+    /// Primary channel watts, encoded as finite f64 bits for exact equality.
+    Power(u64),
+    /// Change the carrier for subsequent emissions.
+    Frequency(i64),
+    /// Four octal digits as an integer.
+    Squawk(u16),
 }
 
 /// An operator command for one entity.

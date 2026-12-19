@@ -1,0 +1,366 @@
+//! Compile a prospective command timeline without mutating any reserved job.
+use super::control::Entry;
+use crate::{
+    antenna::MountPlan,
+    link::LinkModel,
+    plan::{RunPlan, Trajectories, entity_id},
+    scene::{ContinuousSpec, SceneBuilder, SceneEmitter, SharedSource, StaticWaveform},
+};
+use iqsim_behavior::{Command, CommandAction, EntityId};
+use iqsim_contracts::control::{Action, Maneuver, Parameter, Source};
+use iqsim_core::{
+    BlockSpec, NoiseStream, ResponseSpec, SampleIndex, SampleRate, StreamId, StreamKind,
+    TruthDuration, TruthTime,
+};
+use iqsim_geo::trajectory::{FlatGround, Heights, Primitive, TurnEnd, TurnRate};
+use iqsim_waveform::{ContinuousSource, EndPolicy, SourceTimeline};
+use std::{collections::BTreeMap, sync::Arc};
+
+struct Gaussian(NoiseStream);
+impl ContinuousSource for Gaussian {
+    fn len(&self) -> u64 {
+        u64::MAX
+    }
+    fn fill(&mut self, first: u64, out: &mut [[f64; 2]]) -> Result<(), String> {
+        for (i, pair) in out.iter_mut().enumerate() {
+            let (i, q) = self.0.sample(SampleIndex::new(
+                first.checked_add(i as u64).ok_or("noise index overflow")?,
+            ));
+            *pair = [i.into(), q.into()];
+        }
+        Ok(())
+    }
+}
+
+fn waveform(
+    plan: &RunPlan,
+    source: &Source,
+    rate: Option<u64>,
+    at: TruthTime,
+) -> Result<StaticWaveform, String> {
+    let Some(hz) = rate else {
+        return Ok(StaticWaveform::Cw);
+    };
+    let rate = SampleRate::from_hz(hz).map_err(|e| e.to_string())?;
+    let stream = NoiseStream::new(
+        plan.resolved.seed,
+        entity_id(&source.name),
+        StreamId::new(StreamKind::InjectedNoise, 0),
+    );
+    Ok(StaticWaveform::Continuous(ContinuousSpec {
+        source: SharedSource::new(Gaussian(stream)),
+        timeline: SourceTimeline {
+            len: u64::MAX,
+            policy: EndPolicy::ZeroPad,
+        },
+        rate,
+        start: at,
+        response: ResponseSpec {
+            passband_edge_uhz: hz as i64 * 400_000,
+            stopband_edge_uhz: hz as i64 * 500_000,
+            stopband_atten_mdb: 80_000,
+            group_delay_ps: 0,
+        },
+        scale: 1.,
+        peak: 6.71,
+    }))
+}
+
+// A new epoch starts at each RF change. A previous epoch remains available for
+// propagation and pulse tails, even after a disable or removal.
+#[derive(Clone)]
+struct Epoch {
+    channel: usize,
+    platform: String,
+    path: SceneEmitter,
+    from: TruthTime,
+    to: TruthTime,
+    enabled: bool,
+}
+impl Epoch {
+    fn scheduled(&self) -> bool {
+        matches!(self.path.waveform, StaticWaveform::Scheduled { .. })
+    }
+}
+
+pub(super) struct Changes<'p> {
+    pub builders: Vec<Option<Arc<SceneBuilder<'p>>>>,
+    pub trajectories: Trajectories,
+    pub links: LinkModel,
+    pub command: Option<Command>,
+}
+
+fn append(
+    plan: &RunPlan,
+    ts: &mut Trajectories,
+    name: &str,
+    at: TruthTime,
+    m: &Maneuver,
+) -> Result<(), String> {
+    let t = ts.0.get_mut(name).ok_or("unknown platform")?;
+    let mut f = t
+        .flight()
+        .ok_or("maneuver requires a moving platform")?
+        .clone();
+    let primitive = match *m {
+        Maneuver::SpeedMps(v) if v > 0. && v <= 2000. => Primitive::Speed { speed_m_s: v },
+        Maneuver::StraightPs(ps) if ps > 0 => Primitive::Straight {
+            duration: TruthDuration::from_ps(ps),
+        },
+        Maneuver::Turn {
+            heading_deg,
+            bank_deg,
+        } if (0.0..360.).contains(&heading_deg) && (0.01..90.).contains(&bank_deg) => {
+            Primitive::Turn {
+                rate: TurnRate::Bank(bank_deg.to_radians()),
+                direction: None,
+                end: TurnEnd::Heading(heading_deg.to_radians()),
+            }
+        }
+        _ => return Err("invalid maneuver speed, duration, heading or bank".into()),
+    };
+    let heights = Heights {
+        model: &plan.resolved.altitude,
+        ground: &FlatGround::ELLIPSOID,
+    };
+    f.append(at, &[primitive], heights)
+        .map_err(|e| e.to_string())?;
+    if let Some(end) = t.span().end {
+        f.extend_to(end, heights).map_err(|e| e.to_string())?;
+    }
+    *t = Arc::new(f);
+    Ok(())
+}
+
+fn check_rf(power: f64, frequency: i64) -> Result<(), String> {
+    if !(0.0..=1e12).contains(&power) || frequency <= 0 {
+        return Err("expected positive frequency and 0 to 10^12 watts".into());
+    }
+    Ok(())
+}
+
+impl<'p> Changes<'p> {
+    pub fn prepare(
+        plan: &'p RunPlan,
+        cache: &Arc<crate::scene::ResponseCache>,
+        mut entries: Vec<&Entry>,
+        ingress: u64,
+    ) -> Result<Self, String> {
+        let r = &plan.resolved;
+        let mut trajectories = r.trajectories.clone();
+        let mut active: BTreeMap<String, Vec<Epoch>> = BTreeMap::new();
+        let mut history = Vec::new();
+        let mut reserved = std::collections::BTreeSet::new();
+        let mut command = None;
+        for (i, &(index, _)) in plan.channels.iter().enumerate() {
+            let e = &r.emitters[index];
+            reserved.insert(e.entity_id);
+            active.entry(e.name.clone()).or_default().push(Epoch {
+                channel: i,
+                platform: e.platform.clone(),
+                path: plan.emitters[i].clone(),
+                from: TruthTime::MIN,
+                to: TruthTime::MAX,
+                enabled: true,
+            });
+        }
+        let mut next = plan.channels.len();
+        entries.sort_by_key(|e| (e.ack.effective_ps, e.ack.ingress));
+        for e in entries {
+            let at = TruthTime::from_ps(e.ack.effective_ps);
+            let action = &e.command.action;
+            match action {
+                Action::Start {} | Action::Stop {} => {}
+                Action::Maneuver {
+                    platform,
+                    primitive,
+                } => append(plan, &mut trajectories, platform, at, primitive)?,
+                Action::AddEntity(source) | Action::Inject { source, .. } => {
+                    if source.name.is_empty()
+                        || source.name.len() > 128
+                        || !reserved.insert(entity_id(&source.name))
+                    {
+                        return Err("missing or reused emitter name or entity id".into());
+                    }
+                    check_rf(source.power_w, source.frequency_uhz)?;
+                    let rate = match action {
+                        Action::Inject { noise_rate_hz, .. } => *noise_rate_hz,
+                        _ => None,
+                    };
+                    let path = SceneEmitter {
+                        trajectory: trajectories
+                            .0
+                            .get(&source.platform)
+                            .ok_or("unknown source platform")?
+                            .clone(),
+                        mount: MountPlan::origin(),
+                        carrier_uhz: source.frequency_uhz,
+                        power_w: source.power_w,
+                        waveform: waveform(plan, source, rate, at)?,
+                    };
+                    active.insert(
+                        source.name.clone(),
+                        vec![Epoch {
+                            channel: next,
+                            platform: source.platform.clone(),
+                            path,
+                            from: at,
+                            to: TruthTime::MAX,
+                            enabled: true,
+                        }],
+                    );
+                    next += 1;
+                }
+                Action::Enable { target }
+                | Action::Disable { target }
+                | Action::RemoveEntity { target }
+                | Action::Set { target, .. } => {
+                    let mut paths = active
+                        .remove(target)
+                        .ok_or_else(|| format!("unknown or removed emitter {target:?}"))?;
+                    let scheduled = paths[0].scheduled();
+                    let change =
+                        match action {
+                            Action::Set { parameter, .. } => match parameter {
+                                Parameter::Squawk(v) => {
+                                    if !r.emitters.iter().any(|x| {
+                                        x.name == *target && x.mode_ac_transponder.is_some()
+                                    }) || v.len() != 4
+                                        || !v.bytes().all(|b| matches!(b, b'0'..=b'7'))
+                                    {
+                                        return Err(
+                                            "squawk requires a transponder and four octal digits"
+                                                .into(),
+                                        );
+                                    }
+                                    CommandAction::Squawk(
+                                        u16::from_str_radix(v, 8).expect("validated octal"),
+                                    )
+                                }
+                                Parameter::PowerW(w) => CommandAction::Power(w.to_bits()),
+                                Parameter::FrequencyUhz(f) => CommandAction::Frequency(*f),
+                            },
+                            _ => CommandAction::SetEnabled(matches!(action, Action::Enable { .. })),
+                        };
+                    if scheduled && e.ack.ingress == ingress {
+                        command = Some(Command {
+                            target: EntityId(entity_id(target)),
+                            action: if matches!(action, Action::RemoveEntity { .. }) {
+                                CommandAction::Retire
+                            } else {
+                                change
+                            },
+                        })
+                    }
+                    for (k, p) in paths.iter_mut().enumerate() {
+                        if matches!(change, CommandAction::Squawk(_))
+                            || scheduled && matches!(change, CommandAction::SetEnabled(_))
+                        {
+                            continue;
+                        }
+                        if p.enabled && p.from < at {
+                            history.push(Epoch {
+                                to: at,
+                                ..p.clone()
+                            });
+                        }
+                        p.from = at;
+                        match change {
+                            CommandAction::Power(bits) if k == 0 => {
+                                p.path.power_w = f64::from_bits(bits)
+                            }
+                            CommandAction::Frequency(f) => p.path.carrier_uhz = f,
+                            CommandAction::SetEnabled(on) => p.enabled = on,
+                            _ => {}
+                        }
+                        check_rf(p.path.power_w, p.path.carrier_uhz)?;
+                        if scheduled {
+                            let re = &r.emitters[plan.channels[p.channel].0];
+                            if let Some(x) = &re.ssr_interrogator {
+                                x.config(p.path.carrier_uhz, p.path.power_w).check()?;
+                            }
+                            if let Some(x) = &re.mode_ac_transponder {
+                                x.config(p.path.carrier_uhz, p.path.power_w, vec![])
+                                    .map_err(|e| e.to_string())?
+                                    .check()?;
+                            }
+                        }
+                    }
+                    if matches!(action, Action::RemoveEntity { .. }) {
+                        if scheduled {
+                            history.extend(paths.into_iter().map(|p| Epoch { to: at, ..p }));
+                        }
+                    } else {
+                        active.insert(target.clone(), paths);
+                    }
+                }
+            }
+        }
+        history.extend(active.into_values().flatten().filter(|p| p.enabled));
+        history.sort_by_key(|p| (p.channel, p.from));
+        for p in &mut history {
+            p.path.trajectory = trajectories.0[&p.platform].clone();
+        }
+        let mut links = LinkModel::new();
+        links.set_altitude(r.altitude.clone());
+        for (i, &(index, _)) in plan.channels.iter().enumerate() {
+            let e = &r.emitters[index];
+            if e.is_scheduled() {
+                links
+                    .add(
+                        plan.channel_name(i),
+                        trajectories.0[&e.platform].clone(),
+                        plan.emitters[i].mount.clone(),
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        let mut builders = Vec::new();
+        for s in &plan.streams {
+            let res = &s.resolved;
+            let mut scene = s.scene.clone();
+            scene.receiver = trajectories.0[&res.platform].clone();
+            links
+                .add(
+                    &res.id,
+                    scene.receiver.clone(),
+                    scene.receiver_mount.clone(),
+                )
+                .map_err(|e| e.to_string())?;
+            if res.sinks.is_empty() {
+                builders.push(None);
+                continue;
+            }
+            scene.emitters = history.iter().map(|p| p.path.clone()).collect();
+            let blocks = BlockSpec::new(res.block_len).map_err(|e| e.to_string())?;
+            let mut builder =
+                SceneBuilder::cached(scene, &s.target, &s.clock, blocks, Arc::clone(cache))
+                    .map_err(|e| e.to_string())?
+                    .with_sample_limit(res.sample_count);
+            for (i, p) in history.iter().enumerate() {
+                builder.set_epoch(i, p.channel, p.from, p.to);
+                if p.scheduled() {
+                    let e = &r.emitters[plan.channels[p.channel].0];
+                    if let Some(edges) = super::edge_shapes(e) {
+                        builder.prepare_edges(i, edges).map_err(|e| e.to_string())?;
+                    }
+                }
+                if p.channel >= plan.channels.len() {
+                    let at = iqsim_core::AcqInstant::from_truth_time(p.from);
+                    builder
+                        .path_geometry(i)
+                        .unwrap()
+                        .at(at)
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            builders.push(Some(Arc::new(builder)));
+        }
+        Ok(Self {
+            builders,
+            trajectories,
+            links,
+            command,
+        })
+    }
+}

@@ -166,3 +166,47 @@ The preview never stalls required output. The pipeline hands it blocks through a
 ## Shared resources
 
 Every network sink names its NIC (and every sink its resources). Summing traffic per shared resource (contracts §8) belongs to `sim dry-run`, which is not implemented yet. These are the numbers to budget. At the reference load, two 10 MS/s `sc16` channels carry 80 MB/s of payload. The framed headers add 72 bytes per 40 kB block, ACKs add 26 bytes per block, and fan-out multiplies by the number of consumers.
+
+## Operator control
+
+Both pacing modes accept `--control`. The example below binds two local endpoints, prepares the configured sinks and waits for a start command. Connect a DEALER to port 6010 and an optional SUB with an empty subscription to 6011. These privileged sockets have no application authentication. Use a trusted local interface or protected IPC.
+
+```sh
+sim run --realtime examples/reference_modeac.toml --out capture \
+    --control tcp://127.0.0.1:6010 --telemetry tcp://127.0.0.1:6011
+```
+
+Send each line below as one UTF-8 frame. The client picks an opaque session and request IDs, each 1–128 characters. Keep them across retries. The endpoint uses the [published schema](control.schema.json). Preserve 64-bit integers exactly when handling timestamps and microhertz.
+
+```jsonl
+{"schema_version":1,"msg_type":"status","client_session_id":"range-7","id":"q1","payload":{}}
+{"schema_version":1,"msg_type":"command","client_session_id":"range-7","id":"1","payload":{"requested_ps":0,"action":{"kind":"start"}}}
+{"schema_version":1,"msg_type":"command","client_session_id":"range-7","id":"2","payload":{"requested_ps":0,"action":{"kind":"stop"}}}
+{"schema_version":1,"msg_type":"status","client_session_id":"range-7","id":"q2","payload":{"command_id":"2"}}
+```
+
+A start response looks like this.
+
+```json
+{"schema_version":1,"msg_type":"ack","client_session_id":"range-7","id":"1","payload":{"ingress":1,"effective_ps":0,"rejection":null,"final_output":{}}}
+```
+
+A null rejection means the action was admitted. Stop reports the planned exclusive sample index per active stream. Check the manifest for successful delivery. Future commands at or beyond the final exclusive commit boundary remain pending and never execute. If a response goes missing, retry the identical request or query its ID while the run is active. Malformed messages receive an error without admission.
+
+Examples of the `action` object follow. The names refer to `examples/behavior.toml` and `examples/mode_ac.toml`. Choose a run long enough to issue the commands, since the default pipeline can reserve a short scenario in full before the first release.
+
+```jsonl
+{"kind":"maneuver","platform":"aircraft","primitive":{"turn":{"heading_deg":45,"bank_deg":10}}}
+{"kind":"add_entity","name":"aux","platform":"radar_site","frequency_uhz":1030100000000000,"power_w":1.0}
+{"kind":"disable","target":"aux"}
+{"kind":"enable","target":"aux"}
+{"kind":"set","target":"radar","parameter":{"power_w":50.0}}
+{"kind":"set","target":"radar","parameter":{"frequency_uhz":1030100000000000}}
+{"kind":"set","target":"ac1_xpdr","parameter":{"squawk":"0123"}}
+{"kind":"inject","source":{"name":"noise","platform":"radar_site","frequency_uhz":1030000000000000,"power_w":0.1},"noise_rate_hz":8000000}
+{"kind":"remove_entity","target":"aux"}
+```
+
+Omit `noise_rate_hz` for a CW jammer. Added sources radiate from an existing platform origin. Each name remains reserved through the end of the run. Operator PUB sends full `telemetry` messages. On a sequence gap, query `status` and resume from the returned `snapshot.sequence`. PUB is best effort and a final message can be lost.
+
+Keep `run/events.jsonl` beside `run/manifest.json`. Replay with `sim replay capture/run/manifest.json` verifies the journal, inputs, output samples, canonical truth and exports without opening operator or IQ network endpoints.
