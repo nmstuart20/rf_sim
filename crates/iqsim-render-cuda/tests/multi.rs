@@ -29,6 +29,27 @@ fn gpu_cpu_and_two_streams_match_an_unsplit_run() {
     };
     let gpu0 = CudaBackend::new(found[0].ordinal).unwrap();
     assert!(gpu0.streams() >= 2, "a GPU needs two streams for this test");
+    let sums = gpu0
+        .on_stream(0)
+        .upload_sums(&[1 << 28, -(1 << 28)])
+        .unwrap();
+    let format = iqsim_receiver::OutputFormat::Ci16;
+    let expected = iqsim_receiver::Samples::Ci16(vec![8, -8]);
+    assert_eq!(
+        RenderDevice::finalize_port(&gpu0.on_stream(1), &sums, 1, format).unwrap(),
+        expected
+    );
+    if let Some(other) = found.get(1) {
+        let foreign = CudaBackend::new(other.ordinal).unwrap();
+        assert!(matches!(
+            foreign.finalize_port(&sums, 1, format),
+            Err(iqsim_render_cuda::CudaError::Argument(_))
+        ));
+        assert_eq!(
+            RenderDevice::finalize_port(&foreign, &sums, 1, format).unwrap(),
+            expected
+        );
+    }
     // 0: stream 0 of GPU 0, 1: stream 1 of GPU 0, 2: the CPU, 3..: other GPUs.
     let mut devices: Vec<Arc<dyn RenderDevice>> = vec![
         Arc::new(gpu0.on_stream(0)),

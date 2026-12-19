@@ -701,6 +701,8 @@ pub struct DeviceSet {
     pub assignments: Vec<Option<Assignment>>,
     /// The in-flight window every device's memory allows.
     pub max_inflight: usize,
+    /// Maximum render allocation per part, by stream (unlimited for CPU-only work).
+    pub render_limits: Vec<u64>,
 }
 
 impl std::fmt::Debug for DeviceSet {
@@ -765,6 +767,14 @@ fn compute(
                     .ok_or_else(|| RunError::Io(format!("stream {i} has no device assignment")))?;
                 // Partitions return raw sums; the exact reduction precedes the one
                 // finalization below (contracts §24).
+                let limit = set.render_limits[i];
+                let bytes = crate::partition::render_bytes(&work);
+                if bytes > limit {
+                    return Err(RunError::Budget(format!(
+                        "stream {} block {b} needs {bytes} GPU bytes per part, above the {limit} planned. Shorten render.block or reduce the source count",
+                        s.resolved.id
+                    )));
+                }
                 render_assigned(&set.devices, a, &work)?
             }
         };

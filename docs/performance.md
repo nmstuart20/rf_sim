@@ -98,11 +98,12 @@ Put this table in the host's notes, filled in from `bench.json` (medians of thre
 | Max dense paths at 10 MS/s | `margins[0].render[0].max_paths` | | | | | |
 | Max dense paths at 100 MS/s | `margins[1].render[0].max_paths` | | | | | |
 | Max 100 MS/s partitions per link | `margins[1].transfer.max_partition_channels` | – | | | | |
+| Max 100 MS/s finalizations per link | `margins[1].transfer.max_finalize_channels` | – | | | | |
 | Reported memory | `devices[i].memory_bytes` | – | | | | |
 
 For each sink, at 10 and 100 MS/s (`sinks[]`), record:
 
-- the sent bytes, ACK bytes and overhead fraction;
+- the actual paced rate (`sent_bytes_per_s`), sent bytes, ACK bytes, rejected payload (`sender_rejected_bytes`) and overhead fraction of accepted payload
 - the delivery margin at p50 and p99 (`margin_ns`);
 - the late blocks;
 - the unpaced rate;
@@ -131,7 +132,7 @@ capacity = "12 GB/s"          # the measured aggregate, not the slot's nominal r
 [[resources]]
 name = "gpu0_link"
 kind = "pcie"
-capacity = "12 GB/s"          # D2H from bench.json, single card
+capacity = "12 GB/s"          # slower of the two measured directions
 via = "cpu_root"
 # … gpu1_link to gpu3_link alike
 
@@ -160,8 +161,8 @@ Then `sim-cuda dry-run --realtime scenario.toml` shows how the planner places ea
 - **Render margin** at a rate is `1 − rate × paths / measured`. 0.25 means a quarter of the device is idle. Below 0 it cannot keep up with that many paths, and the planner (which fills devices to 80 %) spreads the streams or splits a channel.
 - **Sparse versus dense.** Sparse blocks report dense-equivalent path-samples: block samples × paths, though most of each block is skipped. Use the dense figure for `path_rate`. Pulsed scenarios get the sparse figure's headroom on top.
 - **With download** includes copying the raw sums to the host: the cost of a partition or of host finalization. A whole channel finalized on its GPU pays only for its output.
-- **Transfers.** A 100 MS/s partition returns 1.6 GB/s and a 100 MS/s sc16 output 400 MB/s (contracts §24.4). `max_partition_channels` is how many 100 MS/s partitions one link carries. On a shared root, divide the concurrent figure among the cards.
-- **Memory.** A 4 GB T1000 keeps 256 MiB in reserve, then 15 % headroom. With 100 000-sample blocks it holds about 2 500 blocks of resident sums per finalized stream, so memory limits only very long blocks, many workers or many channels per card (contracts §24.3).
+- **Transfers.** A 100 MS/s partition returns 1.6 GB/s and a 100 MS/s sc16 output 400 MB/s (contracts §24.4). `max_partition_channels` is how many 100 MS/s partitions one link carries. `max_finalize_channels` gives the reverse limit for uploads. These are synchronized copies between reusable buffers. Use the slower measured direction for a shared capacity setting. On a shared root, divide the concurrent figure among the cards.
+- **Memory.** A 4 GB T1000 keeps 256 MiB in reserve, then 15 % headroom. The planner charges concurrent partitions, IQ source windows, work-list data, overlapping receiver scratch and 16 B per resident sample. Check `devices.memory_error` and `devices.max_inflight_blocks` in the dry-run JSON (contracts §24.3).
 
 ## Example: development machine (not the target)
 
@@ -169,15 +170,17 @@ Measured 2026-12-19 with a release build, `--repeats 5 --sink-blocks 100`, on th
 
 | Device | Dense (64 paths) | Sparse (512 paths) | H2D | D2H | Dense margin at 10 / 100 MS/s |
 | --- | --- | --- | --- | --- | --- |
-| CPU (8 workers) | 3.2·10⁸ | 7.9·10⁸ | – | – | −100 % / −1900 % |
-| RTX 3060 | 2.3·10⁹ | 3.9·10¹⁰ | 9.5 GB/s | 5.6 GB/s | +72 % / −182 % |
-| GTX 1660 SUPER | 1.1·10⁹ | 2.8·10¹⁰ | 2.9 GB/s | 2.0 GB/s | +42 % / −484 % |
+| CPU (8 workers) | 3.02·10⁸ | 6.82·10⁸ | – | – | −112 % / −2022 % |
+| RTX 3060 | 1.54·10⁹ | 3.63·10¹⁰ | 5.80 GB/s | 4.07 GB/s | +58 % / −316 % |
+| GTX 1660 SUPER | 8.26·10⁸ | 2.88·10¹⁰ | 2.66 GB/s | 2.86 GB/s | +22 % / −675 % |
 
-Sinks at 100 MS/s sc16 (400 MB/s):
+The review rerun used the full-band Philox workloads. All four sinks had zero late blocks at 10 MS/s. At 100 MS/s sc16 the offered payload was 400 MB/s. The paced column includes application framing and uses actual elapsed time. Preview measures publisher handoff and does not guarantee subscriber delivery.
 
-- `zmq_preview` kept up;
-- `sigmf` (to the temporary directory), `zmq_framed` (loopback, one ACK per block) and `vita49` (loopback UDP, MTU 1500) were late on every block: unpaced 268, 233 and 166 MB/s.
-
-At 10 MS/s every sink kept up. `vita49` had 22 late blocks out of 100.
+| Sink | Paced sent MB/s | Unpaced payload MB/s | Median margin (ms) | Late blocks out of 100 |
+| --- | ---: | ---: | ---: | ---: |
+| SigMF | 212 | 264 | −0.516 | 100 |
+| Framed ZMQ | 110 | 224 | −2.693 | 100 |
+| VITA-49 | 171 | 156 | −1.364 | 100 |
+| Preview | 404 | 2604 | +0.914 | 0 |
 
 A T1000 is expected near the GTX 1660 SUPER (both Turing, sm_75) but has fewer cores. Measure it rather than assume.

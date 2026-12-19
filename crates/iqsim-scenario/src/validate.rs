@@ -1855,15 +1855,14 @@ impl Validator {
             let user = format!("device \"{name}\"");
             let valid = name == "cpu"
                 || name.strip_prefix("cuda:").is_some_and(|n| {
-                    !n.is_empty()
-                        && n.bytes().all(|b| b.is_ascii_digit())
-                        && n.parse::<usize>().is_ok()
+                    n.parse::<usize>()
+                        .is_ok_and(|ordinal| ordinal.to_string() == n)
                 });
             if !valid {
                 self.diagnostics.push(
                     Diagnostic::new(
                         d.name.span(),
-                        format!("{user}: a device is `cpu` or `cuda:N`"),
+                        format!("{user}: a device is `cpu` or `cuda:N` (decimal ordinal without leading zeros)"),
                     )
                     .with_help("write name = \"cuda:0\" for the first GPU (as `sim backend` lists them), or name = \"cpu\""),
                 );

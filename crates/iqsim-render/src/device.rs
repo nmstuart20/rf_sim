@@ -82,6 +82,14 @@ pub trait ResidentSums: Send {
     }
     /// Copies the sums to the host, I/Q interleaved (`2·len` values).
     fn download(&self) -> Result<Vec<i64>, RenderError>;
+    /// Synchronously overwrites the preallocated buffer for a transfer benchmark.
+    fn copy_from_host(&mut self, _src: &[i64]) -> Result<(), RenderError> {
+        Err(RenderError::Assignment("in-place upload unavailable"))
+    }
+    /// Synchronously downloads into a preallocated transfer benchmark buffer.
+    fn copy_to_host(&self, _dst: &mut [i64]) -> Result<(), RenderError> {
+        Err(RenderError::Assignment("in-place download unavailable"))
+    }
     /// The concrete type, so the device that made the sums can use them in place.
     fn as_any(&self) -> &dyn Any;
 }
@@ -218,10 +226,20 @@ fn host_view(sums: &dyn ResidentSums) -> Result<std::borrow::Cow<'_, [i64]>, Ren
     }
 }
 
+fn components(len: usize) -> Result<usize, RenderError> {
+    len.checked_mul(2)
+        .filter(|&n| n <= isize::MAX as usize / size_of::<i64>())
+        .ok_or(RenderError::AccumulatorLength {
+            expected: usize::MAX,
+            actual: 0,
+        })
+}
+
 fn take_slice(acc: &[i64], take: usize) -> Result<&[i64], FinalizeError> {
-    acc.get(..2 * take)
+    let expected = components(take)?;
+    acc.get(..expected)
         .ok_or(FinalizeError::Render(RenderError::AccumulatorLength {
-            expected: 2 * take,
+            expected,
             actual: acc.len(),
         }))
 }
@@ -240,7 +258,8 @@ impl RenderDevice for CpuDevice {
             expected: usize::MAX,
             actual: 0,
         })?;
-        let mut acc = vec![0_i64; 2 * n];
+        work.validate().map_err(RenderError::WorkList)?;
+        let mut acc = vec![0_i64; components(n)?];
         self.backend.render(work, &mut acc)?;
         Ok(acc)
     }
@@ -346,36 +365,34 @@ impl Assignment {
 /// Splits `work`'s paths into `weights.len()` work lists, every path of one emission
 /// in the same list, balancing segment samples in proportion to the weights.
 ///
-/// Emissions are taken in decreasing order of their segment samples (ties by kind
-/// and index) and each goes to the list whose load after adding it, divided by its
-/// weight, is smallest (ties: the lower index). Paths keep their order within a list.
+/// In first appearance order, each emission goes to the list with the smallest
+/// assigned load divided by weight (ties by list index). Paths keep their order.
 /// Every list shares the block's arenas and emission tables, so each is valid when
 /// `work` is. The split is a pure function of `work` and `weights`.
 pub fn split_work(work: &BlockWorkList, weights: &[u32]) -> Vec<BlockWorkList> {
     let n = weights.len().max(1);
-    let mut groups: BTreeMap<(u32, u32), (u64, Vec<usize>)> = BTreeMap::new();
-    for (i, p) in work.paths.iter().enumerate() {
-        let g = groups
-            .entry((p.emission.kind, p.emission.index))
-            .or_default();
-        g.0 += u64::from(p.len);
-        g.1.push(i);
+    let mut groups = BTreeMap::new();
+    let mut order = Vec::new();
+    for p in &work.paths {
+        let key = (p.emission.kind, p.emission.index);
+        *groups.entry(key).or_insert_with(|| {
+            order.push(key);
+            0_u64
+        }) += u64::from(p.len);
     }
-    let mut order: Vec<((u32, u32), u64)> = groups.iter().map(|(k, v)| (*k, v.0)).collect();
-    order.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let weight = |i: usize| u128::from(weights.get(i).copied().unwrap_or(1).max(1));
     let mut load = vec![0_u64; n];
     let mut owner: BTreeMap<(u32, u32), usize> = BTreeMap::new();
-    for (key, cost) in order {
-        // Minimize (load + cost) / weight, compared exactly by cross-multiplication.
+    for key in order {
+        // Minimize load / weight, compared exactly by cross-multiplication.
         let best = (0..n)
             .min_by(|&a, &b| {
-                let la = u128::from(load[a] + cost) * weight(b);
-                let lb = u128::from(load[b] + cost) * weight(a);
+                let la = u128::from(load[a]) * weight(b);
+                let lb = u128::from(load[b]) * weight(a);
                 la.cmp(&lb).then(a.cmp(&b))
             })
             .unwrap_or(0);
-        load[best] += cost;
+        load[best] += groups[&key];
         owner.insert(key, best);
     }
     (0..n)
@@ -406,7 +423,7 @@ pub fn split_work(work: &BlockWorkList, weights: &[u32]) -> Vec<BlockWorkList> {
 /// Adds partial sums (each `2·len` values, I/Q interleaved) with checked i64 adds.
 /// An overflow is [`RenderError::Overflow`] at the first overflowing sample.
 pub fn reduce_exact(len: usize, partials: &[Vec<i64>]) -> Result<Vec<i64>, RenderError> {
-    let mut out = vec![0_i64; 2 * len];
+    let mut out = vec![0_i64; components(len)?];
     for p in partials {
         if p.len() != out.len() {
             return Err(RenderError::AccumulatorLength {
@@ -470,6 +487,7 @@ pub fn render_assigned(
     assignment
         .validate(devices.len())
         .map_err(RenderError::Assignment)?;
+    work.validate().map_err(RenderError::WorkList)?;
     let place = |acc: Vec<i64>| -> Result<BlockSums, RenderError> {
         match assignment.finalizer {
             Finalizer::Host => Ok(BlockSums::Host(acc)),

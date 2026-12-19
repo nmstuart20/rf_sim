@@ -247,3 +247,67 @@ fn failures_are_json_and_lint_errors_have_help() {
     assert!(out.contains("  = help: write it as a fraction"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lint_and_dry_run_admit_the_same_device_traffic() {
+    let dir = std::env::temp_dir().join(format!("iqsim-device-lint-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("devices.toml");
+    let file = path.to_str().unwrap();
+    let base = include_str!("../../../examples/minimal.toml")
+        .replace("10 MS/s", "100 MS/s")
+        .replace("8 MHz", "80 MHz")
+        .replace("400 MB/s", "4 GB/s");
+    std::fs::write(
+        &path,
+        format!(
+            r#"{base}
+[[resources]]
+name = "root"
+kind = "pcie"
+capacity = "500 MB/s"
+
+[[devices]]
+name = "cuda:0"
+resources = ["root"]
+"#
+        ),
+    )
+    .unwrap();
+    for cmd in ["lint", "dry-run"] {
+        let (code, text) = transcript(&[cmd, "--realtime", file]);
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains("root") && text.contains("cuda:0 output"),
+            "{text}"
+        );
+    }
+    std::fs::write(&path, format!("{base}\n[[devices]]\nname = \"cuda:0\"\n")).unwrap();
+    for cmd in ["lint", "dry-run"] {
+        let (code, text) = transcript(&[cmd, "--realtime", file]);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("cuda:0 output") && text.contains("unverified") && text.contains("PCIe"),
+            "{text}"
+        );
+    }
+    let output = dir.join("recorded");
+    std::fs::write(&path, base.replace("4 GB/s", "500 MB/s")).unwrap();
+    let (code, text) = transcript(&[
+        "run",
+        "--offline",
+        file,
+        "--out",
+        output.to_str().unwrap(),
+        "--backend",
+        "cpu",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("warning: resource")
+            && text.contains("scratch_disk")
+            && text.contains("1.78 × real time"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

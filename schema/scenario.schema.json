@@ -23,7 +23,7 @@
       "$ref": "#/$defs/ConsumerKnowledgeSpec"
     },
     "devices": {
-      "description": "Render devices of the host (the CPU backend and GPUs): the PCIe links their\ntransfers cross and their measured throughput, for multi-device partitioning\nand the resource budget (contracts §24). Not part of the resolved scenario, so\nthey change no run hash.",
+      "description": "Render devices of the host (the CPU backend and GPUs): the PCIe links their\ntransfers cross and their measured throughput, for multi-device partitioning\nand the resource budget (contracts §24). Excluded from resolved and IQ hashes.\nEditing the file changes its source hash and the manifest hash.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/Device"

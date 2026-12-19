@@ -92,82 +92,120 @@ fn seconds(start: Instant) -> f64 {
     start.elapsed().as_secs_f64().max(1e-9)
 }
 
-/// Measures one device. Results are checked against each other (resident and
-/// downloaded sums of the same block must agree) so a broken device fails here.
+/// Measures one device against the golden CPU backend.
 pub fn bench_device(
     device: &dyn RenderDevice,
     config: &BenchConfig,
 ) -> Result<DeviceBenchResult, String> {
-    let desc = device.desc();
-    let fail = |e: iqsim_render::RenderError| format!("{}: {e}", desc.id);
-    let mut render = Vec::new();
+    Ok(measure(&[device], config)?.remove(0))
+}
+
+fn measure(
+    devices: &[&dyn RenderDevice],
+    config: &BenchConfig,
+) -> Result<Vec<DeviceBenchResult>, String> {
+    if !(16..=iqsim_core::MAX_BLOCK_LEN).contains(&config.block_len)
+        || config.repeats == 0
+        || config.dense_paths == 0
+        || config.sparse_paths == 0
+        || config.sparse_paths > u32::MAX as usize / 4
+        || config.dense_paths > u32::MAX as usize
+        || (config.dense_paths / 8) as u64 * (config.block_len + 8) > u64::from(u32::MAX)
+        || config.rates.iter().any(|(_, r)| *r == 0)
+    {
+        return Err("invalid benchmark dimensions, repeat count or rate".into());
+    }
+    let mut results: Vec<_> = devices
+        .iter()
+        .map(|d| {
+            let desc = d.desc();
+            DeviceBenchResult {
+                id: desc.id.clone(),
+                kind: desc.kind.name(),
+                name: desc.name.clone(),
+                memory_bytes: desc.memory_bytes,
+                render: Vec::new(),
+                transfer: None,
+            }
+        })
+        .collect();
+    let cpu = cpu_device(1);
     for (kind, paths) in [
         (Workload::Dense, config.dense_paths),
         (Workload::Sparse, config.sparse_paths),
     ] {
         let work = work_list(kind, config.block_len, paths, 21);
-        let reference = device.render_raw(&work).map_err(fail)?;
-        let repeats = config.repeats.max(1);
-        let start = Instant::now();
-        for _ in 0..repeats {
-            let sums = device.render_resident(&work).map_err(fail)?;
-            drop(sums);
-        }
-        let resident = seconds(start);
-        let start = Instant::now();
-        for _ in 0..repeats {
-            let raw = device.render_raw(&work).map_err(fail)?;
-            if raw != reference {
-                return Err(format!("{}: repeated renders differ", desc.id));
+        let reference = cpu.render_raw(&work).map_err(|e| e.to_string())?;
+        for (&device, result) in devices.iter().zip(&mut results) {
+            let desc = device.desc();
+            let fail = |e: iqsim_render::RenderError| format!("{}: {e}", desc.id);
+            let resident = device
+                .render_resident(&work)
+                .map_err(fail)?
+                .download()
+                .map_err(fail)?;
+            if resident != reference || device.render_raw(&work).map_err(fail)? != reference {
+                return Err(format!(
+                    "{}: {} sums differ from CPU reference",
+                    desc.id,
+                    kind.name()
+                ));
             }
+            drop(resident);
+            let repeats = config.repeats;
+            let start = Instant::now();
+            for _ in 0..repeats {
+                let sums = device.render_resident(&work).map_err(fail)?;
+                drop(sums);
+            }
+            let resident = seconds(start);
+            let start = Instant::now();
+            for _ in 0..repeats {
+                drop(device.render_raw(&work).map_err(fail)?);
+            }
+            let with_download = seconds(start);
+            let path_samples = work.len as f64 * paths as f64 * f64::from(repeats);
+            result.render.push(RenderResult {
+                workload: kind.name(),
+                paths,
+                path_samples_per_s: path_samples / resident,
+                path_samples_per_s_with_download: path_samples / with_download,
+            });
         }
-        let with_download = seconds(start);
-        let path_samples = work.len as f64 * paths as f64 * f64::from(repeats);
-        render.push(RenderResult {
-            workload: kind.name(),
-            paths,
-            path_samples_per_s: path_samples / resident,
-            path_samples_per_s_with_download: path_samples / with_download,
-        });
     }
-    let transfer = if desc.kind == DeviceKind::Gpu {
+    for (&device, result) in devices.iter().zip(&mut results) {
+        let desc = device.desc();
+        if desc.kind != DeviceKind::Gpu {
+            continue;
+        }
+        let fail = |e: iqsim_render::RenderError| format!("{}: {e}", desc.id);
         let acc: Vec<i64> = (0..2 * config.block_len as i64).collect();
         let bytes = 16 * config.block_len;
-        let repeats = config.repeats.max(1);
-        let resident = device.upload(acc.clone()).map_err(fail)?;
+        let repeats = config.repeats;
+        let mut back = vec![0; acc.len()];
+        let mut resident = device.upload(vec![0; acc.len()]).map_err(fail)?;
+        resident.copy_to_host(&mut back).map_err(fail)?;
         let start = Instant::now();
         for _ in 0..repeats {
-            drop(device.upload(acc.clone()).map_err(fail)?);
+            resident.copy_from_host(&acc).map_err(fail)?;
         }
         let h2d = seconds(start);
         let start = Instant::now();
         for _ in 0..repeats {
-            let back = resident.download().map_err(fail)?;
-            if back.len() != acc.len() {
-                return Err(format!("{}: download length", desc.id));
-            }
+            resident.copy_to_host(&mut back).map_err(fail)?;
         }
         let d2h = seconds(start);
-        if resident.download().map_err(fail)? != acc {
+        if back != acc {
             return Err(format!("{}: sums changed in a round trip", desc.id));
         }
         let total = bytes as f64 * f64::from(repeats);
-        Some(TransferResult {
+        result.transfer = Some(TransferResult {
             bytes,
             h2d_bytes_per_s: total / h2d,
             d2h_bytes_per_s: total / d2h,
-        })
-    } else {
-        None
-    };
-    Ok(DeviceBenchResult {
-        id: desc.id.clone(),
-        kind: desc.kind.name(),
-        name: desc.name.clone(),
-        memory_bytes: desc.memory_bytes,
-        render,
-        transfer,
-    })
+        });
+    }
+    Ok(results)
 }
 
 /// `1 − needed / capacity`.
@@ -205,6 +243,7 @@ pub fn device_json(r: &DeviceBenchResult, config: &BenchConfig) -> Value {
                     "partition_d2h_margin": margin(16.0 * rate, t.d2h_bytes_per_s),
                     "finalize_h2d_bytes_per_s": 16.0 * rate,
                     "finalize_h2d_margin": margin(16.0 * rate, t.h2d_bytes_per_s),
+                    "max_finalize_channels": (t.h2d_bytes_per_s / (16.0 * rate)).floor(),
                     "max_partition_channels": (t.d2h_bytes_per_s / (16.0 * rate)).floor(),
                 })
             });
@@ -236,10 +275,7 @@ pub fn bench_devices(
     devices: &[Arc<dyn RenderDevice>],
     config: &BenchConfig,
 ) -> Result<Vec<DeviceBenchResult>, String> {
-    devices
-        .iter()
-        .map(|d| bench_device(d.as_ref(), config))
-        .collect()
+    measure(&devices.iter().map(Arc::as_ref).collect::<Vec<_>>(), config)
 }
 
 /// The CPU backend on `threads` workers, as a device (`sim bench` always measures it).
@@ -284,6 +320,22 @@ mod tests {
     use super::*;
     use iqsim_render::CpuBackend;
     use iqsim_render::device::CpuDevice;
+
+    #[test]
+    fn dimensions_checked_before_workload_generation() {
+        for block_len in [0, iqsim_core::MAX_BLOCK_LEN + 1, u64::MAX] {
+            assert!(
+                bench_devices(
+                    &[],
+                    &BenchConfig {
+                        block_len,
+                        ..Default::default()
+                    }
+                )
+                .is_err()
+            );
+        }
+    }
 
     #[test]
     fn a_cpu_device_reports_both_workloads_and_margins() {

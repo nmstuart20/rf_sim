@@ -65,8 +65,8 @@ pub struct Scenario {
     pub resources: Vec<Resource>,
     /// Render devices of the host (the CPU backend and GPUs): the PCIe links their
     /// transfers cross and their measured throughput, for multi-device partitioning
-    /// and the resource budget (contracts §24). Not part of the resolved scenario, so
-    /// they change no run hash.
+    /// and the resource budget (contracts §24). Excluded from resolved and IQ hashes.
+    /// Editing the file changes its source hash and the manifest hash.
     #[serde(default)]
     pub devices: Vec<Device>,
     /// Truth-log settings (privileged output, never consumer-visible).

@@ -336,36 +336,12 @@ impl LoadedParts {
     pub fn scenario_len(&self) -> usize {
         self.sources.files()[0].text.len()
     }
-
-    /// The rendered errors of the output budget under real-time pacing, if any.
-    pub fn realtime_budget_errors(&self) -> Option<String> {
-        self.realtime_budget_errors_with(Vec::new())
-    }
-
-    /// [`Self::realtime_budget_errors`] with a device plan's transfers (contracts §24).
-    pub fn realtime_budget_errors_with(
-        &self,
-        transfers: Vec<iqsim_scenario::budget::DeviceTraffic>,
-    ) -> Option<String> {
-        let b = iqsim_scenario::budget::budget_with(&self.scenario, true, transfers);
-        let text: String = iqsim_scenario::budget::diagnostics(&b, &self.scenario)
-            .iter()
-            .filter(|d| d.is_error())
-            .map(|d| self.sources.render(d))
-            .collect();
-        (!text.is_empty()).then_some(text)
-    }
 }
 
-/// Checks the output budget of the scenario at `path` for real-time pacing
-/// (contracts §8): `Err(RunError::Budget)` on a known overload. `run_realtime` and
-/// a real-time `run_controlled` do this themselves; callers use it to refuse before
-/// they bind a control endpoint.
-pub fn check_realtime_budget(path: &Path) -> Result<(), RunError> {
-    let parts = load_parts(path, &LibrarySearch::Scenario)?;
-    parts
-        .realtime_budget_errors()
-        .map_or(Ok(()), |text| Err(RunError::Budget(text)))
+/// Checks real-time admission for the specified backend and policies.
+/// Use [`prepare_run`] to retain the admitted plan for recording.
+pub fn check_realtime_budget(path: &Path, options: &RunOptions) -> Result<(), RunError> {
+    prepare_run(path, options.clone(), true).map(drop)
 }
 
 /// Reads, expands, lints and resolves a scenario file, keeping its parsed form.
@@ -906,12 +882,12 @@ fn backend_record(options: &RunOptions, partition: Option<&RunPartition>) -> Bac
 }
 
 /// Plans the run's devices (contracts §24): `None` for the plain CPU backend.
-/// `fits` checks device transfers against the shared resources.
+/// `over` identifies overloaded resources for a projected placement.
 fn plan_backend(
     plan: &RunPlan,
     options: &RunOptions,
     declared: &[DeclaredDevice],
-    fits: &dyn Fn(&[iqsim_scenario::budget::DeviceTraffic]) -> bool,
+    over: &dyn Fn(&[iqsim_scenario::budget::DeviceTraffic]) -> std::collections::BTreeSet<String>,
 ) -> Result<Option<RunPartition>, RunError> {
     let Some(b) = &options.backend else {
         return Ok(None);
@@ -929,7 +905,7 @@ fn plan_backend(
         options.threads.max(1),
         b.partition,
         b.finalize,
-        fits,
+        over,
     )
     .map(Some)
     .map_err(RunError::Budget)
@@ -1227,7 +1203,7 @@ pub fn run_offline(
     out: &Path,
     options: RunOptions,
 ) -> Result<RunManifest, RunError> {
-    record(scenario, out, options, "offline", &mut Unpaced, None)
+    prepare_run(scenario, options, false)?.record(out, None)
 }
 
 /// Record a wall-clock paced run. Late blocks and required delivery timeouts
@@ -1237,7 +1213,7 @@ pub fn run_realtime(
     out: &Path,
     options: RunOptions,
 ) -> Result<RunManifest, RunError> {
-    record(scenario, out, options, "realtime", &mut WallClock, None)
+    prepare_run(scenario, options, true)?.record(out, None)
 }
 
 /// Record a run under an operator service. The scheduler waits for Start.
@@ -1248,25 +1224,7 @@ pub fn run_controlled(
     realtime: bool,
     service: &mut dyn iqsim_contracts::control::ControlService,
 ) -> Result<RunManifest, RunError> {
-    if realtime {
-        record(
-            scenario,
-            out,
-            options,
-            "realtime",
-            &mut WallClock,
-            Some(service),
-        )
-    } else {
-        record(
-            scenario,
-            out,
-            options,
-            "offline",
-            &mut Unpaced,
-            Some(service),
-        )
-    }
+    prepare_run(scenario, options, realtime)?.record(out, Some(service))
 }
 
 // Keep the original resolved inputs in the manifest and consumer knowledge.
@@ -1300,139 +1258,186 @@ pub(crate) fn final_plan<'a>(
     std::borrow::Cow::Owned(result)
 }
 
-fn record(
-    scenario: &Path,
-    out: &Path,
+/// Validated input and device placement held across control endpoint binding.
+pub struct PreparedRun {
+    loaded: LoadedScenario,
+    plan: RunPlan,
     options: RunOptions,
-    mode: &str,
-    pacer: &mut dyn Pacer,
-    service: Option<&mut dyn iqsim_contracts::control::ControlService>,
-) -> Result<RunManifest, RunError> {
-    let start_ms = unix_ms();
-    let started = Instant::now();
+    partition: Option<RunPartition>,
+    realtime: bool,
+    warnings: String,
+}
+
+/// Plans once and admits the complete budget before creating outputs or endpoints.
+pub fn prepare_run(
+    scenario: &Path,
+    options: RunOptions,
+    realtime: bool,
+) -> Result<PreparedRun, RunError> {
     let parts = load_parts(scenario, &LibrarySearch::Scenario)?;
     let plan = RunPlan::new(parts.loaded.resolved.clone())?;
-    // Devices: a split must not newly overload a shared link (contracts §24).
-    let fits = |t: &[iqsim_scenario::budget::DeviceTraffic]| {
-        !iqsim_scenario::budget::budget_with(&parts.scenario, true, t.to_vec()).overloaded()
-    };
-    let partition = plan_backend(&plan, &options, &parts.loaded.devices, &fits)?;
-    // A known real-time overload, device transfers included, is refused before
-    // anything starts (contracts §8, §24).
-    if mode == "realtime"
-        && let Some(text) = parts.realtime_budget_errors_with(
-            partition
-                .as_ref()
-                .map_or_else(Vec::new, |p| p.transfers.clone()),
-        )
-    {
-        return Err(RunError::Budget(text));
+    let partition = plan_backend(&plan, &options, &parts.loaded.devices, &|traffic| {
+        crate::partition::overloads(&parts.scenario, traffic)
+    })?;
+    let traffic = partition
+        .as_ref()
+        .map_or_else(Vec::new, |p| p.transfers.clone());
+    let budget = iqsim_scenario::budget::budget_with(&parts.scenario, realtime, traffic);
+    let mut warnings = String::new();
+    let mut errors = String::new();
+    for d in iqsim_scenario::budget::diagnostics(&budget, &parts.scenario) {
+        let dst = if d.is_error() {
+            &mut errors
+        } else {
+            &mut warnings
+        };
+        dst.push_str(&parts.sources.render(&d));
     }
-    let loaded = parts.loaded;
-    if out.exists() {
-        let mut entries = fs::read_dir(out).map_err(|e| io_err(out, e))?;
-        if entries.next().is_some() {
-            return Err(RunError::Io(format!(
-                "{}: the output directory is not empty",
-                out.display()
-            )));
-        }
+    if !errors.is_empty() {
+        return Err(RunError::Budget(errors));
     }
-    let run_dir = out.join("run");
-    fs::create_dir_all(&run_dir).map_err(|e| io_err(&run_dir, e))?;
-    write_library(&run_dir, &loaded)?;
-    let epoch = (plan.resolved.epoch_unix_seconds, plan.resolved.epoch_nanos);
+    Ok(PreparedRun {
+        loaded: parts.loaded,
+        plan,
+        options,
+        partition,
+        realtime,
+        warnings,
+    })
+}
 
-    let (outputs, run, telemetry) = render_all(
-        &plan,
-        &options,
-        partition.as_ref().map(|p| &p.set),
-        pacer,
-        |spec| match spec.network {
-            None => {
-                let mut writers = Vec::with_capacity(spec.streams.len());
-                for m in &spec.streams {
-                    writers.push(sigmf_writer(&plan, out, spec.name, m, epoch)?);
+impl PreparedRun {
+    /// Host-specific diagnostics kept outside deterministic run data.
+    pub fn budget_warnings(&self) -> &str {
+        &self.warnings
+    }
+
+    /// Records the admitted run, optionally under an operator service.
+    pub fn record(
+        self,
+        out: &Path,
+        service: Option<&mut dyn iqsim_contracts::control::ControlService>,
+    ) -> Result<RunManifest, RunError> {
+        let start_ms = unix_ms();
+        let started = Instant::now();
+        let Self {
+            loaded,
+            plan,
+            options,
+            partition,
+            realtime,
+            ..
+        } = self;
+        let (mode, pacer): (&str, &mut dyn Pacer) = if realtime {
+            ("realtime", &mut WallClock)
+        } else {
+            ("offline", &mut Unpaced)
+        };
+        if out.exists() {
+            let mut entries = fs::read_dir(out).map_err(|e| io_err(out, e))?;
+            if entries.next().is_some() {
+                return Err(RunError::Io(format!(
+                    "{}: the output directory is not empty",
+                    out.display()
+                )));
+            }
+        }
+        let run_dir = out.join("run");
+        fs::create_dir_all(&run_dir).map_err(|e| io_err(&run_dir, e))?;
+        write_library(&run_dir, &loaded)?;
+        let epoch = (plan.resolved.epoch_unix_seconds, plan.resolved.epoch_nanos);
+
+        let (outputs, run, telemetry) = render_all(
+            &plan,
+            &options,
+            partition.as_ref().map(|p| &p.set),
+            pacer,
+            |spec| match spec.network {
+                None => {
+                    let mut writers = Vec::with_capacity(spec.streams.len());
+                    for m in &spec.streams {
+                        writers.push(sigmf_writer(&plan, out, spec.name, m, epoch)?);
+                    }
+                    Ok(Box::new(PerStream {
+                        writers,
+                        write: |(_, w): &mut (String, SigmfWriter), samples: &Samples| {
+                            write_samples_sigmf(w, samples)
+                        },
+                        close: |(path, w): (String, SigmfWriter)| {
+                            let summary = w.finish()?;
+                            Ok((path, summary.sample_count, summary.sha256_hex()))
+                        },
+                        // File close also synchronizes all data and metadata to stable storage.
+                        timeout: std::time::Duration::from_secs(5),
+                    }) as Box<dyn BlockSink>)
                 }
-                Ok(Box::new(PerStream {
-                    writers,
-                    write: |(_, w): &mut (String, SigmfWriter), samples: &Samples| {
-                        write_samples_sigmf(w, samples)
-                    },
-                    close: |(path, w): (String, SigmfWriter)| {
-                        let summary = w.finish()?;
-                        Ok((path, summary.sample_count, summary.sha256_hex()))
-                    },
-                    // File close also synchronizes all data and metadata to stable storage.
-                    timeout: std::time::Duration::from_secs(5),
-                }) as Box<dyn BlockSink>)
-            }
-            Some(k) if k.kind == "zmq_framed" => {
-                Ok(Box::new(FramedSink::start(k, spec.streams)?) as Box<dyn BlockSink>)
-            }
-            Some(k) => Ok(Box::new(VitaSink::start(k, spec.streams)?) as Box<dyn BlockSink>),
-        },
-        true,
-        service.map_or(Control::None, |service| Control::Live(&run_dir, service)),
-    )?;
+                Some(k) if k.kind == "zmq_framed" => {
+                    Ok(Box::new(FramedSink::start(k, spec.streams)?) as Box<dyn BlockSink>)
+                }
+                Some(k) => Ok(Box::new(VitaSink::start(k, spec.streams)?) as Box<dyn BlockSink>),
+            },
+            true,
+            service.map_or(Control::None, |service| Control::Live(&run_dir, service)),
+        )?;
 
-    let telemetry_path = run_dir.join("telemetry.json");
-    fs::write(
-        &telemetry_path,
-        serde_json::to_vec(&telemetry).expect("telemetry serializes"),
-    )
-    .map_err(|e| io_err(&telemetry_path, e))?;
-    let actual = final_plan(&plan, &run);
-    let truth = canonical_json(&truth_record(&actual, &run)?);
-    let truth_path = run_dir.join("truth.json");
-    fs::write(&truth_path, &truth).map_err(|e| io_err(&truth_path, e))?;
-    let exports = crate::exports::run_exports(&plan, &run)?;
-    for f in &exports {
-        let path = out.join(&f.path);
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
+        let telemetry_path = run_dir.join("telemetry.json");
+        fs::write(
+            &telemetry_path,
+            serde_json::to_vec(&telemetry).expect("telemetry serializes"),
+        )
+        .map_err(|e| io_err(&telemetry_path, e))?;
+        let actual = final_plan(&plan, &run);
+        let truth = canonical_json(&truth_record(&actual, &run)?);
+        let truth_path = run_dir.join("truth.json");
+        fs::write(&truth_path, &truth).map_err(|e| io_err(&truth_path, e))?;
+        let exports = crate::exports::run_exports(&plan, &run)?;
+        for f in &exports {
+            let path = out.join(&f.path);
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
+            }
+            fs::write(&path, &f.bytes).map_err(|e| io_err(&path, e))?;
         }
-        fs::write(&path, &f.bytes).map_err(|e| io_err(&path, e))?;
-    }
 
-    let resolved = serde_json::to_value(&plan.resolved).expect("resolved scenario serializes");
-    let manifest = RunManifest {
-        manifest_schema_version: MANIFEST_SCHEMA_VERSION,
-        numeric_contract_version: NUMERIC_CONTRACT_VERSION,
-        build: build_identity(),
-        scenario: ScenarioRecord {
-            source_path: loaded.path.display().to_string(),
-            source_sha256: sha256_hex(&loaded.bytes),
-            resolved_sha256: canonical_sha256(&resolved),
-            resolved,
-        },
-        seed: plan.resolved.seed,
-        run_mode: mode.to_owned(),
-        block_ps: plan.resolved.block_ps,
-        duration_ps: plan.resolved.duration_ps,
-        assets: asset_registry(&plan.resolved)?.records(),
-        warnings: resolution_warnings(&plan.resolved),
-        event_log: run.event_log.clone(),
-        outputs,
-        truth: TruthRecord {
-            path: "run/truth.json".to_owned(),
-            sha256: sha256_hex(&truth),
-        },
-        exports: exports
-            .iter()
-            .map(crate::exports::ExportFile::record)
-            .collect(),
-        backend: backend_record(&options, partition.as_ref()),
-        nondeterministic: NondeterministicRecord {
-            wall_clock_start_unix_ms: start_ms,
-            wall_clock_end_unix_ms: unix_ms(),
-            host: None,
-            render_seconds: started.elapsed().as_secs_f64(),
-        },
-    };
-    let manifest_path = run_dir.join("manifest.json");
-    fs::write(&manifest_path, manifest.to_json()).map_err(|e| io_err(&manifest_path, e))?;
-    Ok(manifest)
+        let resolved = serde_json::to_value(&plan.resolved).expect("resolved scenario serializes");
+        let manifest = RunManifest {
+            manifest_schema_version: MANIFEST_SCHEMA_VERSION,
+            numeric_contract_version: NUMERIC_CONTRACT_VERSION,
+            build: build_identity(),
+            scenario: ScenarioRecord {
+                source_path: loaded.path.display().to_string(),
+                source_sha256: sha256_hex(&loaded.bytes),
+                resolved_sha256: canonical_sha256(&resolved),
+                resolved,
+            },
+            seed: plan.resolved.seed,
+            run_mode: mode.to_owned(),
+            block_ps: plan.resolved.block_ps,
+            duration_ps: plan.resolved.duration_ps,
+            assets: asset_registry(&plan.resolved)?.records(),
+            warnings: resolution_warnings(&plan.resolved),
+            event_log: run.event_log.clone(),
+            outputs,
+            truth: TruthRecord {
+                path: "run/truth.json".to_owned(),
+                sha256: sha256_hex(&truth),
+            },
+            exports: exports
+                .iter()
+                .map(crate::exports::ExportFile::record)
+                .collect(),
+            backend: backend_record(&options, partition.as_ref()),
+            nondeterministic: NondeterministicRecord {
+                wall_clock_start_unix_ms: start_ms,
+                wall_clock_end_unix_ms: unix_ms(),
+                host: None,
+                render_seconds: started.elapsed().as_secs_f64(),
+            },
+        };
+        let manifest_path = run_dir.join("manifest.json");
+        fs::write(&manifest_path, manifest.to_json()).map_err(|e| io_err(&manifest_path, e))?;
+        Ok(manifest)
+    }
 }
 
 /// What replay verified.
@@ -1739,7 +1744,7 @@ pub(crate) fn render_replay(
     // Every input checks out: re-render into hashing sinks.
     let plan = RunPlan::new(resolved)?;
     // Replay is unpaced: device transfers need no budget check.
-    let partition = plan_backend(&plan, &options, &devices, &|_| true)?;
+    let partition = plan_backend(&plan, &options, &devices, &|_| Default::default())?;
     let (outputs, run, _) = render_all(
         &plan,
         &options,

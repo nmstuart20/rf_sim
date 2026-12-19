@@ -373,9 +373,11 @@ impl CudaBackend {
         }
     }
 
-    /// The same device, every call on stream `index` (modulo the device's stream
+    /// The same device, renders and uploads on stream `index` (modulo the device's stream
     /// count) instead of round robin. Entries pinned to different streams of one GPU
     /// render concurrently; their sums are identical to the CPU's like any other.
+    /// Downloads and finalization of sums already on this GPU stay on the
+    /// producing stream, even when a different pinned backend requests them.
     pub fn on_stream(&self, index: usize) -> Self {
         #[cfg(feature = "cuda")]
         {
@@ -683,6 +685,14 @@ impl ResidentSums for DeviceSums {
     }
     fn download(&self) -> Result<Vec<i64>, RenderError> {
         DeviceSums::download(self).map_err(render_error)
+    }
+    #[cfg(feature = "cuda")]
+    fn copy_from_host(&mut self, src: &[i64]) -> Result<(), RenderError> {
+        self.inner.copy_from_host(src).map_err(render_error)
+    }
+    #[cfg(feature = "cuda")]
+    fn copy_to_host(&self, dst: &mut [i64]) -> Result<(), RenderError> {
+        self.inner.copy_to_host(dst).map_err(render_error)
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self

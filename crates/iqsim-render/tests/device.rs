@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Multi-device partitioning on CPU devices (contracts §24.6): emitter partitions over
 //! several CPU entries, reduced exactly and finalized once on the host or a
 //! designated device, match an unsplit run bit for bit. The same harness runs on GPUs
@@ -61,7 +63,16 @@ fn split_cpu_partitions_match_an_unsplit_run() {
 
 #[test]
 fn split_keeps_each_emission_together_and_balances_by_weight() {
-    let w = mixed_list(4000, 40, 3, 1_099_511_627_776.0, 30);
+    let mut w = mixed_list(4000, 40, 3, 1_099_511_627_776.0, 30);
+    for p in &mut w.paths {
+        p.len = 2000;
+    }
+    let mut tails = w.paths.clone();
+    for p in &mut tails {
+        p.first = 2000;
+    }
+    w.paths.extend(tails);
+    w.validate().unwrap();
     let lists = split_work(&w, &[3, 1]);
     assert_eq!(lists.len(), 2);
     assert_eq!(
@@ -71,6 +82,12 @@ fn split_keeps_each_emission_together_and_balances_by_weight() {
     for l in &lists {
         l.validate().unwrap();
     }
+    let mut remaining = w.paths.clone();
+    for path in lists.iter().flat_map(|l| &l.paths) {
+        let index = remaining.iter().position(|p| p == path).unwrap();
+        remaining.swap_remove(index);
+    }
+    assert!(remaining.is_empty());
     // No emission in both lists.
     for p in &lists[0].paths {
         assert!(!lists[1].paths.iter().any(|q| q.emission == p.emission));
@@ -152,5 +169,44 @@ fn empty_partitions_and_empty_blocks_reduce_to_zero() {
     assert_eq!(
         render_assigned(&d, &a, &none).unwrap().to_host().unwrap(),
         vec![0; 200]
+    );
+}
+
+#[test]
+fn placement_uses_current_load_in_input_order() {
+    let mut w = work_list(Workload::Dense, 64, 3, 5);
+    w.paths[0].len = 1;
+    w.paths.swap(1, 2);
+    let lists = split_work(&w, &[2, 1]);
+    assert_eq!(lists[0].paths, [w.paths[0], w.paths[2]]);
+    assert_eq!(lists[1].paths, [w.paths[1]]);
+    w.paths.truncate(2);
+    w.paths[0].len = 64;
+    assert_eq!(split_work(&w, &[2, 1])[1].paths, [w.paths[1]]);
+}
+
+#[test]
+fn pathless_split_and_component_counts_are_checked_before_allocation() {
+    let mut w = work_list(Workload::Dense, 64, 0, 5);
+    let a = Assignment {
+        parts: vec![part(0, 1), part(1, 1)],
+        finalizer: Finalizer::Host,
+    };
+    for len in [0, u64::MAX] {
+        w.len = len;
+        assert!(matches!(
+            render_assigned(&devices(), &a, &w),
+            Err(RenderError::WorkList(_))
+        ));
+    }
+    assert!(reduce_exact(usize::MAX, &[]).is_err());
+    assert!(
+        iqsim_render::device::finalize_port(
+            &[],
+            &iqsim_render::device::BlockSums::Host(vec![]),
+            usize::MAX,
+            iqsim_receiver::OutputFormat::Ci16
+        )
+        .is_err()
     );
 }

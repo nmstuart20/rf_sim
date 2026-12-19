@@ -122,14 +122,20 @@ fn plausible(
 /// is the length of the scenario file: spans below it are the scenario's own (the
 /// rest come from library files). `realtime` selects the budget's pacing.
 pub fn advise(scenario: &Scenario, scenario_len: usize, realtime: bool) -> Vec<Diagnostic> {
+    advise_with_budget(scenario, scenario_len, &budget::budget(scenario, realtime))
+}
+
+/// Advisories using an aggregate budget that includes planned device traffic.
+pub fn advise_with_budget(
+    scenario: &Scenario,
+    scenario_len: usize,
+    aggregate: &budget::Budget,
+) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     attachments(scenario, scenario_len, &mut out);
     overlaps(scenario, &mut out);
     plausibility(scenario, &mut out);
-    out.extend(budget::diagnostics(
-        &budget::budget(scenario, realtime),
-        scenario,
-    ));
+    out.extend(budget::diagnostics(aggregate, scenario));
     out.sort_by_key(|d| {
         d.span
             .as_ref()

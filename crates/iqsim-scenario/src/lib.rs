@@ -28,7 +28,7 @@ mod library;
 mod model;
 mod validate;
 
-pub use advise::{PLAUSIBILITY, Plausibility, advise, is_realtime};
+pub use advise::{PLAUSIBILITY, Plausibility, advise, advise_with_budget, is_realtime};
 pub use diagnostic::{Diagnostic, Severity, SourceFile, Sources, line_col};
 pub use epoch::Epoch;
 pub use ident::{Ident, LibraryRef};

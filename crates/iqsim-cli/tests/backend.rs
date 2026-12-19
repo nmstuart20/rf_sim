@@ -28,7 +28,11 @@ fn example() -> String {
 
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("iqsim-cli-backend-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !dir.exists(),
+        "test output already exists: {}",
+        dir.display()
+    );
     dir
 }
 
@@ -44,8 +48,8 @@ fn run(
 ) -> (String, serde_json::Value, PathBuf, String) {
     let out = temp(name);
     let o = out.display().to_string();
-    let e = example();
-    let mut args = vec!["run", "--offline", e.as_str(), "--out", o.as_str()];
+    let e = Path::new(env!("CARGO_MANIFEST_DIR")).join("../iqsim-runtime/tests/devices.toml");
+    let mut args = vec!["run", "--offline", e.to_str().unwrap(), "--out", o.as_str()];
     args.extend_from_slice(extra);
     let r = sim(&args, env);
     assert!(r.status.success(), "{}", text(&r.stderr));
@@ -170,6 +174,19 @@ fn bench_writes_a_report_with_cpu_throughput_and_margins() {
     assert_eq!(cpu["margins"][1]["rate_sps"], 100_000_000);
     assert_eq!(report["sinks"], serde_json::json!([]));
     assert_eq!(report["config"]["block_len"], 2000);
+    let too_long = (iqsim_core::MAX_BLOCK_LEN + 1).to_string();
+    let r = sim(
+        &[
+            "bench",
+            "--backend",
+            "cpu",
+            "--no-sinks",
+            "--block",
+            &too_long,
+        ],
+        &[],
+    );
+    assert_eq!(r.status.code(), Some(2));
     // A stray argument is a usage error.
     let r = sim(&["bench", "--no-sinks", "extra"], &[]);
     assert_eq!(r.status.code(), Some(2));
@@ -233,6 +250,47 @@ fn every_backend_gives_the_same_run_and_replays_on_the_others() {
         let _ = std::fs::remove_dir_all(cpu_out);
         return;
     }
+    // A bad control endpoint must never mask the device admission error.
+    let dir = temp("admission");
+    std::fs::create_dir(&dir).unwrap();
+    let scenario = dir.join("over.toml");
+    let backend = format!("cuda:{}", devices[0]["ordinal"]);
+    std::fs::write(
+        &scenario,
+        format!(
+            r#"{}
+[[resources]]
+name = "tiny_link"
+kind = "pcie"
+capacity = "1 Mb/s"
+
+[[devices]]
+name = "{backend}"
+resources = ["tiny_link"]
+"#,
+            include_str!("../../../examples/minimal.toml")
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    let r = sim(
+        &[
+            "run",
+            "--realtime",
+            scenario.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+            "--backend",
+            &backend,
+            "--control",
+            "bad://endpoint",
+        ],
+        &[],
+    );
+    assert_eq!(r.status.code(), Some(1));
+    assert!(text(&r.stderr).contains("tiny_link"), "{}", text(&r.stderr));
+    assert!(!out.exists());
+    std::fs::remove_dir_all(dir).unwrap();
     for d in &devices {
         let b = format!("cuda:{}", d["ordinal"]);
         let (got, m, out, stderr) = run(&b.replace(':', "-"), &["--backend", &b], &[]);
@@ -284,7 +342,7 @@ fn every_backend_gives_the_same_run_and_replays_on_the_others() {
         };
         assert_eq!(recorded.len(), want, "{tag}: {m}");
         let assignments = m["backend"]["assignments"].as_array().unwrap();
-        assert_eq!(assignments.len(), 2, "{tag}");
+        assert_eq!(assignments.len(), 3, "{tag}");
         if tag.starts_with("m-split") {
             assert!(
                 assignments
@@ -325,6 +383,7 @@ fn every_backend_gives_the_same_run_and_replays_on_the_others() {
         assert_eq!(g["kind"], "gpu");
         assert!(g["transfer"]["d2h_bytes_per_s"].as_f64().unwrap() > 0.0);
         assert!(g["margins"][1]["transfer"]["partition_d2h_margin"].is_number());
+        assert!(g["margins"][1]["transfer"]["max_finalize_channels"].is_number());
     }
     let _ = std::fs::remove_file(file);
     let _ = std::fs::remove_dir_all(cpu_out);

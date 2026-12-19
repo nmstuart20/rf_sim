@@ -237,7 +237,7 @@ fn report() -> serde_json::Value {
                 "machine_code": d.has_machine_code(),
                 "describe": d.describe(),
             })).collect::<Vec<_>>(),
-            "default": if devices.len() > 1 { "every CUDA device (auto)" } else { "cuda:0" },
+            "default": if devices.len() > 1 { "every CUDA device (auto)".to_owned() } else { format!("cuda:{}",devices[0].ordinal) },
         }),
         Ok(_) => json!({
             "cuda_build": build,

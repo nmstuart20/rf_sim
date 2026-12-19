@@ -144,7 +144,7 @@ fn declared_devices_are_planned_and_their_transfers_budgeted() {
              [[resources]]\nname = \"g0\"\nkind = \"pcie\"\ncapacity = \"16 GB/s\"\nvia = \"root\"\n\
              [[resources]]\nname = \"g1\"\nkind = \"pcie\"\ncapacity = \"16 GB/s\"\nvia = \"root\"\n\
              [[devices]]\nname = \"cuda:0\"\nresources = [\"g0\"]\n\
-             [[devices]]\nname = \"cuda:1\"\nresources = [\"g1\"]\npath_rate = 2e9\n"
+             [[devices]]\nname = \"cuda:1\"\nresources = [\"g1\"]\npath_rate = 1e9\n"
         )
     };
     let text = minimal()
@@ -164,7 +164,7 @@ fn declared_devices_are_planned_and_their_transfers_budgeted() {
     .unwrap();
     let plan = report.devices.as_ref().expect("a device plan");
     assert_eq!(plan.devices.len(), 2);
-    assert_eq!(plan.devices[1].path_rate, 2e9);
+    assert_eq!(plan.devices[1].path_rate, 1e9);
     assert_eq!(plan.assignments.len(), 2);
     // One whole channel per GPU, each finalized where it renders: only output (and LO
     // phases, none here) crosses PCIe.
@@ -173,7 +173,20 @@ fn declared_devices_are_planned_and_their_transfers_budgeted() {
         .iter()
         .map(|a| a.finalizer.as_str())
         .collect();
-    assert!(owners.iter().all(|f| f.starts_with("cuda:")), "{owners:?}");
+    assert_eq!(owners, ["cuda:0", "cuda:1"]);
+    assert_eq!(report.budget.transfers.len(), 2);
+    for link in ["g0", "g1"] {
+        assert_eq!(
+            report
+                .budget
+                .resources
+                .iter()
+                .find(|r| r.name == link)
+                .unwrap()
+                .in_bps,
+            3.2e9
+        );
+    }
     assert!(
         report
             .budget

@@ -231,6 +231,10 @@ pub struct DevicePlanReport {
     pub assignments: Vec<AssignmentReport>,
     /// The in-flight window the devices' memory allows (absent: no GPU limit).
     pub max_inflight_blocks: Option<u64>,
+    /// Memory refusal under the dry run’s assumed device capacity.
+    pub memory_error: Option<String>,
+    #[serde(skip)]
+    render_limits: BTreeMap<usize, u64>,
     /// Some device beyond 80 % of its throughput.
     pub overloaded: bool,
     /// The planner's decisions.
@@ -377,13 +381,13 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
         .realtime
         .unwrap_or_else(|| iqsim_scenario::is_realtime(&parts.scenario));
     let mut diagnostics = parts.warnings.clone();
-    diagnostics.extend(iqsim_scenario::advise(
+    let plan = RunPlan::new(parts.loaded.resolved.clone())?;
+    let (budget, mut devices) = device_plan(&parts.scenario, &plan, realtime, &mut diagnostics)?;
+    diagnostics.extend(iqsim_scenario::advise_with_budget(
         &parts.scenario,
         parts.scenario_len(),
-        realtime,
+        &budget,
     ));
-    let plan = RunPlan::new(parts.loaded.resolved.clone())?;
-    let (budget, devices) = device_plan(&parts, &plan, realtime, &mut diagnostics);
     let r = &plan.resolved;
     let mut pipeline = Pipeline::new_survey(&plan)?;
     let blocks = pipeline.block_count();
@@ -455,6 +459,22 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
     }
     while let Some(work) = pipeline.survey_step()? {
         for (i, wl, log) in work {
+            if let Some(report) = &mut devices
+                && report.memory_error.is_none()
+                && let Some(&limit) = report.render_limits.get(&i)
+                && crate::partition::render_bytes(&wl) > limit
+            {
+                let message = format!(
+                    "stream {} block {} exceeds the GPU render allocation of {limit} bytes per part",
+                    plan.streams[i].resolved.id, wl.block
+                );
+                diagnostics.push(
+                    Diagnostic::new(parts.scenario.devices[0].name.span(), message.clone())
+                        .with_help("shorten render.block or reduce the source count"),
+                );
+                report.memory_error = Some(message);
+                report.max_inflight_blocks = None;
+            }
             let bin = usize::try_from(wl.block / bin_blocks)
                 .unwrap_or(0)
                 .min(nbins - 1);
@@ -772,25 +792,41 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
     })
 }
 
-/// The budget with the transfers of the declared devices' partition plan, and the
-/// plan's report; adds the budget diagnostics the plan's transfers cause.
+/// Lint the declared devices with the same placement, memory and resource
+/// checks as dry-run, without surveying the scenario or opening devices.
+pub fn lint_advisories(
+    scenario: &Scenario,
+    base: &Path,
+    len: usize,
+    realtime: bool,
+) -> Result<Vec<Diagnostic>, RunError> {
+    if scenario.devices.is_empty() {
+        return Ok(iqsim_scenario::advise(scenario, len, realtime));
+    }
+    let plan = RunPlan::new(crate::resolve(scenario, base)?)?;
+    let mut diagnostics = Vec::new();
+    let (budget, _) = device_plan(scenario, &plan, realtime, &mut diagnostics)?;
+    diagnostics.extend(iqsim_scenario::advise_with_budget(scenario, len, &budget));
+    Ok(diagnostics)
+}
+
 fn device_plan(
-    parts: &crate::offline::LoadedParts,
+    scenario: &Scenario,
     plan: &RunPlan,
     realtime: bool,
     diagnostics: &mut Vec<Diagnostic>,
-) -> (Budget, Option<DevicePlanReport>) {
+) -> Result<(Budget, Option<DevicePlanReport>), RunError> {
     use crate::partition::{
         FinalizePolicy, PartitionPolicy, channel_spec, declared_specs, plan_memory,
         plan_partitions, stream_loads, transfers,
     };
     use iqsim_render::device::Finalizer;
-    let declared = &parts.loaded.devices;
+    let declared = crate::partition::declared_devices(scenario);
     if declared.is_empty() {
-        return (budget::budget(&parts.scenario, realtime), None);
+        return Ok((budget::budget(scenario, realtime), None));
     }
     let workers = crate::offline::RunOptions::default().threads;
-    let specs = declared_specs(declared, workers);
+    let specs = declared_specs(&declared, workers);
     let loads = stream_loads(plan);
     let rendered: Vec<usize> = (0..plan.streams.len())
         .filter(|&i| !plan.streams[i].resolved.sinks.is_empty())
@@ -799,21 +835,23 @@ fn device_plan(
         .iter()
         .map(|&i| channel_spec(plan, i, loads[i]))
         .collect();
-    let fits = |t: &[budget::DeviceTraffic]| {
-        !budget::budget_with(&parts.scenario, true, t.to_vec()).overloaded()
-    };
     let p = plan_partitions(
         &specs,
         &channels,
         PartitionPolicy::Auto,
         FinalizePolicy::Owner,
-        &fits,
-    );
-    let mut notes = p.notes.clone();
+        &|traffic| crate::partition::overloads(scenario, traffic),
+    )
+    .map_err(RunError::Budget)?;
+    let mut memory_error = None;
     let max_inflight_blocks = match plan_memory(&specs, &channels, &p.assignments, workers) {
         Ok(m) => (m.max_inflight_blocks != usize::MAX).then_some(m.max_inflight_blocks as u64),
         Err(e) => {
-            notes.push(e);
+            diagnostics.push(
+                Diagnostic::new(scenario.devices[0].name.span(), e.clone())
+                    .with_help("shorten render.block or reduce the number of channels per GPU"),
+            );
+            memory_error = Some(e);
             None
         }
     };
@@ -822,19 +860,7 @@ fn device_plan(
         .zip(&p.assignments)
         .flat_map(|(c, a)| transfers(&specs, c, a))
         .collect();
-    let with = budget::budget_with(&parts.scenario, realtime, traffic);
-    // The plain budget's diagnostics are already in (lint advisories); add what the
-    // transfers change.
-    let plain: Vec<String> =
-        budget::diagnostics(&budget::budget(&parts.scenario, realtime), &parts.scenario)
-            .into_iter()
-            .map(|d| d.message)
-            .collect();
-    for d in budget::diagnostics(&with, &parts.scenario) {
-        if !plain.contains(&d.message) {
-            diagnostics.push(d);
-        }
-    }
+    let with = budget::budget_with(scenario, realtime, traffic);
     let report = DevicePlanReport {
         devices: specs
             .iter()
@@ -865,9 +891,21 @@ fn device_plan(
             .collect(),
         max_inflight_blocks,
         overloaded: p.overloaded,
-        notes,
+        notes: p.notes,
+        memory_error,
+        render_limits: rendered
+            .iter()
+            .zip(&channels)
+            .zip(&p.assignments)
+            .filter(|(_, a)| {
+                a.parts
+                    .iter()
+                    .any(|p| specs[p.device].kind == iqsim_render::device::DeviceKind::Gpu)
+            })
+            .map(|((&i, c), _)| (i, c.render_limit()))
+            .collect(),
     };
-    (with, Some(report))
+    Ok((with, Some(report)))
 }
 
 /// A column-aligned table, every line indented by two.
@@ -1248,7 +1286,7 @@ impl DryRunReport {
                 "sinks": sinks,
                 "resources": resources,
                 "transfers": b.transfers.iter().map(|t| json!({
-                    "resource": t.resource, "device": t.device, "stream": t.stream,
+                    "resources": t.resources, "device": t.device, "stream": t.stream,
                     "kind": t.kind.name(), "out_bps": t.out_bps, "in_bps": t.in_bps,
                 })).collect::<Vec<_>>(),
             },
@@ -1263,6 +1301,29 @@ impl DryRunReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn infeasible_device_memory_has_an_error_and_distinct_status() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let src = format!(
+            "{}\n[[devices]]\nname = \"cuda:0\"\n",
+            include_str!("../../../examples/iq_file.toml")
+        );
+        let scenario = iqsim_scenario::load(&src, "test", &base, &LibrarySearch::Scenario)
+            .result
+            .unwrap()
+            .scenario;
+        let mut plan = RunPlan::new(crate::resolve(&scenario, &base).unwrap()).unwrap();
+        // Eight independent sources whose stage-1 windows each reach the
+        // per-window limit already exceed the 4 GiB assumption with one worker.
+        plan.resolved.block_ps = 2_000_000_000_000;
+        plan.resolved.emitters = vec![plan.resolved.emitters[0].clone(); 8];
+        let mut diagnostics = Vec::new();
+        let (_, devices) = device_plan(&scenario, &plan, false, &mut diagnostics).unwrap();
+        let devices = devices.unwrap();
+        assert!(devices.memory_error.unwrap().contains("cuda:0"));
+        assert!(diagnostics.iter().any(|d| d.is_error() && d.help.is_some()));
+    }
 
     #[test]
     fn seconds_trim_trailing_zeros() {

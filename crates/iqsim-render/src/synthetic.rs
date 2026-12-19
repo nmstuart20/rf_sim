@@ -1,6 +1,6 @@
 //! Synthetic work lists for benchmarks (`sim bench`, contracts §24.5).
 //!
-//! Deterministic in their arguments (a SplitMix64 stream seeded by `seed`), valid
+//! Deterministic in their arguments (a Philox stream seeded by `seed`), valid
 //! ([`BlockWorkList::validate`]) and well within the headroom proof:
 //!
 //! - **Dense:** every path covers the whole block. Seven in eight are CW carriers at
@@ -40,16 +40,14 @@ impl Workload {
     }
 }
 
-/// SplitMix64.
-struct Rng(u64);
+/// One synthetic emitter's draws, indexed by draw position within the workload.
+struct Rng(iqsim_core::PhiloxStream, u64);
 
 impl Rng {
     fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+        let [lo, hi, _, _] = self.0.block(self.1, 0);
+        self.1 += 1;
+        u64::from(hi) << 32 | u64::from(lo)
     }
 
     /// Uniform in [-1, 1).
@@ -83,7 +81,7 @@ fn unit_edge() -> EdgeTableArena {
 /// `lsb_per_volt` = 2⁴⁰ (1 V full scale). Each path's peak contribution is 2³⁰ LSB.
 pub fn work_list(kind: Workload, len: u64, paths: usize, seed: u64) -> BlockWorkList {
     let len = len.max(16);
-    let mut rng = Rng(seed);
+    let stream = iqsim_core::StreamId::new(iqsim_core::StreamKind::Behavior, kind as u16);
     let volts = 1.0 / 1024.0; // 2⁻¹⁰ V × 2⁴⁰ LSB/V = 2³⁰ LSB
     let mut list = BlockWorkList {
         target: TargetDesc {
@@ -105,10 +103,11 @@ pub fn work_list(kind: Workload, len: u64, paths: usize, seed: u64) -> BlockWork
     let mut windows = SourceWindowArena::default();
     let one = 1_i128 << 96; // one sample per sample, Q32.96
     for p in 0..paths {
+        let mut rng = Rng(iqsim_core::PhiloxStream::new(seed, p as u32, stream), 0);
         // A carrier offset anywhere in the band and a random start phase (0.128).
         let phase = linear(
             i128::from(rng.next()) << 64,
-            (i128::from(rng.next() as i64)) << 32,
+            i128::from(rng.next() as i64) << 64,
         );
         let mut seg = PathSegment {
             delay: PolyRegisters::default(),
@@ -189,6 +188,11 @@ mod tests {
         for kind in [Workload::Dense, Workload::Sparse] {
             let a = work_list(kind, 4096, 17, 7);
             a.validate().unwrap();
+            assert!(
+                a.paths
+                    .iter()
+                    .any(|p| (p.phase.words[3] as i64).unsigned_abs() > 1 << 62)
+            );
             assert_eq!(a.paths.len(), 17);
             assert_eq!(
                 a.content_hash(),

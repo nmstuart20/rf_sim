@@ -1,0 +1,111 @@
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 21
+run_mode = "offline"
+
+[metadata]
+name = "devices"
+
+[render]
+duration = "11.5 ms"
+block = "1 ms"
+
+[[platforms]]
+name = "beacon"
+position = { lat = "38°55'00.0\"N", lon = "77°02'11.5\"W", alt = "10 m AGL" }
+
+[[platforms]]
+name = "site"
+position = { mgrs = "18SUJ2337106519", alt = "25 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic" }]
+
+[[emitters]]
+name = "cw_a"
+platform = "beacon"
+frequency = "1090 MHz"
+power = "40 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[emitters]]
+name = "cw_b"
+platform = "beacon"
+frequency = "1091.3 MHz"
+power = "37 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[emitters]]
+name = "cw_d"
+platform = "beacon"
+frequency = "1090.7 MHz"
+power = "37 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[emitters]]
+name = "cw_e"
+platform = "beacon"
+frequency = "1089.3 MHz"
+power = "37 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[emitters]]
+name = "cw_c"
+platform = "beacon"
+frequency = "1088.2 MHz"
+power = "35 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[emitters]]
+name = "pulser"
+platform = "beacon"
+frequency = "1089.5 MHz"
+power = "45 dBm"
+behavior = "periodic"
+waveform = "pulse"
+pulse = { width = "1 us", rise = "50 ns", fall = "50 ns" }
+periodic = { interval = "0.7 ms", start = "0.1 ms" }
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "mast"
+
+[[receivers.channels]]
+name = "ch0"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+front_end = { gain = "30 dB", noise_figure = "5 dB" }
+lo = { model = "fixed_offset", offset = "1.5 kHz" }
+iq = { gain_imbalance = "0.5 dB", phase_skew = "2 deg", dc_i = 0.01 }
+decimation = { factor = 2 }
+agc = { target = "-6 dB" }
+adc = { full_scale = "-62 dBm", bits = 10 }
+sinks = ["recording"]
+
+[[receivers.channels]]
+name = "ch1"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+front_end = { gain = "30 dB", noise_figure = "5 dB" }
+adc = { full_scale = "-50 dBm", bits = 12 }
+sinks = ["recording"]
+
+[[antenna_ports]]
+name = "port"
+platform = "site"
+mount = "mast"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+full_scale = "-20 dBm"
+sinks = ["recording"]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"

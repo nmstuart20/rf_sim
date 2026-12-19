@@ -446,7 +446,7 @@ fn a_shared_root_carries_every_link_and_sink_behind_it() {
     assert_eq!(budget::crossed(&s, &["g0", "g1"]), ["g0", "root", "g1"]);
     // Raw sums of one 100 MS/s partition per GPU: 1.6 GB/s = 12.8 Gb/s each.
     let sums = |device: &str, resource: &str| DeviceTraffic {
-        resource: resource.into(),
+        resources: vec![resource.into()],
         device: device.into(),
         stream: "rx.c0".into(),
         kind: TransferKind::Partition,
@@ -459,6 +459,14 @@ fn a_shared_root_carries_every_link_and_sink_behind_it() {
     let load = |b: &budget::Budget, name: &str| {
         b.resources.iter().find(|r| r.name == name).unwrap().clone()
     };
+    let mut multi = sums("cuda:0", "g0");
+    multi
+        .resources
+        .extend(["root", "g1", "g0"].map(String::from));
+    let overlap = budget::budget_with(&s, true, vec![multi]);
+    for name in ["g0", "g1", "root"] {
+        assert_eq!(load(&overlap, name).in_bps, 12.8e9);
+    }
     // The NIC's 400 MB/s of VITA-49 also crosses the root.
     let root = load(&two, "root");
     assert!(root.out_bps > 3.2e9, "{root:?}");
@@ -497,6 +505,7 @@ fn malformed_devices_and_via_chains_are_lint_errors() {
     for (extra, expect) in [
         ("[[devices]]\nname = \"gpu0\"\n", "`cpu` or `cuda:N`"),
         ("[[devices]]\nname = \"cuda:x\"\n", "`cpu` or `cuda:N`"),
+        ("[[devices]]\nname = \"cuda:00\"\n", "`cpu` or `cuda:N`"),
         (
             "[[devices]]\nname = \"cuda:0\"\n[[devices]]\nname = \"cuda:0\"\n",
             "declared twice",

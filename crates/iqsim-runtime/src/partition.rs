@@ -26,7 +26,7 @@
 //! [`plan_memory`] sizes the run's in-flight window from each GPU's reported memory,
 //! and [`transfers`] lists what crosses each device's PCIe link for the budget.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use iqsim_receiver::OutputFormat;
@@ -51,10 +51,8 @@ pub const MIN_TARGET_MEMORY_BYTES: u64 = 4 << 30;
 pub const MEMORY_RESERVE_BYTES: u64 = 256 << 20;
 /// Fraction of the remaining device memory left unused (fragmentation, other users).
 pub const MEMORY_HEADROOM: f64 = 0.15;
-/// Device bytes per render sample of one in-flight render call: the i64 I/Q
-/// accumulator (16), and for finalization the f32 front-end output (8), white noise
-/// (8), LO phases (8), decimated output (8) and the converted output (8), plus 8 for
-/// IQ-file windows and the work list.
+/// Per-sample scratch allowance for rendering and port conversion. The render
+/// kernel uses 16 B of sums and at most 8 B of error flags per sample.
 pub const TRANSIENT_BYTES_PER_SAMPLE: u64 = 64;
 /// Device bytes per render sample of a block held resident until its ordered
 /// finalization (the i64 I/Q sums).
@@ -140,6 +138,10 @@ pub struct ChannelSpec {
     pub rate_sps: f64,
     /// Render samples per block.
     pub block_len: u64,
+    /// Estimated variable upload storage per part, including stage-1 IQ windows.
+    pub upload_bytes: u64,
+    /// Ordered receiver scratch, which may overlap the render workers.
+    pub receiver_bytes: u64,
     /// Estimated load, path-samples per second.
     pub load: f64,
     /// Finalized output, bytes per second (after decimation, in the sink format).
@@ -147,6 +149,14 @@ pub struct ChannelSpec {
     /// A virtual receiver whose chain has an LO stage (device finalization uploads
     /// its phases).
     pub lo_phases: bool,
+}
+
+impl ChannelSpec {
+    pub(crate) fn render_limit(&self) -> u64 {
+        self.block_len
+            .saturating_mul(TRANSIENT_BYTES_PER_SAMPLE)
+            .saturating_add(self.upload_bytes)
+    }
 }
 
 /// The planner's result.
@@ -162,17 +172,47 @@ pub struct PartitionPlan {
     pub notes: Vec<String>,
 }
 
-/// Plans `channels` over `devices` (see the module docs). `fits(transfers)` says
-/// whether a set of device transfers overloads no shared resource that the
-/// transfers of complete channels alone do not already overload; pass `|_| true`
-/// without a topology.
+/// Names of resources whose aggregate traffic exceeds usable capacity.
+pub(crate) fn overloads(
+    scenario: &iqsim_scenario::Scenario,
+    traffic: &[DeviceTraffic],
+) -> BTreeSet<String> {
+    use iqsim_scenario::budget::{ResourceStatus, budget_with};
+    budget_with(scenario, true, traffic.to_vec())
+        .resources
+        .into_iter()
+        .filter(|r| matches!(r.status, ResourceStatus::Over(_)))
+        .map(|r| r.name)
+        .collect()
+}
+
+/// Plans channels over devices. The callback returns overloaded resource names
+/// for a complete traffic projection. Return an empty set without a topology.
 pub fn plan_partitions(
     devices: &[DeviceSpec],
     channels: &[ChannelSpec],
     policy: PartitionPolicy,
     finalize: FinalizePolicy,
-    fits: &dyn Fn(&[DeviceTraffic]) -> bool,
-) -> PartitionPlan {
+    over: &dyn Fn(&[DeviceTraffic]) -> BTreeSet<String>,
+) -> Result<PartitionPlan, String> {
+    if devices.is_empty() && !channels.is_empty() {
+        return Err("no devices for rendered channels".into());
+    }
+    if devices
+        .iter()
+        .any(|d| !d.path_rate.is_finite() || d.path_rate <= 0.0)
+        || channels.iter().any(|c| {
+            !c.load.is_finite()
+                || c.load < 0.0
+                || !c.rate_sps.is_finite()
+                || c.rate_sps <= 0.0
+                || !c.output_bytes_per_s.is_finite()
+                || c.output_bytes_per_s < 0.0
+                || c.block_len == 0
+        })
+    {
+        return Err("invalid device throughput or channel dimensions".into());
+    }
     let mut plan = PartitionPlan {
         assignments: Vec::with_capacity(channels.len()),
         device_load: vec![0.0; devices.len()],
@@ -180,7 +220,7 @@ pub fn plan_partitions(
         notes: Vec::new(),
     };
     if devices.is_empty() {
-        return plan;
+        return Ok(plan);
     }
     let capacity: Vec<f64> = devices
         .iter()
@@ -210,15 +250,13 @@ pub fn plan_partitions(
                 weight: weight_of(devices[d].path_rate, max),
             })
             .collect();
-        let total_w: f64 = parts.iter().map(|p| f64::from(p.weight)).sum();
+        let split = Assignment {
+            finalizer: split_finalizer(&parts),
+            parts,
+        };
         for (c, ch) in channels.iter().enumerate() {
-            for p in &parts {
-                plan.device_load[p.device] += ch.load * f64::from(p.weight) / total_w;
-            }
-            slots[c] = Some(Assignment {
-                parts: parts.clone(),
-                finalizer: split_finalizer(&parts),
-            });
+            charge(&mut plan.device_load, ch, &split);
+            slots[c] = Some(split.clone());
         }
         plan.notes.push(format!(
             "every channel split over {} devices (partition policy split)",
@@ -233,18 +271,26 @@ pub fn plan_partitions(
                 .then(a.cmp(&b))
         });
         let spare = |load: &[f64], d: usize| capacity[d] - load[d];
-        // Transfers of the complete channels placed so far: the baseline a split
-        // must not newly overload.
-        let mut placed: Vec<(usize, Assignment)> = Vec::new();
-        for c in order {
+        let best_device = |load: &[f64]| {
+            (0..devices.len())
+                .max_by(|&a, &b| spare(load, a).total_cmp(&spare(load, b)).then(b.cmp(&a)))
+                .expect("nonempty device list")
+        };
+        // Complete the remaining placement with whole channels. This reserves
+        // their bandwidth, including changes of owner caused by earlier splits.
+        let project = |mut load: Vec<f64>, rest: &[usize], mut traffic: Vec<DeviceTraffic>| {
+            for &i in rest {
+                let d = best_device(&load);
+                load[d] += channels[i].load;
+                traffic.extend(transfers(devices, &channels[i], &complete(d)));
+            }
+            over(&traffic)
+        };
+        let mut baseline = None;
+        let mut placed = Vec::new();
+        for (pos, &c) in order.iter().enumerate() {
             let ch = &channels[c];
-            let best = (0..devices.len())
-                .max_by(|&a, &b| {
-                    spare(&plan.device_load, a)
-                        .total_cmp(&spare(&plan.device_load, b))
-                        .then(b.cmp(&a))
-                })
-                .unwrap_or(0);
+            let best = best_device(&plan.device_load);
             let whole_fits = spare(&plan.device_load, best) >= ch.load;
             let mut chosen = None;
             if !whole_fits && policy == PartitionPolicy::Auto && devices.len() > 1 {
@@ -281,10 +327,13 @@ pub fn plan_partitions(
                         finalizer: split_finalizer(&parts),
                         parts,
                     };
-                    let mut with: Vec<DeviceTraffic> = all_transfers(devices, channels, &placed);
-                    let base_ok = fits(&with);
+                    let whole = baseline
+                        .get_or_insert_with(|| project(vec![0.0; devices.len()], &order, vec![]));
+                    let mut with = placed.clone();
                     with.extend(transfers(devices, ch, &candidate));
-                    if !base_ok || fits(&with) {
+                    let mut load = plan.device_load.clone();
+                    charge(&mut load, ch, &candidate);
+                    if project(load, &order[pos + 1..], with).is_subset(whole) {
                         plan.notes.push(format!(
                             "{} ({:.3e} path-samples/s) exceeds every device: split over {}",
                             ch.stream,
@@ -304,11 +353,8 @@ pub fn plan_partitions(
                 }
             }
             let a = chosen.unwrap_or_else(|| complete(best));
-            let total_w: f64 = a.parts.iter().map(|p| f64::from(p.weight)).sum();
-            for p in &a.parts {
-                plan.device_load[p.device] += ch.load * f64::from(p.weight) / total_w;
-            }
-            placed.push((c, a.clone()));
+            charge(&mut plan.device_load, ch, &a);
+            placed.extend(transfers(devices, ch, &a));
             slots[c] = Some(a);
         }
     }
@@ -316,6 +362,9 @@ pub fn plan_partitions(
         .into_iter()
         .map(|a| a.expect("every channel assigned"))
         .collect();
+    if !plan.device_load.iter().all(|v| v.is_finite()) {
+        return Err("device load overflow".into());
+    }
     plan.overloaded = plan
         .device_load
         .iter()
@@ -327,7 +376,7 @@ pub fn plan_partitions(
                 .to_owned(),
         );
     }
-    plan
+    Ok(plan)
 }
 
 /// A u32 weight in proportion to `x / max` (1 to 1000).
@@ -339,15 +388,11 @@ fn weight_of(x: f64, max: f64) -> u32 {
     if w < 1.0 { 1 } else { w.min(1000.0) as u32 }
 }
 
-fn all_transfers(
-    devices: &[DeviceSpec],
-    channels: &[ChannelSpec],
-    placed: &[(usize, Assignment)],
-) -> Vec<DeviceTraffic> {
-    placed
-        .iter()
-        .flat_map(|(c, a)| transfers(devices, &channels[*c], a))
-        .collect()
+fn charge(load: &mut [f64], ch: &ChannelSpec, a: &Assignment) {
+    let total: f64 = a.parts.iter().map(|p| f64::from(p.weight)).sum();
+    for p in &a.parts {
+        load[p.device] += ch.load * (f64::from(p.weight) / total);
+    }
 }
 
 /// What `assignment` moves across each GPU's PCIe links for `channel`, in bits per
@@ -370,16 +415,14 @@ pub fn transfers(
         if dev.kind != DeviceKind::Gpu {
             return;
         }
-        for r in &dev.resources {
-            out.push(DeviceTraffic {
-                resource: r.clone(),
-                device: dev.id.clone(),
-                stream: channel.stream.clone(),
-                kind,
-                out_bps,
-                in_bps,
-            });
-        }
+        out.push(DeviceTraffic {
+            resources: dev.resources.clone(),
+            device: dev.id.clone(),
+            stream: channel.stream.clone(),
+            kind,
+            out_bps,
+            in_bps,
+        });
     };
     if let [part] = assignment.parts[..] {
         match assignment.finalizer {
@@ -429,51 +472,61 @@ pub struct MemoryPlan {
     pub max_inflight_blocks: usize,
 }
 
-/// Sizes buffers from each GPU's reported memory (contracts §24.4): every physical
-/// GPU must hold the transient buffers of `workers` concurrent calls on its largest
-/// block and at least two blocks of resident sums, and the run's in-flight window is
-/// limited to what every GPU holds. An error names the device and what to change.
+/// Sizes the in-flight window per physical GPU (§24.3). Each worker computes
+/// one stream at a time, but all parts of that stream can be live simultaneously.
+/// The ordered receiver stage runs concurrently with those workers.
 pub fn plan_memory(
     devices: &[DeviceSpec],
     channels: &[ChannelSpec],
     assignments: &[Assignment],
     workers: usize,
 ) -> Result<MemoryPlan, String> {
-    let mut physical: BTreeMap<&str, (u64, u64, u64, u64)> = BTreeMap::new();
-    let mut first_use: Vec<&str> = Vec::new();
-    for (d, dev) in devices.iter().enumerate() {
-        if dev.kind != DeviceKind::Gpu {
-            continue;
-        }
-        let entry = physical.entry(dev.physical.as_str()).or_insert_with(|| {
-            first_use.push(dev.physical.as_str());
-            let reported = dev.memory_bytes.unwrap_or(MIN_TARGET_MEMORY_BYTES);
-            (reported, 0, 0, 0)
-        });
-        for (c, a) in assignments.iter().enumerate() {
-            let len = channels[c].block_len;
-            let touches =
-                a.parts.iter().any(|p| p.device == d) || a.finalizer == Finalizer::Device(d);
-            if touches {
-                entry.1 = entry.1.max(len.saturating_mul(TRANSIENT_BYTES_PER_SAMPLE));
-            }
-            if a.finalizer == Finalizer::Device(d) {
-                entry.2 = entry
-                    .2
-                    .saturating_add(len.saturating_mul(RESIDENT_BYTES_PER_SAMPLE));
-            }
-            entry.3 += 1;
-        }
+    if channels.len() != assignments.len() {
+        return Err("missing channel assignments".into());
+    }
+    for a in assignments {
+        a.validate(devices.len())?;
     }
     let mut plan = MemoryPlan {
         devices: Vec::new(),
         max_inflight_blocks: usize::MAX,
     };
-    for p in first_use {
-        let (reported, largest, resident, _) = physical[p];
+    for dev in devices.iter().filter(|d| d.kind == DeviceKind::Gpu) {
+        let p = &dev.physical;
+        if plan.devices.iter().any(|d| &d.physical == p) {
+            continue;
+        }
+        let reported = devices
+            .iter()
+            .filter(|d| &d.physical == p)
+            .filter_map(|d| d.memory_bytes)
+            .min()
+            .unwrap_or(MIN_TARGET_MEMORY_BYTES);
+        let mut largest = 0;
+        let mut resident = 0_u64;
+        let mut ordered = 0;
+        for (ch, a) in channels.iter().zip(assignments) {
+            let parts = a
+                .parts
+                .iter()
+                .filter(|part| &devices[part.device].physical == p)
+                .count() as u64;
+            let scratch = ch.block_len.saturating_mul(TRANSIENT_BYTES_PER_SAMPLE);
+            largest = largest.max(ch.render_limit().saturating_mul(parts));
+            if let Finalizer::Device(f) = a.finalizer
+                && &devices[f].physical == p
+            {
+                largest = largest.max(scratch);
+                ordered = ordered.max(ch.receiver_bytes);
+                resident =
+                    resident.saturating_add(ch.block_len.saturating_mul(RESIDENT_BYTES_PER_SAMPLE));
+            }
+        }
         let after_reserve = reported.saturating_sub(MEMORY_RESERVE_BYTES);
         let usable = (after_reserve as f64 * (1.0 - MEMORY_HEADROOM)) as u64;
-        let transient = largest.saturating_mul(workers.max(1) as u64);
+        let transient = largest
+            .saturating_mul(workers.max(1) as u64)
+            .saturating_add(ordered);
         let room = usable.saturating_sub(transient);
         let max_blocks = match room.checked_div(resident) {
             Some(n) => usize::try_from(n).unwrap_or(usize::MAX),
@@ -483,7 +536,7 @@ pub fn plan_memory(
         let mib = |b: u64| b as f64 / f64::from(1u32 << 20);
         if max_blocks < 2 {
             return Err(format!(
-                "{p} reports {:.0} MiB; {:.0} MiB is usable after the {:.0} MiB reserve and {:.0} % headroom, but {} concurrent render calls need {:.0} MiB and two blocks of resident sums {:.0} MiB more. Shorten render.block, run fewer render threads (--threads), or put fewer channels on {p}",
+                "{p} reports {:.0} MiB; {:.0} MiB is usable after the {:.0} MiB reserve and {:.0} % headroom, but {} concurrent workers and ordered finalization need {:.0} MiB and two blocks of resident sums {:.0} MiB more. Shorten render.block, run fewer render threads (--threads), or put fewer channels on {p}",
                 mib(reported),
                 mib(usable),
                 mib(MEMORY_RESERVE_BYTES),
@@ -495,7 +548,7 @@ pub fn plan_memory(
         }
         plan.max_inflight_blocks = plan.max_inflight_blocks.min(max_blocks);
         plan.devices.push(DeviceMemory {
-            physical: p.to_owned(),
+            physical: p.clone(),
             reported_bytes: reported,
             usable_bytes: usable,
             transient_bytes: transient,
@@ -622,7 +675,8 @@ pub fn stream_loads(plan: &RunPlan) -> Vec<f64> {
                     .map(|pri| SCHEDULED_EMISSION_PS as f64 / pri.max(1) as f64)
                     .sum()
             } else if let Some(p) = &e.pulse {
-                let on = (p.rise_ps + p.width_ps + p.fall_ps) as f64;
+                let on =
+                    (i128::from(p.rise_ps) + i128::from(p.width_ps) + i128::from(p.fall_ps)) as f64;
                 let period = e.periodic.as_ref().map_or(1e9, |x| x.interval_ps as f64);
                 on / period.max(1.0)
             } else {
@@ -635,6 +689,52 @@ pub fn stream_loads(plan: &RunPlan) -> Vec<f64> {
         .iter()
         .map(|s| s.rate().num() as f64 / s.rate().den() as f64 * duty)
         .collect()
+}
+
+/// Upper bound on CUDA render allocations for a part. Splitting retains the
+/// full arenas and emission tables and only removes paths. Empty arrays are
+/// uploaded as eight-byte placeholders. Chunk length one maximizes flags.
+pub(crate) fn render_bytes(w: &iqsim_worklist::BlockWorkList) -> u64 {
+    fn bytes<T>(s: &[T]) -> u64 {
+        (size_of_val(s) as u64).max(8)
+    }
+    [
+        bytes(&w.paths),
+        bytes(&w.cw),
+        bytes(&w.trains),
+        bytes(&w.pulses),
+        bytes(&w.continuous),
+        bytes(&w.tables.headers),
+        bytes(&w.tables.points),
+        bytes(&w.windows.headers),
+        bytes(&w.windows.samples),
+    ]
+    .into_iter()
+    .fold(w.len.saturating_mul(24), u64::saturating_add)
+}
+
+/// Reserve one maximum-upsampling window per source, with Farrow padding.
+/// Motion, segment splits and edge tables depend on the actual work list, so
+/// the pipeline also checks the complete allocation before any part uploads.
+fn upload_reservation(plan: &RunPlan) -> u64 {
+    use iqsim_worklist::{MAX_WINDOW_LEN, MAX_WINDOW_LOG2_UP, PathSegment, SourceWindowHeader};
+    let mut bytes = (4_u64 << 20).saturating_add(
+        (plan.channels.len() as u64).saturating_mul(size_of::<PathSegment>() as u64 + 8),
+    );
+    for src in plan
+        .resolved
+        .emitters
+        .iter()
+        .filter_map(|e| e.source.as_ref())
+    {
+        let points = ((plan.resolved.block_ps as u128 * u128::from(src.rate_num))
+            << MAX_WINDOW_LOG2_UP)
+            .div_ceil(1_000_000_000_000 * u128::from(src.rate_den))
+            + 8;
+        let n = points.min(u128::from(MAX_WINDOW_LEN)) as u64;
+        bytes = bytes.saturating_add(n * 8 + size_of::<SourceWindowHeader>() as u64);
+    }
+    bytes
 }
 
 /// The planner's view of stream `i` of `plan`, with load `load`.
@@ -654,6 +754,14 @@ pub fn channel_spec(plan: &RunPlan, i: usize, load: f64) -> ChannelSpec {
         stream: s.resolved.id.clone(),
         rate_sps: rate,
         block_len: s.resolved.block_len,
+        upload_bytes: upload_reservation(plan),
+        // x, noise, phases, decimation, output and flags. Each sampled
+        // response has at most 2,000,001 f32 taps and 8 B/tap of history
+        // or extended white noise. Allow for scalar and empty buffers too.
+        receiver_bytes: s.chain.as_ref().map_or(0, |c| {
+            let filters = u64::from(c.noise.is_some()) + u64::from(c.decimation.is_some());
+            64 * s.resolved.block_len + 12 * 2_000_001 * filters + 4096
+        }),
         load,
         output_bytes_per_s: rate / factor * bytes,
         lo_phases: s.chain.as_ref().is_some_and(|c| c.lo.is_some()),
@@ -687,7 +795,7 @@ pub fn plan_run(
     workers: usize,
     policy: PartitionPolicy,
     finalize: FinalizePolicy,
-    fits: &dyn Fn(&[DeviceTraffic]) -> bool,
+    over: &dyn Fn(&[DeviceTraffic]) -> BTreeSet<String>,
 ) -> Result<RunPartition, String> {
     let specs = device_specs(&devices, declared, workers);
     let loads = stream_loads(plan);
@@ -698,7 +806,7 @@ pub fn plan_run(
         .iter()
         .map(|&i| channel_spec(plan, i, loads[i]))
         .collect();
-    let p = plan_partitions(&specs, &channels, policy, finalize, fits);
+    let p = plan_partitions(&specs, &channels, policy, finalize, over)?;
     let memory = plan_memory(&specs, &channels, &p.assignments, workers)?;
     let transfers = channels
         .iter()
@@ -707,7 +815,14 @@ pub fn plan_run(
         .collect();
     let mut assignments = vec![None; plan.streams.len()];
     let mut per_stream = vec![None; plan.streams.len()];
+    let mut render_limits = vec![u64::MAX; plan.streams.len()];
     for ((&i, a), c) in rendered.iter().zip(&p.assignments).zip(&channels) {
+        if a.parts
+            .iter()
+            .any(|p| specs[p.device].kind == DeviceKind::Gpu)
+        {
+            render_limits[i] = c.render_limit();
+        }
         assignments[i] = Some(a.clone());
         per_stream[i] = Some(c.clone());
     }
@@ -716,6 +831,7 @@ pub fn plan_run(
             devices,
             assignments,
             max_inflight: memory.max_inflight_blocks,
+            render_limits,
         },
         devices: specs,
         channels: per_stream,
@@ -756,6 +872,8 @@ mod tests {
             stream: name.into(),
             rate_sps: rate,
             block_len: (rate / 1000.0) as u64,
+            upload_bytes: 0,
+            receiver_bytes: 0,
             load: rate * paths,
             output_bytes_per_s: rate * 4.0,
             lo_phases: false,
@@ -774,8 +892,9 @@ mod tests {
             &channels,
             PartitionPolicy::Auto,
             FinalizePolicy::Owner,
-            &|_| true,
-        );
+            &|_| BTreeSet::new(),
+        )
+        .unwrap();
         assert!(p.assignments.iter().all(|a| !a.is_split()));
         assert_eq!(p.device_load, vec![6e8, 6e8]);
         assert!(!p.overloaded);
@@ -797,8 +916,9 @@ mod tests {
             &channels,
             PartitionPolicy::Auto,
             FinalizePolicy::Host,
-            &|_| true,
-        );
+            &|_| BTreeSet::new(),
+        )
+        .unwrap();
         let a = &p.assignments[0];
         assert!(a.is_split());
         assert_eq!(
@@ -834,8 +954,15 @@ mod tests {
             &channels,
             PartitionPolicy::Auto,
             FinalizePolicy::Owner,
-            &|t: &[DeviceTraffic]| t.iter().all(|t| t.kind != TransferKind::Partition),
-        );
+            &|t| {
+                let mut overloaded = BTreeSet::from(["disk".into()]);
+                if t.iter().any(|t| t.kind == TransferKind::Partition) {
+                    overloaded.insert("root".into());
+                }
+                overloaded
+            },
+        )
+        .unwrap();
         assert!(!p.assignments[0].is_split());
         assert!(p.overloaded);
         assert!(
@@ -843,6 +970,48 @@ mod tests {
             "{:?}",
             p.notes
         );
+    }
+
+    #[test]
+    fn split_checks_complete_placement_and_existing_overloads() {
+        let devices = [gpu("cuda:0", 1e9), gpu("cuda:1", 1e9)];
+        let channels = [channel("big", 1e8, 9.0), channel("later", 3e7, 9.0)];
+        let plan = |limit| {
+            plan_partitions(
+                &devices,
+                &channels,
+                PartitionPolicy::Auto,
+                FinalizePolicy::Owner,
+                &|traffic| {
+                    assert!(traffic.iter().any(|t| t.stream == "later"));
+                    if traffic.iter().map(|t| t.in_bps).sum::<f64>() > limit * 8.0 {
+                        BTreeSet::from(["root".into()])
+                    } else {
+                        BTreeSet::new()
+                    }
+                },
+            )
+            .unwrap()
+        };
+        assert!(!plan(3.65e9).assignments[0].is_split());
+        assert!(plan(0.45e9).assignments[0].is_split());
+    }
+
+    #[test]
+    fn invalid_inputs_are_not_empty_successes() {
+        let mut c = channel("a", 1e6, 1.0);
+        let plan = |devices: &[DeviceSpec], c| {
+            plan_partitions(
+                devices,
+                &[c],
+                PartitionPolicy::Auto,
+                FinalizePolicy::Owner,
+                &|_| BTreeSet::new(),
+            )
+        };
+        assert!(plan(&[], c.clone()).is_err());
+        c.load = f64::NAN;
+        assert!(plan(&[cpu(1e8)], c).is_err());
     }
 
     #[test]
@@ -854,16 +1023,18 @@ mod tests {
             &channels,
             PartitionPolicy::Channels,
             FinalizePolicy::Owner,
-            &|_| true,
-        );
+            &|_| BTreeSet::new(),
+        )
+        .unwrap();
         assert!(p.assignments.iter().all(|a| !a.is_split()));
         let p = plan_partitions(
             &devices,
             &channels,
             PartitionPolicy::Split,
             FinalizePolicy::Owner,
-            &|_| true,
-        );
+            &|_| BTreeSet::new(),
+        )
+        .unwrap();
         for a in &p.assignments {
             assert_eq!(a.parts.len(), 2);
             assert_eq!(a.parts[0].weight, 1000);
@@ -880,8 +1051,9 @@ mod tests {
             &[channel("a", 1e6, 1.0)],
             PartitionPolicy::Auto,
             FinalizePolicy::Owner,
-            &|_| true,
-        );
+            &|_| BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(p.assignments[0], Assignment::host_finalized(0));
         assert!(transfers(&[cpu(1e8)], &channel("a", 1e6, 1.0), &p.assignments[0]).is_empty());
     }
@@ -929,6 +1101,42 @@ mod tests {
         // Unknown memory plans for the 4 GB minimum target.
         devices[0].memory_bytes = None;
         assert!(plan_memory(&devices, &channels, &[Assignment::owner(0)], 8).is_ok());
+    }
+
+    #[test]
+    fn windows_and_concurrent_parts_are_charged_per_physical_gpu() {
+        let mut a = gpu("a", 1e9);
+        a.physical = "shared".into();
+        let mut b = a.clone();
+        b.id = "b".into();
+        let mut c = channel("c", 1e8, 8.0);
+        c.block_len = 1_000_000;
+        c.upload_bytes = 8 * 8 * 8 * c.block_len;
+        let devices = [a, b];
+        let channels = [c];
+        let split = Assignment {
+            parts: vec![
+                Part {
+                    device: 0,
+                    weight: 1,
+                },
+                Part {
+                    device: 1,
+                    weight: 1,
+                },
+            ],
+            finalizer: Finalizer::Host,
+        };
+        assert!(plan_memory(&devices, &channels, &[Assignment::owner(0)], 8).is_err());
+        let m = plan_memory(&devices, &channels, &[split], 2).unwrap();
+        assert_eq!(m.devices[0].transient_bytes, 4 * 576_000_000);
+        let w = iqsim_render::synthetic::work_list(
+            iqsim_render::synthetic::Workload::Dense,
+            1000,
+            64,
+            21,
+        );
+        assert!(render_bytes(&w) > 24_000 + 8 * 8 * 1000);
     }
 
     #[test]

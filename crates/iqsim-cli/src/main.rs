@@ -145,11 +145,18 @@ fn lint(mut args: Vec<OsString>) -> ExitCode {
         Ok(loaded) => {
             let realtime = pacing.unwrap_or_else(|| iqsim_scenario::is_realtime(&loaded.scenario));
             let mut all = loaded.warnings;
-            all.extend(iqsim_scenario::advise(
+            match iqsim_runtime::dry_run::lint_advisories(
                 &loaded.scenario,
+                base,
                 source.len(),
                 realtime,
-            ));
+            ) {
+                Ok(advisories) => all.extend(advisories),
+                Err(e) => {
+                    eprintln!("{shown}: error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
             // In file order: the scenario's spans come first, then each library file.
             all.sort_by_key(|d| {
                 d.span
@@ -308,7 +315,7 @@ fn bench(mut args: Vec<OsString>) -> ExitCode {
     };
     let mut config = BenchConfig::default();
     let parsed = (|| -> Result<(Option<OsString>, bool, u64), String> {
-        if let Some(n) = take_number(&mut args, "--block", 1000..=10_000_000)? {
+        if let Some(n) = take_number(&mut args, "--block", 1000..=iqsim_core::MAX_BLOCK_LEN)? {
             config.block_len = n;
         }
         if let Some(n) = take_number(&mut args, "--repeats", 1..=10_000)? {
@@ -359,7 +366,6 @@ fn bench(mut args: Vec<OsString>) -> ExitCode {
     print!("{}", summary(&results, &config));
     let mut sink_reports = Vec::new();
     if sinks {
-        let dir = std::env::temp_dir().join(format!("iqsim-bench-{}", std::process::id()));
         for (label, rate) in &config.rates {
             for sink in iqsim_io::bench::BenchSink::ALL {
                 let sink_config = iqsim_io::bench::SinkBenchConfig {
@@ -368,7 +374,8 @@ fn bench(mut args: Vec<OsString>) -> ExitCode {
                     block_len: (*rate / 1000) as usize,
                     blocks: sink_blocks,
                     cf32: false,
-                    dir: dir.join(format!("{label}-{}", sink.name())),
+                    // The recorder exclusively creates and cleans up its own child.
+                    dir: std::env::temp_dir(),
                 };
                 let report = match iqsim_io::bench::bench_sink(sink, &sink_config) {
                     Ok(r) => {
@@ -376,7 +383,7 @@ fn bench(mut args: Vec<OsString>) -> ExitCode {
                             "sink {:12} {label:9} {:>4} MS/s: {:.0} MB/s sent, overhead {:.2}%, margin p50 {:.3} ms p99 {:.3} ms, {} late, unpaced {:.0} MB/s",
                             sink.name(),
                             rate / 1_000_000,
-                            r.sent_bytes as f64 / (sink_blocks as f64 * 1e-3) / 1e6,
+                            r.sent_bytes_per_s / 1e6,
                             100.0 * r.overhead_fraction,
                             r.margin_ns.p50 / 1e6,
                             r.margin_ns.p99 / 1e6,
@@ -395,7 +402,6 @@ fn bench(mut args: Vec<OsString>) -> ExitCode {
                 sink_reports.push(report);
             }
         }
-        let _ = fs::remove_dir_all(&dir);
     }
     let report = serde_json::json!({
         "sim_version": env!("CARGO_PKG_VERSION"),
@@ -474,12 +480,18 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
     let (Some(file), Some(out)) = (file, out) else {
         return usage_error("run: needs a scenario <FILE> and --out <DIR>");
     };
-    let result = if let Some(address) = control {
-        // Refuse a known real-time overload before the endpoint is bound.
-        if run && let Err(e) = iqsim_runtime::check_realtime_budget(file.as_ref()) {
+    if telemetry.is_some() && control.is_none() {
+        return usage_error("run: --telemetry requires --control");
+    }
+    let prepared = match iqsim_runtime::prepare_run(file.as_ref(), options, run) {
+        Ok(p) => p,
+        Err(e) => {
             eprintln!("sim run: {e}");
             return ExitCode::FAILURE;
         }
+    };
+    eprint!("{}", prepared.budget_warnings());
+    let result = if let Some(address) = control {
         let mut service = match iqsim_control::Server::bind(address, telemetry) {
             Ok(s) => s,
             Err(e) => {
@@ -487,17 +499,9 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        iqsim_runtime::run_controlled(file.as_ref(), out.as_ref(), options, run, &mut service)
+        prepared.record(out.as_ref(), Some(&mut service))
     } else {
-        if telemetry.is_some() {
-            return usage_error("run: --telemetry requires --control");
-        }
-        let f = if run {
-            iqsim_runtime::run_realtime
-        } else {
-            iqsim_runtime::run_offline
-        };
-        f(file.as_ref(), out.as_ref(), options)
+        prepared.record(out.as_ref(), None)
     };
     match result {
         Ok(m) => {

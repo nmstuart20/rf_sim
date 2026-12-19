@@ -272,8 +272,8 @@ impl TransferKind {
 /// `via` chain.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceTraffic {
-    /// The PCIe link the device's transfers cross.
-    pub resource: String,
+    /// Direct PCIe links crossed by this transfer, empty for unknown topology.
+    pub resources: Vec<String>,
     /// The device (`cuda:0`).
     pub device: String,
     /// The render target (stream id).
@@ -296,7 +296,7 @@ impl DeviceTraffic {
 impl From<PartitionTraffic> for DeviceTraffic {
     fn from(p: PartitionTraffic) -> Self {
         Self {
-            resource: p.resource.clone(),
+            resources: vec![p.resource.clone()],
             device: format!("partitions ×{}", p.partitions),
             stream: p.stream.clone(),
             kind: TransferKind::Partition,
@@ -627,6 +627,15 @@ pub fn budget_with(scenario: &Scenario, realtime: bool, transfers: Vec<DeviceTra
             notes,
         });
     }
+    let routes: Vec<_> = transfers
+        .iter()
+        .map(|t| {
+            crossed(
+                scenario,
+                &t.resources.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
     let resources = scenario
         .resources
         .iter()
@@ -638,11 +647,8 @@ pub fn budget_with(scenario: &Scenario, realtime: bool, transfers: Vec<DeviceTra
                     contributions.push((k.name.clone(), k.out_bps, k.in_bps));
                 }
             }
-            for t in &transfers {
-                if crossed(scenario, &[t.resource.as_str()])
-                    .iter()
-                    .any(|x| x == r.name.as_str())
-                {
+            for (t, route) in transfers.iter().zip(&routes) {
+                if route.iter().any(|x| x == r.name.as_str()) {
                     // Raw sums and finalized output travel from the GPUs to the host
                     // (against sink traffic, host to NIC or radio); a designated
                     // finalizer receives the reduced sum from the host.
@@ -794,34 +800,50 @@ pub fn diagnostics(b: &Budget, scenario: &Scenario) -> Vec<Diagnostic> {
     // Device transfers over a resource the scenario does not declare.
     let mut reported: Vec<&str> = Vec::new();
     for t in &b.transfers {
-        if !b.resources.iter().any(|r| r.name == t.resource)
-            && !reported.contains(&t.resource.as_str())
-        {
-            reported.push(&t.resource);
-            let total: f64 = b
-                .transfers
-                .iter()
-                .filter(|x| x.resource == t.resource)
-                .map(|x| x.out_bps.max(x.in_bps))
-                .sum();
-            out.push(
-                Diagnostic {
-                    span: None,
-                    ..Diagnostic::warning(
-                        0..0,
-                        format!(
-                            "device transfers ({}, {}) cross resource \"{}\", which the scenario does not declare (unverified)",
-                            t.label(),
-                            format_bps(total),
-                            t.resource
-                        ),
-                    )
-                }
-                .with_help(format!(
-                    "declare [[resources]] name = \"{}\", kind = \"pcie\" with its measured capacity (for example from `lspci -vv` link speed and width)",
-                    t.resource
-                )),
+        let declaration = scenario
+            .devices
+            .iter()
+            .find(|d| d.name.get_ref() == &t.device);
+        if t.resources.is_empty() {
+            let message = format!(
+                "device transfer {} ({}) has no PCIe resources (unverified)",
+                t.label(),
+                format_bps(t.out_bps.max(t.in_bps))
             );
+            let help = format!(
+                "set resources for {} in [[devices]] and declare the PCIe links and shared root with measured capacities in [[resources]]",
+                t.device
+            );
+            out.push(Diagnostic {
+                span: declaration.map(|d| d.name.span()),
+                ..Diagnostic::warning(0..0, message).with_help(help)
+            });
+        }
+        for resource in &t.resources {
+            if !b.resources.iter().any(|r| r.name == *resource)
+                && !reported.contains(&resource.as_str())
+            {
+                reported.push(resource);
+                let total: f64 = b
+                    .transfers
+                    .iter()
+                    .filter(|x| x.resources.contains(resource))
+                    .map(|x| x.out_bps.max(x.in_bps))
+                    .sum();
+                let message = format!(
+                    "device transfers ({}, {}) cross resource \"{}\", which the scenario does not declare (unverified)",
+                    t.label(),
+                    format_bps(total),
+                    resource
+                );
+                let help = format!(
+                    "declare [[resources]] name = \"{resource}\", kind = \"pcie\" with its measured capacity (for example from `lspci -vv` link speed and width)"
+                );
+                out.push(Diagnostic {
+                    span: None,
+                    ..Diagnostic::warning(0..0, message).with_help(help)
+                });
+            }
         }
     }
     for r in &b.resources {
@@ -1076,7 +1098,11 @@ impl Budget {
                     out,
                     "  device transfer: {} on {}: {} to device, {} to host",
                     t.label(),
-                    t.resource,
+                    if t.resources.is_empty() {
+                        "unverified PCIe route".into()
+                    } else {
+                        t.resources.join(", ")
+                    },
                     format_bps(t.out_bps),
                     format_bps(t.in_bps)
                 );

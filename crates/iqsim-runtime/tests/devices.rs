@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Multi-device runs through the real pipeline (contracts §24.6): a scenario rendered
 //! with every stream split over several CPU devices (raw partition sums, exact host
 //! reduction, one finalization) produces the outputs and manifest hash of the plain
@@ -21,108 +23,11 @@ use iqsim_worklist::BlockWorkList;
 
 fn scratch(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("iqsim-devices-{tag}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
+    fs::create_dir(&d).unwrap();
     d
 }
 
-const SCENARIO: &str = r#"
-schema_version = 1
-epoch = 2026-01-01T00:00:00Z
-seed = 21
-run_mode = "offline"
-
-[metadata]
-name = "devices"
-
-[render]
-duration = "12 ms"
-block = "1 ms"
-
-[[platforms]]
-name = "beacon"
-position = { lat = "38°55'00.0\"N", lon = "77°02'11.5\"W", alt = "10 m AGL" }
-
-[[platforms]]
-name = "site"
-position = { mgrs = "18SUJ2337106519", alt = "25 m MSL" }
-mounts = [{ name = "mast", antenna = "isotropic" }]
-
-[[emitters]]
-name = "cw_a"
-platform = "beacon"
-frequency = "1090 MHz"
-power = "40 dBm"
-behavior = "always_on"
-waveform = "cw"
-
-[[emitters]]
-name = "cw_b"
-platform = "beacon"
-frequency = "1091.3 MHz"
-power = "37 dBm"
-behavior = "always_on"
-waveform = "cw"
-
-[[emitters]]
-name = "cw_c"
-platform = "beacon"
-frequency = "1088.2 MHz"
-power = "35 dBm"
-behavior = "always_on"
-waveform = "cw"
-
-[[emitters]]
-name = "pulser"
-platform = "beacon"
-frequency = "1089.5 MHz"
-power = "45 dBm"
-behavior = "periodic"
-waveform = "pulse"
-pulse = { width = "1 us", rise = "50 ns", fall = "50 ns" }
-periodic = { interval = "0.7 ms", start = "0.1 ms" }
-
-[[receivers]]
-name = "rx"
-platform = "site"
-mount = "mast"
-
-[[receivers.channels]]
-name = "ch0"
-center_frequency = "1090 MHz"
-sample_rate = "10 MS/s"
-bandwidth = "8 MHz"
-front_end = { gain = "30 dB", noise_figure = "5 dB" }
-lo = { model = "fixed_offset", offset = "1.5 kHz" }
-iq = { gain_imbalance = "0.5 dB", phase_skew = "2 deg", dc_i = 0.01 }
-decimation = { factor = 2 }
-agc = { target = "-6 dB" }
-adc = { full_scale = "-62 dBm", bits = 10 }
-sinks = ["recording"]
-
-[[receivers.channels]]
-name = "ch1"
-center_frequency = "1090 MHz"
-sample_rate = "10 MS/s"
-bandwidth = "8 MHz"
-front_end = { gain = "30 dB", noise_figure = "5 dB" }
-adc = { full_scale = "-50 dBm", bits = 12 }
-sinks = ["recording"]
-
-[[antenna_ports]]
-name = "port"
-platform = "site"
-mount = "mast"
-center_frequency = "1090 MHz"
-sample_rate = "10 MS/s"
-bandwidth = "8 MHz"
-full_scale = "-20 dBm"
-sinks = ["recording"]
-
-[[sinks]]
-name = "recording"
-kind = "sigmf"
-"#;
+const SCENARIO: &str = include_str!("devices.toml");
 
 fn cpu_devices(n: usize) -> Vec<Arc<dyn RenderDevice>> {
     (0..n)
@@ -198,12 +103,14 @@ fn split_devices_reproduce_the_plain_run() {
 struct FakeGpu {
     inner: CpuDevice,
     desc: DeviceDesc,
+    zero_resident: bool,
 }
 
 impl FakeGpu {
     fn device(n: usize, memory_bytes: u64) -> Arc<dyn RenderDevice> {
         Arc::new(Self {
             inner: CpuDevice::new(CpuBackend::new(1)),
+            zero_resident: false,
             desc: DeviceDesc {
                 id: format!("cuda:{n}"),
                 kind: DeviceKind::Gpu,
@@ -220,6 +127,9 @@ impl RenderDevice for FakeGpu {
         &self.desc
     }
     fn render_resident(&self, work: &BlockWorkList) -> Result<Box<dyn ResidentSums>, RenderError> {
+        if self.zero_resident {
+            return self.inner.upload(vec![0; 2 * work.len as usize]);
+        }
         self.inner.render_resident(work)
     }
     fn upload(&self, acc: Vec<i64>) -> Result<Box<dyn ResidentSums>, RenderError> {
@@ -280,7 +190,7 @@ fn fast_scenario(realtime: bool) -> String {
     SCENARIO
         .replace("10 MS/s", "100 MS/s")
         .replace("8 MHz", "80 MHz")
-        .replace("duration = \"12 ms\"", "duration = \"2 ms\"")
+        .replace("duration = \"11.5 ms\"", "duration = \"2 ms\"")
         .replace(
             "run_mode = \"offline\"",
             if realtime {
@@ -313,6 +223,12 @@ fn a_realtime_overload_on_a_shared_root_is_refused() {
         ..RunOptions::with_threads(2)
     };
     // 3 streams × 2 GPUs × 12.8 Gb/s = 76.8 Gb/s back through a 64 Gb/s root.
+    let preflight = iqsim_runtime::check_realtime_budget(
+        &file,
+        &with(PartitionPolicy::Split, FinalizePolicy::Host),
+    )
+    .unwrap_err();
+    assert!(preflight.to_string().contains("root"));
     let err = run_realtime(
         &file,
         &dir.join("split"),
@@ -323,18 +239,27 @@ fn a_realtime_overload_on_a_shared_root_is_refused() {
     assert!(matches!(err, RunError::Budget(_)), "{text}");
     assert!(text.contains("\"root\""), "{text}");
     assert!(text.contains("partition"), "{text}");
-    assert!(!dir.join("split").exists(), "refused before creating the output");
+    assert!(
+        !dir.join("split").exists(),
+        "refused before creating the output"
+    );
 
     // Offline the overload is a warning: the run renders and matches the plain CPU.
     let offline = dir.join("offline.toml");
     fs::write(&offline, fast_scenario(false)).unwrap();
     let plain = run_offline(&offline, &dir.join("plain"), RunOptions::with_threads(2)).unwrap();
-    let split = run_offline(
+    let prepared = iqsim_runtime::prepare_run(
         &offline,
-        &dir.join("split-offline"),
         with(PartitionPolicy::Split, FinalizePolicy::Host),
+        false,
     )
     .unwrap();
+    let warnings = prepared.budget_warnings();
+    assert!(
+        warnings.contains("root") && warnings.contains("1.33"),
+        "{warnings}"
+    );
+    let split = prepared.record(&dir.join("split-offline"), None).unwrap();
     assert_eq!(split.deterministic_sha256(), plain.deterministic_sha256());
     assert_eq!(split.backend.devices.len(), 2);
     // Host finalization keeps no sums resident on a GPU: the window is not bounded.
@@ -363,8 +288,8 @@ fn a_realtime_overload_on_a_shared_root_is_refused() {
 }
 
 /// A device whose reported memory cannot hold two blocks in flight is refused: 270 MiB
-/// leaves 11.9 MiB after the 256 MiB reserve and 15 % headroom, less than two render
-/// calls on 100 000-sample blocks need (12.8 MB).
+/// leaves 11.9 MiB after the 256 MiB reserve and 15 % headroom, less than the concurrent render
+/// and receiver scratch buffers alone.
 #[test]
 fn a_device_too_small_for_two_blocks_is_refused() {
     let dir = scratch("memory");
@@ -381,9 +306,48 @@ fn a_device_too_small_for_two_blocks_is_refused() {
         }),
         ..RunOptions::with_threads(2)
     };
+    assert!(matches!(
+        iqsim_runtime::check_realtime_budget(&file, &options),
+        Err(RunError::Budget(_))
+    ));
     let err = run_offline(&file, &dir.join("out"), options).unwrap_err();
     assert!(matches!(err, RunError::Budget(_)), "{err}");
     assert!(err.to_string().contains("cuda:0 reports 270 MiB"), "{err}");
-    assert!(!dir.join("out").exists(), "refused before creating the output");
+    assert!(
+        !dir.join("out").exists(),
+        "refused before creating the output"
+    );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn benchmark_rejects_zero_sums() {
+    let bad = FakeGpu {
+        zero_resident: true,
+        inner: CpuDevice::new(CpuBackend::new(1)),
+        desc: FakeGpu::device(0, 4 << 30).desc().clone(),
+    };
+    let config = iqsim_runtime::bench::BenchConfig {
+        block_len: 64,
+        repeats: 1,
+        ..Default::default()
+    };
+    let err = iqsim_runtime::bench::bench_device(&bad, &config).unwrap_err();
+    assert!(err.contains("CPU reference"), "{err}");
+}
+
+#[test]
+fn pulse_duty_handles_maximum_width() {
+    // The scenario resolver reserves trajectory time after a pulse and would
+    // reject this horizon before the planner sees it. Exercise the planner directly.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/devices.toml");
+    let mut plan =
+        iqsim_runtime::RunPlan::new(iqsim_runtime::load_scenario(&path).unwrap().resolved).unwrap();
+    plan.resolved
+        .emitters
+        .iter_mut()
+        .find_map(|e| e.pulse.as_mut())
+        .unwrap()
+        .width_ps = i64::MAX;
+    assert_eq!(iqsim_runtime::partition::stream_loads(&plan)[0], 6e7);
 }

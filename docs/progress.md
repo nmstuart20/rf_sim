@@ -1791,7 +1791,7 @@ Machine: as prompt 20 (RHEL 9.8, i7-9700KF, RTX 3060 sm_86 12 GB and GTX 1660 SU
 - **Devices (`iqsim_render::device`).**
   - `RenderDevice` is the one interface for the CPU backend (`CpuDevice`), a CUDA GPU and a CUDA stream of a GPU. Its methods: `render_resident` (raw sums kept on the device), `render_raw`, `upload`, `finalize_port`, `finalize_receiver`. `DeviceDesc` holds id, kind, physical device, name and reported memory.
   - `Assignment` is parts (device, weight) plus a finalizer (`Host` or `Device(d)`), and it is validated.
-  - `split_work` groups paths by emission and balances them greedily by Σ segment length per weight, using exact integer comparison and remapping pulse, window and CW indices.
+  - `split_work` groups paths by emission and balances them greedily by Σ segment length per weight, using exact integer comparison. Each part retains the full tables and the original indices.
   - `reduce_exact` does checked i64 adds. An overflow is an error.
   - `render_assigned` renders the parts concurrently with scoped threads, reduces on the host, and places the sum on the finalizer (uploaded to a device, or kept on the host). A whole stream that its finalizer renders stays resident.
   - The free functions `finalize_port`/`finalize_receiver` finalize wherever the sums are.
@@ -1892,3 +1892,31 @@ End to end, the sparse reference scenario takes 1.8 s on 8 CPU threads, 2.0 s on
 - **Sparse scenarios are still slower on GPUs** (above). Each work list is still a synchronous upload, launch and download per (stream, block), and AGC is one device thread. Should `auto` include the CPU and let the planner keep low-load streams there? Or should GPU work be batched per block across streams, which is a larger scheduler change?
 - At 100 MS/s, the file sink (/tmp on this machine), the strict framed sink (one ACK per block) and VITA-49 over loopback could not sustain 400 MB/s here. On the target host, should the strict sink allow a deeper ACK window, and should recordings go to a declared fast volume? Measure there first.
 - The quickstart step-6 delivery timeout flaked once more during `cargo xtask ci` (see prompt 20). It passed alone 3 of 3 times and in the CI rerun.
+
+## Prompt 21 review fixes (2026-12-19)
+
+Reviewed the findings against 04cef8b. The following changes supersede the original prompt 21 entry where it describes device declarations and benchmark measurements.
+
+**File safety and benchmarks**
+
+- Removed recursive cleanup of the CLI’s PID-based directory. The SigMF recorder exclusively creates its own child under the supplied parent and retries collisions. A regression keeps a prior recording in the colliding child. A separate CLI check pre-created both the old PID directory and the first candidate child with marker files, ran the benchmark and verified both files survived with no extra directories.
+- Enforced `MAX_BLOCK_LEN` before workload generation. Synthetic phases now cover the band. Switched the benchmark from SplitMix64 to the project’s Philox streams to honor the repository invariant. For each workload a single golden CPU render checks both resident and host paths on every device. The test suite includes a device returning zeros.
+- Timed synchronized H2D and D2H copies using preallocated buffers, outside initialization and verification. Both directions report their channel limits. Sink rates use actual elapsed time and accepted bytes. Preview reports sender rejection separately from framing overhead and consumer loss.
+- Repeated the release benchmark on the RTX 3060 and GTX 1660 SUPER with eight CPU workers, five repeats and 100 sink blocks. H2D/D2H were 5.80/4.07 and 2.66/2.86 GB/s respectively. All four sinks met the 10 MS/s deadlines in this run. At 100 MS/s only the preview publisher met its deadlines. See `docs/performance.md` for the measurements.
+
+**Planning, admission and execution**
+
+- Lint and dry-run share declared-device placement and budget diagnostics. The CLI holds a single `PreparedRun` across control and telemetry binding. It checks memory and all transfers before binding, prints aggregate warnings to stderr, and keeps host diagnostics outside the manifest. The offline test checks the named shared root and 1.33× slowdown.
+- Charge each transfer once on the union of its PCIe routes. The dry-run JSON uses `budget.transfers[].resources` in place of the singular field. Unknown routes preserve traffic and warn with the device, stream, rate and configuration step. Scenario declarations require canonical ordinals. Editing a declaration changes source and manifest identity while resolved and output hashes stay independent of it.
+- The planner returns an error on invalid dimensions and loads. Automatic splits compare overloaded resource names against a complete whole-channel baseline, including later streams in each projection. Pulse duty uses i128 for the duration sum. The resolver rejects the review’s maximum pulse width when computing trajectory coverage, so the boundary test sets it directly on a resolved plan.
+- Revised contracts §§8 and 24. The old fixed per-sample estimate omitted variable device buffers. The planner reserves stage-1 windows at maximum upsampling, per-part scratch for concurrent streams sharing each physical GPU, the overlapping ordered receiver stage, and resident sums. It bounds retained CUDA edge tables. A pre-upload check and the dry-run survey compare actual lists, including full arenas, to the reservation. Memory refusal has its own `devices.memory_error` diagnostic. This conservative plan can refuse a workload that would fit with fewer or shared windows. Dynamic work exceeding its reservation fails before that block uploads.
+- Split rendering validates the original list before allocation and checks component counts. It assigns whole emissions in first appearance order by current weighted load. The regression checks repeated CW, pulse and continuous segments and the full path multiset. The CLI and runtime share a five-CW plus pulser fixture with both taps, a full receiver chain and a partial final block. Dry-run tests verify exact owners, per-link rates and the shared root. Both new integration crates forbid unsafe code.
+- CUDA probing isolates failed ordinals. Direct tests cover same-GPU producer-stream finalization, foreign GPU rejection and migration through the trait. The hardware equivalence run covered 40 blocks with 174 clipped components and six split assignments.
+
+**Dependencies and open questions**
+
+No new dependencies, graph edges, lockfile or golden changes. Regenerated the scenario schema for the corrected identity documentation. The four-card T1000 host still needs its own capacity and sustained real-time measurements.
+
+**Verification**
+
+Both `cargo xtask ci` and `cargo xtask gpu-test` passed, including 3000 randomized work lists on the development GPUs, the multi-device harness, CLI device admission before control binding, and replay on the CPU. No golden files were blessed.

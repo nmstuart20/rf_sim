@@ -148,13 +148,17 @@ pub struct SinkBenchResult {
     pub payload_bytes: u64,
     /// Application bytes handed to the sink, including framing.
     pub sent_bytes: u64,
+    /// Offered sample bytes rejected by the publisher before handoff.
+    pub sender_rejected_bytes: u64,
+    /// Application bytes sent per second of actual paced dispatch time.
+    pub sent_bytes_per_s: f64,
     /// Reverse application ACK bytes.
     pub ack_bytes: u64,
     /// Number of framed ACK messages.
     pub ack_messages: u64,
     /// Copies per stream (one destination).
     pub copies: u32,
-    /// Excess sent and ACK bytes as a fraction of payload.
+    /// Excess sent and ACK bytes as a fraction of accepted payload (zero if none).
     pub overhead_fraction: f64,
     /// Time to dispatch all streams, including strict payload ACKs, in ns.
     pub delivery_ns: Percentiles,
@@ -162,7 +166,7 @@ pub struct SinkBenchResult {
     pub margin_ns: Percentiles,
     /// Number of dispatches longer than the nominal period.
     pub late_blocks: u64,
-    /// Offered payload bytes per second in the back-to-back pass.
+    /// Accepted payload bytes per second in the back-to-back pass.
     pub unpaced_bytes_per_s: f64,
     /// Missing VITA data packets or preview messages, zero for file and strict.
     pub consumer_lost: u64,
@@ -178,6 +182,7 @@ impl SinkBenchResult {
             "streams": self.streams, "block_len": self.block_len, "blocks": self.blocks,
             "bytes_per_sample": self.bytes_per_sample, "block_period_ns": self.block_period_ns,
             "payload_bytes": self.payload_bytes, "sent_bytes": self.sent_bytes,
+            "sender_rejected_bytes": self.sender_rejected_bytes, "sent_bytes_per_s": self.sent_bytes_per_s,
             "ack_bytes": self.ack_bytes, "ack_messages": self.ack_messages, "copies": self.copies,
             "overhead_fraction": self.overhead_fraction, "delivery_ns": self.delivery_ns.to_json(),
             "margin_ns": self.margin_ns.to_json(), "late_blocks": self.late_blocks,
@@ -190,10 +195,21 @@ impl SinkBenchResult {
 #[derive(Default)]
 struct Counts {
     sent: u64,
+    rejected: u64,
     acks: u64,
     ack_bytes: u64,
     lost: u64,
     received: u64,
+}
+
+impl Counts {
+    fn overhead(&self, offered: u64) -> f64 {
+        let accepted = offered - self.rejected;
+        if accepted == 0 {
+            return 0.0;
+        }
+        ((self.sent - accepted) as f64 + self.ack_bytes as f64) / accepted as f64
+    }
 }
 
 struct Pass {
@@ -236,7 +252,7 @@ fn benchmark(sink: BenchSink, c: &SinkBenchConfig) -> ResultOf<SinkBenchResult> 
     let mut burst = c.clone();
     burst.blocks = burst.blocks.min(200);
     let bytes = group * burst.blocks;
-    let (unpaced, _) = run(sink, burst, period, false, 0, bytes)?;
+    let (unpaced, burst_counts) = run(sink, burst, period, false, 0, bytes)?;
     let (delivery_ns, margin_ns, late_blocks) = summarize(&mut pass.delivery, ns);
     Ok(SinkBenchResult {
         sink: sink.name(),
@@ -256,12 +272,14 @@ fn benchmark(sink: BenchSink, c: &SinkBenchConfig) -> ResultOf<SinkBenchResult> 
         ack_messages: counts.acks,
         ack_bytes: counts.ack_bytes,
         copies: 1,
-        overhead_fraction: (counts.sent as f64 + counts.ack_bytes as f64 - payload as f64)
-            / payload as f64,
+        sender_rejected_bytes: counts.rejected,
+        sent_bytes_per_s: counts.sent as f64 / pass.elapsed.as_secs_f64().max(1e-9),
+        overhead_fraction: counts.overhead(payload),
         delivery_ns,
         margin_ns,
         late_blocks,
-        unpaced_bytes_per_s: bytes as f64 / unpaced.elapsed.as_secs_f64().max(1e-9),
+        unpaced_bytes_per_s: (bytes - burst_counts.rejected) as f64
+            / unpaced.elapsed.as_secs_f64().max(1e-9),
         consumer_lost: counts.lost,
         consumer_received_bytes: counts.received,
     })
@@ -408,12 +426,18 @@ fn record(pass: &mut Pass, c: &SinkBenchConfig) -> ResultOf<Counts> {
     // Exclusively create a child so cleanup never targets the caller's files.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(&c.dir)?;
-    let path = c.dir.join(format!(
-        "iqsim-bench-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&path)?;
+    let path = loop {
+        let path = c.dir.join(format!(
+            "iqsim-bench-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match fs::create_dir(&path) {
+            Ok(()) => break path,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    };
     let result = (|| {
         let format = if c.cf32 {
             sigmf::SampleFormat::Cf32Le
@@ -561,6 +585,7 @@ fn framed(pass: &mut Pass, c: &SinkBenchConfig) -> ResultOf<Counts> {
         ack_bytes: acks * size as u64,
         received: received?,
         lost: 0,
+        rejected: 0,
     })
 }
 
@@ -712,6 +737,7 @@ fn preview(pass: &mut Pass, c: &SinkBenchConfig) -> ResultOf<Counts> {
     result?;
     Ok(Counts {
         sent,
+        rejected: expected * len as u64 - sent,
         received: received * len as u64,
         lost: expected - received,
         ..Counts::default()
@@ -721,6 +747,18 @@ fn preview(pass: &mut Pass, c: &SinkBenchConfig) -> ResultOf<Counts> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_rejection_is_separate_from_overhead() {
+        for rejected in [0, 20, 100] {
+            let c = Counts {
+                sent: 100 - rejected,
+                rejected,
+                ..Counts::default()
+            };
+            assert_eq!(c.overhead(100), 0.0);
+        }
+    }
 
     fn tiny() -> SinkBenchConfig {
         SinkBenchConfig {
@@ -737,7 +775,8 @@ mod tests {
         let r = bench_sink(sink, c).unwrap();
         let width = if c.cf32 { 8 } else { 4 };
         assert_eq!(r.payload_bytes, 2 * 1000 * width * 20);
-        assert!(r.sent_bytes >= r.payload_bytes);
+        assert!(r.sent_bytes >= r.payload_bytes - r.sender_rejected_bytes);
+        assert!(r.sent_bytes_per_s > 0.0);
         assert_eq!(r.block_period_ns, 1_000_000);
         assert_eq!(r.bytes_per_sample, width);
         assert_eq!(r.copies, 1);
@@ -784,7 +823,15 @@ mod tests {
         let mut c = tiny();
         c.dir
             .push(format!("iqsim-bench-test-{}", std::process::id()));
+        fs::create_dir(&c.dir).unwrap();
+        let collision = c.dir.join(format!("iqsim-bench-{}-0", std::process::id()));
+        fs::create_dir(&collision).unwrap();
+        let keep = collision.join("prior.data");
+        fs::write(&keep, b"keep").unwrap();
         let r = check(BenchSink::Sigmf, &c);
+        assert_eq!(fs::read(&keep).unwrap(), b"keep");
+        fs::remove_file(keep).unwrap();
+        fs::remove_dir(collision).unwrap();
         assert_eq!(r.transport, "file");
         assert!(r.sent_bytes > r.payload_bytes);
         c.cf32 = true;

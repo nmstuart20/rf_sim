@@ -104,14 +104,53 @@ pub(crate) fn probe() -> Result<Vec<DeviceInfo>, Unavailable> {
     let driver = driver_version()?;
     catch_unwind(|| {
         sys_init()?;
-        let mut out = Vec::new();
-        for ordinal in 0..device_count()? {
+        probe_each(device_count()?, |ordinal| {
             let ctx = CudaContext::new(ordinal).map_err(unavailable)?;
-            out.push(info_of(&ctx, driver).map_err(unavailable)?);
-        }
-        Ok(out)
+            info_of(&ctx, driver).map_err(unavailable)
+        })
     })
     .unwrap_or_else(|_| Err(Unavailable::Driver("the CUDA driver API panicked".into())))
+}
+
+// Property queries and context creation can fail independently per ordinal.
+fn probe_each<T>(
+    count: usize,
+    query: impl Fn(usize) -> Result<T, Unavailable> + std::panic::RefUnwindSafe,
+) -> Result<Vec<T>, Unavailable> {
+    let mut out = Vec::new();
+    let mut first_error = None;
+    for ordinal in 0..count {
+        match catch_unwind(|| query(ordinal)).unwrap_or_else(|_| {
+            Err(Unavailable::Driver(format!(
+                "CUDA device {ordinal} probe panicked"
+            )))
+        }) {
+            Ok(info) => out.push(info),
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    if out.is_empty()
+        && let Some(e) = first_error
+    {
+        return Err(e);
+    }
+    Ok(out)
+}
+
+#[test]
+fn one_failed_probe_does_not_hide_other_devices() {
+    let found = probe_each(3, |n| {
+        if n == 1 {
+            Err(Unavailable::NotBuilt)
+        } else {
+            Ok(n)
+        }
+    })
+    .unwrap();
+    assert_eq!(found, [0, 2]);
+    assert!(probe_each::<usize>(2, |_| Err(Unavailable::NotBuilt)).is_err());
 }
 
 fn sys_init() -> Result<(), Unavailable> {
@@ -166,6 +205,24 @@ pub(crate) struct Sums {
 impl Sums {
     pub(crate) fn len(&self) -> usize {
         self.len
+    }
+
+    pub(crate) fn copy_from_host(&mut self, src: &[i64]) -> Result<(), CudaError> {
+        if src.len() != 2 * self.len {
+            return Err(CudaError::Argument("upload length"));
+        }
+        self.stream.memcpy_htod(src, &mut self.acc)?;
+        self.stream.synchronize()?;
+        Ok(())
+    }
+
+    pub(crate) fn copy_to_host(&self, dst: &mut [i64]) -> Result<(), CudaError> {
+        if dst.len() != 2 * self.len {
+            return Err(CudaError::Argument("download length"));
+        }
+        self.stream.memcpy_dtoh(&self.acc, dst)?;
+        self.stream.synchronize()?;
+        Ok(())
     }
 
     pub(crate) fn download(&self) -> Result<Vec<i64>, CudaError> {
@@ -323,6 +380,11 @@ impl Device {
             headers: upload(stream, &arena.headers)?,
             points: upload(stream, &arena.points)?,
         });
+        // At most 8 × 8 MiB remains cached inside the context reserve.
+        // Larger arenas live only for their budgeted render call.
+        if t.headers.len() + t.points.len() > (8 << 20) {
+            return Ok(t);
+        }
         if cache.len() >= TABLE_CACHE {
             cache.remove(0);
         }
