@@ -288,3 +288,93 @@ fn reference_realtime() {
         eprintln!("minimum {key} = {min}");
     }
 }
+
+#[test]
+#[ignore = "host timing measurement, run alone in release mode"]
+fn reference_control_admission() {
+    use iqsim_contracts::control::{
+        Action, Command, CommandHandler, ControlService, Envelope, Maneuver, Message, Parameter,
+        Snapshot, VERSION,
+    };
+    // Drive the operator interface from delivered progress so admissions overlap
+    // actual rendering and SigMF delivery. Keep the real durable journal.
+    struct Script(u64);
+    impl ControlService for Script {
+        fn poll(&mut self, handler: &dyn CommandHandler) -> Result<(), String> {
+            let n = self.0;
+            if n > 100 || n > 0 && handler.snapshot(false).delivered_blocks < n * 10 {
+                std::thread::sleep(Duration::from_millis(1));
+                return Ok(());
+            }
+            let action = match n {
+                0 => Action::Start {},
+                50 => Action::Set {
+                    target: "ssr_n".into(),
+                    parameter: Parameter::FrequencyUhz(1_030_100_000_000_000),
+                },
+                100 => Action::Maneuver {
+                    platform: "ac1".into(),
+                    primitive: Maneuver::Turn {
+                        heading_deg: 290.,
+                        bank_deg: 10.,
+                    },
+                },
+                _ if n.is_multiple_of(2) => Action::Set {
+                    target: "ssr_n".into(),
+                    parameter: Parameter::PowerW(900. + n as f64),
+                },
+                _ => Action::Set {
+                    target: "ac1_xpdr".into(),
+                    parameter: Parameter::Squawk(format!("{n:04o}")),
+                },
+            };
+            handler.handle(
+                Envelope {
+                    schema_version: VERSION,
+                    client_session_id: "measure".into(),
+                    id: n.to_string(),
+                    body: Message::Command(Command {
+                        requested_ps: 0,
+                        action,
+                    }),
+                },
+                &mut |m| {
+                    assert!(
+                        matches!(&m, Message::Ack(a) if a.rejection.is_none()),
+                        "{m:?}"
+                    );
+                    self.0 += 1;
+                    true
+                },
+            );
+            Ok(())
+        }
+        fn finish(&mut self, _: Snapshot) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let out = scratch("reference-control");
+    let mut script = Script(0);
+    iqsim_runtime::run_controlled(
+        &example("reference_modeac.toml"),
+        &out,
+        RunOptions { threads: 8 },
+        true,
+        &mut script,
+    )
+    .unwrap();
+    assert_eq!(script.0, 101);
+    let t: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("run/telemetry.json")).unwrap()).unwrap();
+    assert_eq!(t["blocks"].as_array().unwrap().len(), 1200);
+    for key in ["admission_lock_ns", "admission_ns"] {
+        let mut ns: Vec<u64> = serde_json::from_value(t[key].clone()).unwrap();
+        assert_eq!(ns.len(), 101);
+        ns.remove(0); // Exclude Start.
+        eprintln!("{key} retune={} maneuver={}", ns[49], ns[99]);
+        ns.sort_unstable();
+        eprintln!("{key} p50={} p99={} max={}", ns[49], ns[98], ns[99]);
+    }
+    fs::remove_dir_all(out).unwrap();
+}

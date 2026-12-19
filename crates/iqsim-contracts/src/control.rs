@@ -213,7 +213,7 @@ pub trait StatusProvider {
     fn snapshot(&self, publish: bool) -> Snapshot;
 }
 
-/// Runtime interface. A bounded reply attempt completes inside admission.
+/// Runtime interface. Admission completes before the transport attempts delivery.
 pub trait CommandHandler: StatusProvider {
     /// Dispatch one request. The callback returns whether delivery was queued.
     fn handle(&self, request: Envelope, reply: &mut dyn FnMut(Message) -> bool);

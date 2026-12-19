@@ -51,6 +51,10 @@ fn help_and_no_arguments_list_commands() {
             assert!(!line(command).contains("not yet implemented"));
         }
         assert!(line("dry-run").contains("not yet implemented"));
+        for mode in ["--offline", "--realtime"] {
+            let usage = stdout.split_once(&format!("run {mode}")).unwrap().1;
+            assert!(usage.lines().nth(1).unwrap().contains("--control ENDPOINT"));
+        }
     }
 }
 

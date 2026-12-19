@@ -191,7 +191,7 @@ A start response looks like this.
 {"schema_version":1,"msg_type":"ack","client_session_id":"range-7","id":"1","payload":{"ingress":1,"effective_ps":0,"rejection":null,"final_output":{}}}
 ```
 
-A null rejection means the action was admitted. Stop reports the planned exclusive sample index per active stream. Check the manifest for successful delivery. Future commands at or beyond the final exclusive commit boundary remain pending and never execute. If a response goes missing, retry the identical request or query its ID while the run is active. Malformed messages receive an error without admission.
+A null rejection means the action was admitted. Stop reports the planned exclusive sample index per active stream. Check the manifest for successful delivery. Future commands at or beyond the final exclusive commit boundary remain pending and never execute. If a response goes missing, retry the identical request or query its ID while the run is active. Reusing the same session and ID with different command content, including a changed requested time, returns `error` and leaves the original ack available. Use a fresh ID to change a command. Malformed messages and ID conflicts receive no ingress number or journal record.
 
 Examples of the `action` object follow. The names refer to `examples/behavior.toml` and `examples/mode_ac.toml`. Choose a run long enough to issue the commands, since the default pipeline can reserve a short scenario in full before the first release.
 
@@ -206,6 +206,8 @@ Examples of the `action` object follow. The names refer to `examples/behavior.to
 {"kind":"inject","source":{"name":"noise","platform":"radar_site","frequency_uhz":1030000000000000,"power_w":0.1},"noise_rate_hz":8000000}
 {"kind":"remove_entity","target":"aux"}
 ```
+
+Operator power settings accept 0 to 1,000,000 W and turn bank magnitudes accept 0.01° to 60°. These limits do not guarantee that a particular scene will fit its accumulator or antenna-port scale. CW and continuous-source changes use abrupt switching. For spectral measurements near a switch, see the [switching approximation](contracts.md#51-tap-response-family-settled-prompt-5).
 
 Omit `noise_rate_hz` for a CW jammer. Added sources radiate from an existing platform origin. Each name remains reserved through the end of the run. Operator PUB sends full `telemetry` messages. On a sequence gap, query `status` and resume from the returned `snapshot.sequence`. PUB is best effort and a final message can be lost.
 

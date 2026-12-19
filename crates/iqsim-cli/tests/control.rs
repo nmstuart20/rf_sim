@@ -90,6 +90,18 @@ fn live_retry_drain_and_verified_replay() {
     assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
     // Treat the original ACK as lost and retry with the same identity.
     assert_eq!(command("retune", 0, set), original);
+    let conflict = json!({"schema_version":1,"client_session_id":"range","id":"retune",
+        "msg_type":"command","payload":{"requested_ps":0,"action":{"kind":"stop"}}});
+    client.send(conflict.to_string().as_bytes(), 0).unwrap();
+    let error = receive(&client);
+    assert_eq!(error["msg_type"], "error");
+    assert!(
+        error["payload"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("different command")
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 3);
     assert_eq!(
         send(&client, "recover", "status", json!({"command_id":"retune"}))["command"],
         original
@@ -110,6 +122,15 @@ fn live_retry_drain_and_verified_replay() {
     let stop = command("stop", 350_000_000_000, json!({"kind":"stop"}));
     assert!(stop["rejection"].is_null());
     assert!(child.wait().unwrap().success());
+    let timing: Value =
+        serde_json::from_slice(&fs::read(out.join("run/telemetry.json")).unwrap()).unwrap();
+    let holds = timing["admission_lock_ns"].as_array().unwrap();
+    let totals = timing["admission_ns"].as_array().unwrap();
+    assert_eq!(holds.len(), 9); // Includes Start, the retry and the conflicting id.
+    assert_eq!(holds.len(), totals.len());
+    for (hold, total) in holds.iter().zip(totals) {
+        assert!(hold.as_u64().unwrap() <= total.as_u64().unwrap());
+    }
     let file = out.join("run/manifest.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     let truth: Value =

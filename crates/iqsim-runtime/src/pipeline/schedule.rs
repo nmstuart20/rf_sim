@@ -194,13 +194,16 @@ pub struct Telemetry {
     pub preview_publisher_drops: u64,
     /// Wall-clock time to admit each command, including waiting for the actor.
     pub admission_ns: Vec<u64>,
+    /// Time holding the commit mutex for each operator command, excluding
+    /// speculative preparation, lock contention and transport delivery.
+    pub admission_lock_ns: Vec<u64>,
     /// Requested-to-effective command delay in ps, in ingress order.
     pub command_delay_ps: Vec<u64>,
     /// Per-block measurements, in output order.
     pub blocks: Vec<BlockMetrics>,
 }
 
-fn ns(d: Duration) -> u64 {
+pub(super) fn ns(d: Duration) -> u64 {
     d.as_nanos().try_into().unwrap_or(u64::MAX)
 }
 
@@ -358,6 +361,7 @@ impl<'p> Scheduler<'p> {
             preview_drops: 0,
             preview_publisher_drops: 0,
             admission_ns: Vec::new(),
+            admission_lock_ns: Vec::new(),
             command_delay_ps: Vec::new(),
             blocks: Vec::new(),
         };
@@ -368,6 +372,7 @@ impl<'p> Scheduler<'p> {
         first.metrics.behavior_ns = first.end("behavior");
         let renderers = std::mem::take(&mut actor.renderers);
         let mut owners = std::mem::take(&mut actor.owners);
+        let progress = Arc::clone(&actor.progress);
         drop(actor);
 
         for render in renderers.iter().flatten() {
@@ -463,6 +468,7 @@ impl<'p> Scheduler<'p> {
                 }
             });
             let owners = &mut owners;
+            let progress = &progress;
             scope.spawn(move || {
                 let mut waiting = BTreeMap::new();
                 let mut next = 0;
@@ -474,7 +480,7 @@ impl<'p> Scheduler<'p> {
                         let samples = result.and_then(|computed| finalize(owners, next, computed));
                         let failed = samples.is_err();
                         if !failed {
-                            self.actor.lock().unwrap().record_progress(next);
+                            progress.lock().unwrap().rendered = next + 1;
                         }
                         trace.metrics.ordered_ns = trace.end("ordered receiver");
                         queues[3].fetch_add(1, Ordering::Relaxed);
@@ -521,7 +527,12 @@ impl<'p> Scheduler<'p> {
                 }
                 trace.metrics.queue_depths =
                     std::array::from_fn(|i| queues[i].load(Ordering::Relaxed));
-                self.delivered(&trace.metrics);
+                {
+                    let mut progress = progress.lock().unwrap();
+                    progress.delivered = b + 1;
+                    progress.render_margin_ns = trace.metrics.render_margin_ns;
+                    progress.delivery_margin_ns = trace.metrics.delivery_margin_ns;
+                }
                 telemetry.blocks.push(trace.metrics);
                 let _ = credits.send(());
             }

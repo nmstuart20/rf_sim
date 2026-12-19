@@ -172,7 +172,7 @@ Append one entry per prompt. Newest at the bottom. Each entry covers what was bu
 - `log`: `ln(f32) -> Result<f32, NumericError>`, the fdlibm decomposition with Taylor coefficients and a 12-bit/f32 split of ln 2. It uses integer range reduction and handles subnormals. There are no std or libm calls, and every operation is explicit. **Measured error ≤ 0.86 ulp**. On the Box-Muller range [2⁻⁶⁵, 1] the absolute error is ≤ 1.932·10⁻⁶ (asserted ≤ 2·10⁻⁶).
 - `noise`: `noise(seed, entity, stream, SampleIndex) -> (f32, f32)` and `NoiseStream::sample` (the key is mixed once per stream). Box-Muller over one Philox block per sample, with **unit complex power** (`E[I²] = E[Q²] = ½`, `E|z|² = 1`):
   - The radius uniform is built exactly from 64 bits (truncated to 24 significant bits, x = 0 → 2⁻⁶⁵).
-  - `r = sqrt(−ln u)`, so `r ≤ 6.71`.
+  - `r = sqrt(−ln u)`, so the maximum radius is approximately 6.71 (use 6.72 for an upper bound).
   - The angle is word 2 as a u32 phase into `sincos`. Word 3 is unused.
 - Tests: 11 new unit tests, 8 property tests (`tests/noise_props.rs`), 2 statistics tests (`tests/noise_stats.rs`) and 2 goldens (`tests/noise_golden.rs`).
   - Known-answer vectors; the counter layout; the key-mix definition; the published SplitMix64 first output; registry round trip.
@@ -1331,3 +1331,29 @@ No new packages or internal edges. All direct additions reuse pinned workspace c
 **Open questions**
 
 The range tool and target-host command load have yet to be measured. Operator sockets assume a trusted interface. The cost of large command histories, cold response tables and durable sync under simultaneous full-rate delivery should be measured on the deployment machine.
+
+## Prompt 16 review — Admission, switching and replay (2026-12-18)
+
+**Fixes and decisions**
+
+- Dropped empty emission intervals before preparing scenes. The regression for a CW power command at `i64::MAX` failed on block zero before the fix. Both taps now match the uncontrolled run for all ten blocks of `minimal.toml`, the power stays unchanged and the journal counts the pending command. Future requests remain valid.
+- Exact retries return the original durable ack. The same session and ID with a different decoded action, parameter or requested time now returns a protocol error. It leaves the journal, original result and next ingress untouched. Replay rejects a mismatched duplicate even if it carries the original ack. Updated contracts §§4, 6 and 7 and the operator guide. The wire shapes are unchanged.
+- Released the commit lock and reservation priority gate before the reply callback. Sync, final validation, in-flight link refresh and insertion remain serialized with reservations. Ordered rendering and delivery now report progress through a separate lock. Each scene revision prepares initial pulse tables once per channel and carrier per stream, since power changes share the same geometry and edge shapes. Added operator lock times to privileged telemetry (§19).
+- Tightened operator-supplied power to 0–1 MW and turn bank magnitude to 0.01–60° (§7). The power ceiling reduces peak voltage at the old limit by a factor of 1,000 while allowing the reference radar powers. The bank ceiling limits the coordinated-turn lateral acceleration to about 1.73 g. This keeps admission bounded compared with simulating every future block. Geometry refinement, aggregate headroom and antenna-port clipping remain scene-dependent and can still fail at render time.
+- **Declared approximation to pre-sampling filtering (§5.1).** For CW and continuous sources the tap response applies within each interval. Add, injection, enable, disable, power, retune and removal still gate the filtered segments abruptly at the retarded sample boundary. This can alias and omits the response transient. The operator guide flags the limitation for spectral measurements. A full transition model would need the response across the boundary, including its lead and tail. Scheduled pulses retain their edge tables.
+- Raised the injected Gaussian peak to 6.72 for the lossless pre-filter cull (§1.5). CLI help now lists control and telemetry under both pacing modes.
+
+**Validation and measurements**
+
+- `cargo xtask ci` and `git diff --check` passed. The IPC and loopback tests required local socket access outside the sandbox.
+- Two distinct power changes race a reservation, with ingress and effective time checked against the observed boundary. Verified journal replay reproduces all sample blocks and behavior truth. Tests also cover the released lock in a failed reply callback, command limits, the noise bound, conflicting ID reuse, replay rejection, CLI help and telemetry. The native DEALER test confirms an attempted Stop under a retune ID fails and the original ack is still recoverable.
+- Run `cargo test --release --locked -p iqsim-runtime --test realtime reference_control_admission -- --ignored --nocapture` alone. The harness uses the operator handler, a synced journal, eight workers and real SigMF delivery for the 1.2 s reference scenario with two 10 MS/s channels, 1 ms blocks and default deadlines. Excluding Start, it issues 50 squawks, 48 power changes, one cold retune and one maneuver, one command per ten delivered blocks. Preparation can leave several commands due at once.
+- Early attempts hit delivery timeouts during the burst after the retune. Separate progress reporting and eliminating repeated Doppler warmup across power epochs let three consecutive local arm64 release runs complete all 1,200 blocks. Across those runs the commit lock held for 5.14–5.43 ms at p50, 8.61–10.62 ms at p99 and 10.19–12.45 ms maximum. The retune took 113–135 ms including speculative preparation, of which 5.56–7.37 ms held the lock. A single admission still spans multiple block periods. The measurement excludes socket delivery and is specific to this host and storage.
+
+**Dependencies and deviations**
+
+No new dependencies, internal edges or golden changes. Prompt 16 made a deliberate exception to the one-crate heavy-dependency rule for `zmq` 0.10.0. Both `iqsim-io` (IQ transport) and `iqsim-control` (operator sockets) own native adapters. The CLI uses it directly only for tests. Sharing the existing pinned binding keeps the adapters independent and avoids a new dependency between them. The license and vendored build footprint remain as recorded for Prompt 15.
+
+**Open questions**
+
+Measure longer command histories and storage sync latency on the deployment host. Determine whether operator switching requires filtered transients for the intended spectral measurements.

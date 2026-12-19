@@ -32,7 +32,7 @@ pub use schedule::{
     BlockMetrics, OutputBlock, Pacer, RequiredSink, Scheduler, Telemetry, Unpaced, WallClock,
 };
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use iqsim_behavior::{
     Admission, Command, Emission, EmissionSpec, Engine, EngineConfig, EntityId, EntitySpec,
@@ -75,8 +75,16 @@ struct StreamRun<'p> {
     rx: RxId,
     block_len: u64,
     active: bool,
-    /// Render progress: the next sample index to render.
-    progress: u64,
+}
+
+// The ordered worker and delivery thread report completed work independently
+// of the commit mutex. Neither should stall behind a durable journal sync.
+#[derive(Clone, Copy, Default)]
+struct Progress {
+    rendered: u64,
+    delivered: u64,
+    render_margin_ns: Option<u64>,
+    delivery_margin_ns: Option<u64>,
 }
 
 /// Pipeline horizons and progress.
@@ -129,6 +137,7 @@ pub struct Pipeline<'p> {
     boundary: CommitBoundary,
     links: LinkModel,
     streams: Vec<StreamRun<'p>>,
+    progress: Arc<Mutex<Progress>>,
     renderers: Vec<Option<Render<'p>>>,
     owners: Vec<Option<Owner>>,
     budget_ps: i64,
@@ -379,7 +388,6 @@ impl<'p> Pipeline<'p> {
                 rx,
                 block_len: res.block_len,
                 active: owner.is_some(),
-                progress: 0,
             });
         }
         if streams.is_empty() {
@@ -399,6 +407,7 @@ impl<'p> Pipeline<'p> {
             boundary: CommitBoundary::new(),
             links,
             streams,
+            progress: Arc::default(),
             renderers,
             owners,
             budget_ps,
@@ -424,13 +433,26 @@ impl<'p> Pipeline<'p> {
 
     /// Horizons and progress.
     pub fn status(&self) -> PipelineStatus {
+        self.status_at(self.progress.lock().unwrap().rendered)
+    }
+
+    fn status_at(&self, rendered: u64) -> PipelineStatus {
         PipelineStatus {
             commit_boundary: self.boundary.c(),
             behavior_processed: self.engine.processed(),
             render_progress: self
                 .streams
                 .iter()
-                .map(|s| (s.plan.resolved.id.clone(), s.progress))
+                .map(|s| {
+                    let samples = if s.active {
+                        rendered
+                            .saturating_mul(s.block_len)
+                            .min(s.plan.resolved.sample_count)
+                    } else {
+                        0
+                    };
+                    (s.plan.resolved.id.clone(), samples)
+                })
                 .collect(),
             next_block: self.next_block,
         }
@@ -482,17 +504,8 @@ impl<'p> Pipeline<'p> {
         let mut trace = Trace::new(None);
         let reduced = compute(self.plan, &self.renderers, backend, b, job, &mut trace)?;
         let output = finalize(&mut self.owners, b, reduced)?;
-        self.record_progress(b);
+        self.progress.lock().unwrap().rendered = b + 1;
         Ok(Some(output))
-    }
-
-    fn record_progress(&mut self, b: u64) {
-        for stream in &mut self.streams {
-            if stream.active {
-                stream.progress =
-                    ((b + 1) * stream.block_len).min(stream.plan.resolved.sample_count);
-            }
-        }
     }
 
     // One atomic reservation for the union of dependencies. Only immutable

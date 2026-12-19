@@ -14,7 +14,13 @@ use iqsim_core::{
 };
 use iqsim_geo::trajectory::{FlatGround, Heights, Primitive, TurnEnd, TurnRate};
 use iqsim_waveform::{ContinuousSource, EndPolicy, SourceTimeline};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+// Round sqrt(65 ln 2) up, with slack for the f32 Box-Muller operations.
+const NOISE_PEAK: f64 = 6.72;
 
 struct Gaussian(NoiseStream);
 impl ContinuousSource for Gaussian {
@@ -62,7 +68,7 @@ fn waveform(
             group_delay_ps: 0,
         },
         scale: 1.,
-        peak: 6.71,
+        peak: NOISE_PEAK,
     }))
 }
 
@@ -110,14 +116,18 @@ fn append(
         Maneuver::Turn {
             heading_deg,
             bank_deg,
-        } if (0.0..360.).contains(&heading_deg) && (0.01..90.).contains(&bank_deg) => {
+        } if (0.0..360.).contains(&heading_deg) && (0.01..=60.).contains(&bank_deg) => {
             Primitive::Turn {
                 rate: TurnRate::Bank(bank_deg.to_radians()),
                 direction: None,
                 end: TurnEnd::Heading(heading_deg.to_radians()),
             }
         }
-        _ => return Err("invalid maneuver speed, duration, heading or bank".into()),
+        _ => {
+            return Err(
+                "invalid maneuver speed, duration, heading or bank (0.01 to 60 degrees)".into(),
+            );
+        }
     };
     let heights = Heights {
         model: &plan.resolved.altitude,
@@ -132,9 +142,18 @@ fn append(
     Ok(())
 }
 
-fn check_rf(power: f64, frequency: i64) -> Result<(), String> {
-    if !(0.0..=1e12).contains(&power) || frequency <= 0 {
-        return Err("expected positive frequency and 0 to 10^12 watts".into());
+// Limit operator-supplied settings only. A disable must still work for a
+// scenario emitter whose original peak power exceeds the live control range.
+fn check_power(power: f64) -> Result<(), String> {
+    if !(0.0..=1_000_000.).contains(&power) {
+        return Err("expected power from 0 to 1000000 watts".into());
+    }
+    Ok(())
+}
+
+fn check_frequency(frequency: i64) -> Result<(), String> {
+    if frequency <= 0 {
+        return Err("expected positive frequency".into());
     }
     Ok(())
 }
@@ -150,7 +169,7 @@ impl<'p> Changes<'p> {
         let mut trajectories = r.trajectories.clone();
         let mut active: BTreeMap<String, Vec<Epoch>> = BTreeMap::new();
         let mut history = Vec::new();
-        let mut reserved = std::collections::BTreeSet::new();
+        let mut reserved = BTreeSet::new();
         let mut command = None;
         for (i, &(index, _)) in plan.channels.iter().enumerate() {
             let e = &r.emitters[index];
@@ -182,7 +201,8 @@ impl<'p> Changes<'p> {
                     {
                         return Err("missing or reused emitter name or entity id".into());
                     }
-                    check_rf(source.power_w, source.frequency_uhz)?;
+                    check_power(source.power_w)?;
+                    check_frequency(source.frequency_uhz)?;
                     let rate = match action {
                         Action::Inject { noise_rate_hz, .. } => *noise_rate_hz,
                         _ => None,
@@ -237,8 +257,14 @@ impl<'p> Changes<'p> {
                                         u16::from_str_radix(v, 8).expect("validated octal"),
                                     )
                                 }
-                                Parameter::PowerW(w) => CommandAction::Power(w.to_bits()),
-                                Parameter::FrequencyUhz(f) => CommandAction::Frequency(*f),
+                                Parameter::PowerW(w) => {
+                                    check_power(*w)?;
+                                    CommandAction::Power(w.to_bits())
+                                }
+                                Parameter::FrequencyUhz(f) => {
+                                    check_frequency(*f)?;
+                                    CommandAction::Frequency(*f)
+                                }
                             },
                             _ => CommandAction::SetEnabled(matches!(action, Action::Enable { .. })),
                         };
@@ -273,7 +299,6 @@ impl<'p> Changes<'p> {
                             CommandAction::SetEnabled(on) => p.enabled = on,
                             _ => {}
                         }
-                        check_rf(p.path.power_w, p.path.carrier_uhz)?;
                         if scheduled {
                             let re = &r.emitters[plan.channels[p.channel].0];
                             if let Some(x) = &re.ssr_interrogator {
@@ -297,6 +322,9 @@ impl<'p> Changes<'p> {
             }
         }
         history.extend(active.into_values().flatten().filter(|p| p.enabled));
+        // [MAX, MAX) has no finite split points. Never give an empty epoch
+        // to the fitter (or prepare resources for it), even for a new source.
+        history.retain(|p| p.from < p.to);
         history.sort_by_key(|p| (p.channel, p.from));
         for p in &mut history {
             p.path.trajectory = trajectories.0[&p.platform].clone();
@@ -337,9 +365,12 @@ impl<'p> Changes<'p> {
                 SceneBuilder::cached(scene, &s.target, &s.clock, blocks, Arc::clone(cache))
                     .map_err(|e| e.to_string())?
                     .with_sample_limit(res.sample_count);
+            // All epochs of a channel share mounts, trajectories and pulse shapes.
+            // Its initial Doppler fit and table keys are independent of power.
+            let mut warmed = BTreeSet::new();
             for (i, p) in history.iter().enumerate() {
                 builder.set_epoch(i, p.channel, p.from, p.to);
-                if p.scheduled() {
+                if p.scheduled() && warmed.insert((p.channel, p.path.carrier_uhz)) {
                     let e = &r.emitters[plan.channels[p.channel].0];
                     if let Some(edges) = super::edge_shapes(e) {
                         builder.prepare_edges(i, edges).map_err(|e| e.to_string())?;
@@ -363,4 +394,10 @@ impl<'p> Changes<'p> {
             command,
         })
     }
+}
+
+#[test]
+fn injected_peak_covers_the_smallest_radius_uniform() {
+    let radius = (65. * core::f64::consts::LN_2).sqrt();
+    assert!(NOISE_PEAK >= radius * (1. + 1e-6));
 }

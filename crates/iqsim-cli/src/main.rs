@@ -22,6 +22,7 @@ Commands:
   lint <FILE>                            Validate a scenario file
   dry-run                                Check scenario capacity (not yet implemented)
   run --offline <FILE> --out <DIR>       Render a scenario as fast as possible into DIR
+    [--control ENDPOINT [--telemetry ENDPOINT]]  Wait for a native Start command
   run --realtime <FILE> --out <DIR>      Pace output on the wall clock with hard deadlines
     [--control ENDPOINT [--telemetry ENDPOINT]]  Wait for a native Start command
   replay <MANIFEST>                      Verify a run's inputs, re-render it and compare

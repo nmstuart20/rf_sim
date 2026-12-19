@@ -1,6 +1,6 @@
 //! The actor owns the journal and request cache. Replay visits the same reservation
 //! boundaries to reproduce geometry snapshots, even with a different worker count.
-use super::{BlockMetrics, Pipeline, RunError, Scheduler, changes::Changes};
+use super::{Pipeline, RunError, Scheduler, changes::Changes};
 use iqsim_behavior::{Admission, IngressSeq, Outcome};
 use iqsim_contracts::{
     EventLogRecord,
@@ -62,6 +62,7 @@ pub(super) struct Session {
     index: BTreeMap<(String, String), usize>,
     replay: VecDeque<Entry>,
     status: Snapshot,
+    admission_lock_ns: Vec<u64>,
     failed: Option<String>,
     pub identity: Option<EventLogRecord>,
 }
@@ -93,10 +94,10 @@ impl Session {
             .collect()
     }
 
-    fn lookup(&self, session: &str, id: &str) -> Option<&Ack> {
+    fn lookup(&self, session: &str, id: &str) -> Option<&Entry> {
         self.index
             .get(&(session.into(), id.into()))
-            .map(|&i| &self.entries[i].ack)
+            .map(|&i| &self.entries[i])
     }
 
     fn load(dir: &Path, expected: &EventLogRecord) -> Result<Self, RunError> {
@@ -201,12 +202,22 @@ impl Pipeline<'_> {
         id: String,
         command: Command,
         logged: Option<&Entry>,
-    ) -> Result<Ack, RunError> {
+    ) -> Result<Message, RunError> {
         let s = self.session.as_ref().expect("controlled");
         if let Some(failure) = &s.failed {
             return Err(RunError::Io(failure.clone()));
         }
-        let original = s.lookup(&session, &id).cloned();
+        let original = s.lookup(&session, &id);
+        if original.is_some_and(|e| e.command != command) {
+            // A conflicting identity is a protocol error. It cannot be a
+            // journaled retry, even if its ack matches the original.
+            if logged.is_some() {
+                return Err(invalid());
+            }
+            return Ok(Message::Error {
+                message: "request id already used for a different command in this session".into(),
+            });
+        }
         let requested = TruthTime::from_ps(command.requested_ps);
         let effective = match logged {
             None => self.boundary.effective(requested),
@@ -240,7 +251,7 @@ impl Pipeline<'_> {
         let mut change = None;
         let mut stop = None;
         if let Some(original) = original {
-            ack = original;
+            ack = original.ack.clone();
         } else if !matches!(s.status.state.as_str(), "running" | "waiting" | "") {
             ack.rejection = Some("run is draining".into());
         } else if matches!(entry.command.action, Action::Start {}) {
@@ -312,7 +323,7 @@ impl Pipeline<'_> {
             );
             s.entries.push(entry);
         }
-        Ok(ack)
+        Ok(Message::Ack(ack))
     }
 
     pub(super) fn replay_pending(&mut self) -> Result<(), RunError> {
@@ -377,7 +388,8 @@ impl Pipeline<'_> {
     }
 
     fn snapshot(&mut self, publish: bool) -> Snapshot {
-        let status = self.status();
+        let progress = *self.progress.lock().unwrap();
+        let status = self.status_at(progress.rendered);
         let Some(s) = &mut self.session else {
             return Snapshot::default();
         };
@@ -385,6 +397,9 @@ impl Pipeline<'_> {
             s.status.sequence += 1;
         }
         let mut snap = s.status.clone();
+        snap.delivered_blocks = progress.delivered;
+        snap.render_margin_ns = progress.render_margin_ns;
+        snap.delivery_margin_ns = progress.delivery_margin_ns;
         snap.commit_ps = status.commit_boundary.as_ps();
         snap.processed_ps = status.behavior_processed.as_ps();
         snap.render = status.render_progress.into_iter().collect();
@@ -533,15 +548,13 @@ impl CommandHandler for Scheduler<'_> {
         }
         self.pending.fetch_add(1, Ordering::SeqCst);
         let mut actor = self.actor.lock().unwrap();
+        let acquired = Instant::now();
+        let is_command = matches!(request.body, Message::Command(_));
         let response = match request.body {
             Message::Command(command) => {
                 let result = actor.submit(request.client_session_id, request.id, command, None);
-                self.admissions
-                    .lock()
-                    .unwrap()
-                    .push(start.elapsed().as_nanos() as u64);
                 match result {
-                    Ok(a) => Message::Ack(a),
+                    Ok(response) => response,
                     Err(e) => {
                         actor.session.as_mut().unwrap().failed = Some(e.to_string());
                         Message::Error {
@@ -558,7 +571,7 @@ impl CommandHandler for Scheduler<'_> {
                         .as_ref()
                         .unwrap()
                         .lookup(&request.client_session_id, &id)
-                        .cloned();
+                        .map(|e| e.ack.clone());
                 }
                 Message::Snapshot(snap)
             }
@@ -566,11 +579,34 @@ impl CommandHandler for Scheduler<'_> {
                 message: "expected command or status".into(),
             },
         };
-        if !reply(response) {
-            actor.session.as_mut().unwrap().status.reply_failures += 1;
-        }
         if self.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.admitted.notify_one();
+        }
+        if is_command {
+            let end = Instant::now();
+            self.admissions
+                .lock()
+                .unwrap()
+                .push(super::schedule::ns(end - start));
+            actor
+                .session
+                .as_mut()
+                .unwrap()
+                .admission_lock_ns
+                .push(super::schedule::ns(end - acquired));
+        }
+        // Both the mutex and the reservation priority gate must be released
+        // before calling the transport, which can block until its send deadline.
+        drop(actor);
+        if !reply(response) {
+            self.actor
+                .lock()
+                .unwrap()
+                .session
+                .as_mut()
+                .unwrap()
+                .status
+                .reply_failures += 1;
         }
     }
 }
@@ -585,17 +621,10 @@ impl Scheduler<'_> {
                 .iter()
                 .map(|e| e.ack.effective_ps.abs_diff(e.command.requested_ps))
                 .collect();
+            metrics.admission_lock_ns.clone_from(&s.admission_lock_ns);
             metrics.admission_ns = self.admissions.lock().unwrap().clone();
         }
     }
-    pub(super) fn delivered(&self, m: &BlockMetrics) {
-        if let Some(s) = &mut self.actor.lock().unwrap().session {
-            s.status.delivered_blocks = m.block + 1;
-            s.status.render_margin_ns = m.render_margin_ns;
-            s.status.delivery_margin_ns = m.delivery_margin_ns;
-        }
-    }
-
     pub(crate) fn controlled<T>(
         &self,
         control: Control<'_>,
@@ -707,9 +736,9 @@ mod tests {
         send(&mut p, 0, Action::Start {});
         p
     }
-    fn send(p: &mut Pipeline<'_>, at: i64, action: Action) -> Ack {
+    fn submit(p: &mut Pipeline<'_>, at: i64, action: Action) -> Ack {
         let id = p.session.as_ref().unwrap().entries.len().to_string();
-        let ack = p
+        let Message::Ack(ack) = p
             .submit(
                 "test".into(),
                 id,
@@ -719,10 +748,127 @@ mod tests {
                 },
                 None,
             )
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("expected ack")
+        };
+        ack
+    }
+    fn send(p: &mut Pipeline<'_>, at: i64, action: Action) -> Ack {
+        let ack = submit(p, at, action);
         assert_eq!(ack.rejection, None);
         ack
     }
+
+    fn power(watts: f64) -> Action {
+        Action::Set {
+            target: "cw".into(),
+            parameter: Parameter::PowerW(watts),
+        }
+    }
+
+    #[test]
+    fn max_time_change_is_pending_and_never_renders() {
+        let plan = plan("minimal.toml");
+        let cpu = CpuBackend::new(1);
+        let mut baseline = Pipeline::new(&plan).unwrap();
+        let mut p = live(&plan);
+        let ack = send(&mut p, i64::MAX, power(0.25));
+        assert_eq!(ack.effective_ps, i64::MAX);
+        while let Some(samples) = baseline.step(&cpu).unwrap() {
+            assert!(
+                p.step(&cpu).unwrap().as_ref() == Some(&samples),
+                "block {}",
+                baseline.next_block - 1
+            );
+        }
+        assert_eq!(p.snapshot(false).entities["cw"]["power_w"], 1.);
+        p.seal().unwrap();
+        // Start, set, pending and end.
+        assert_eq!(p.session.unwrap().count, 4);
+    }
+
+    #[test]
+    fn out_of_range_changes_are_rejected_before_installation() {
+        let minimal = plan("minimal.toml");
+        let mut p = live(&minimal);
+        let source = Source {
+            name: "aux".into(),
+            platform: "beacon".into(),
+            frequency_uhz: 1_090_000_000_000_000,
+            power_w: 1e12,
+        };
+        for action in [
+            power(1_000_001.),
+            power(1e12),
+            Action::AddEntity(source.clone()),
+            Action::Inject {
+                source,
+                noise_rate_hz: Some(10_000_000),
+            },
+        ] {
+            assert!(
+                submit(&mut p, 0, action)
+                    .rejection
+                    .unwrap()
+                    .contains("watts")
+            );
+            assert!(p.changes.is_none());
+        }
+        send(&mut p, 0, power(0.5));
+        p.reserve_block().unwrap();
+        assert_eq!(p.snapshot(false).entities["cw"]["power_w"], 0.5);
+
+        let flight = plan("behavior.toml");
+        let mut p = live(&flight);
+        let turn = |bank_deg| Action::Maneuver {
+            platform: "aircraft".into(),
+            primitive: Maneuver::Turn {
+                heading_deg: 95.,
+                bank_deg,
+            },
+        };
+        for bank in [60.01, 89.99] {
+            assert!(
+                submit(&mut p, 0, turn(bank))
+                    .rejection
+                    .unwrap()
+                    .contains("bank")
+            );
+            assert!(p.changes.is_none());
+        }
+        send(&mut p, 0, turn(60.));
+    }
+
+    #[test]
+    fn conflicting_id_preserves_original_and_replay_refuses_false_retry() {
+        let plan = plan("minimal.toml");
+        let mut p = live(&plan);
+        let original = send(&mut p, MS, power(0.5));
+        let mut retry = p.session.as_ref().unwrap().entries[1].clone();
+        retry.duplicate = true;
+        for (at, watts) in [(MS, 0.75), (2 * MS, 0.5)] {
+            retry.command = Command {
+                requested_ps: at,
+                action: power(watts),
+            };
+            let issue = |p: &mut Pipeline<'_>, logged| {
+                p.submit("test".into(), "1".into(), retry.command.clone(), logged)
+            };
+            assert!(
+                matches!(issue(&mut p, None).unwrap(), Message::Error { message } if message.contains("different command"))
+            );
+            assert!(matches!(
+                issue(&mut p, Some(&retry)),
+                Err(RunError::Replay(_))
+            ));
+        }
+        let s = p.session.as_ref().unwrap();
+        assert_eq!(s.lookup("test", "1").unwrap().ack, original);
+        assert_eq!(s.count, 2);
+        assert_eq!(send(&mut p, 2 * MS, power(0.25)).ingress, 3);
+    }
+
     #[test]
     fn control_epochs_apply_in_emission_time_and_noise_is_seeded() {
         let plan = plan("minimal.toml");
@@ -823,21 +969,95 @@ mod tests {
             parameter: Parameter::Squawk(s.into()),
         };
         send(&mut p, 0, code("1234"));
-        let bad = p
-            .submit(
-                "test".into(),
-                "bad".into(),
-                Command {
-                    requested_ps: 0,
-                    action: code("8999"),
-                },
-                None,
-            )
-            .unwrap();
-        assert!(bad.rejection.is_some());
+        assert!(submit(&mut p, 0, code("8999")).rejection.is_some());
         p.reserve_block().unwrap();
         assert_eq!(p.snapshot(false).entities["ac1_xpdr"]["squawk"], "1234");
         assert_eq!(&p.engine.truth().emissions[..old.len()], &old);
+    }
+
+    #[test]
+    fn distinct_commands_racing_reservation_replay_in_admitted_order() {
+        let plan = plan("behavior.toml");
+        let dir = std::env::temp_dir().join(format!("iqsim-control-race-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let scheduler = Scheduler::new(&plan, 1).unwrap();
+        let cpu = CpuBackend::new(1);
+        let mut blocks = Vec::new();
+        let before = {
+            let mut actor = scheduler.before_advance();
+            actor.session = Some(Session {
+                file: Some(File::create_new(dir.join("events.jsonl")).unwrap()),
+                ..Session::default()
+            });
+            send(&mut actor, 0, Action::Start {});
+            blocks.push(actor.step(&cpu).unwrap().unwrap());
+            actor.boundary.c().as_ps()
+        };
+        let barrier = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for watts in [50., 75.] {
+                let barrier = &barrier;
+                let scheduler = &scheduler;
+                scope.spawn(move || {
+                    let request = Envelope {
+                        schema_version: 1,
+                        client_session_id: "test".into(),
+                        id: watts.to_string(),
+                        body: Message::Command(Command {
+                            requested_ps: 0,
+                            action: Action::Set {
+                                target: "radar".into(),
+                                parameter: Parameter::PowerW(watts),
+                            },
+                        }),
+                    };
+                    barrier.wait();
+                    scheduler.handle(request, &mut |m| {
+                        assert!(matches!(m, Message::Ack(a) if a.rejection.is_none()));
+                        true
+                    });
+                });
+            }
+            barrier.wait();
+            blocks.push(scheduler.before_advance().step(&cpu).unwrap().unwrap());
+        });
+        let mut actor = scheduler.before_advance();
+        let after = actor.boundary.c().as_ps();
+        assert!(after > before);
+        while let Some(x) = actor.step(&cpu).unwrap() {
+            blocks.push(x);
+        }
+        actor.seal().unwrap();
+        let s = actor.session.as_ref().unwrap();
+        assert_eq!(s.entries.len(), 3);
+        let truth = actor.engine.truth();
+        assert_eq!(truth.applied.len(), 2);
+        for (i, e) in s.entries[1..].iter().enumerate() {
+            assert_eq!(e.ack.ingress, 2 + i as u64);
+            assert_eq!(
+                e.ack.effective_ps,
+                match e.block {
+                    1 => before,
+                    2 => after,
+                    _ => panic!("admission outside the raced reservation"),
+                }
+            );
+            assert_eq!(truth.applied[i].ingress.0, e.ack.ingress);
+            assert_eq!(truth.applied[i].time.as_ps(), e.ack.effective_ps);
+        }
+        let replay = Scheduler::new(&plan, 2).unwrap();
+        replay
+            .controlled(Control::Replay(&dir, s.identity.as_ref().unwrap()), || {
+                let mut check = replay.before_advance();
+                let cpu = CpuBackend::new(2);
+                for expected in blocks {
+                    assert!(check.step(&cpu)?.as_ref() == Some(&expected));
+                }
+                assert_eq!(check.engine.truth(), truth);
+                Ok(())
+            })
+            .unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -864,6 +1084,8 @@ mod tests {
         };
         let mut result = None;
         scheduler.handle(request.clone(), &mut |m| {
+            assert_eq!(scheduler.pending.load(Ordering::SeqCst), 0);
+            assert!(scheduler.actor.try_lock().is_ok());
             result = Some(m);
             false
         });
