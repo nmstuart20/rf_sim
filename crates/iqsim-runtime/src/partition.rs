@@ -1,0 +1,946 @@
+//! Multi-device partitioning, device memory sizing and host–device traffic
+//! (contracts §24; plan, "Compute backends and scaling").
+//!
+//! [`plan_partitions`] gives every rendered channel an [`Assignment`]:
+//!
+//! 1. **Complete channels first.** Channels are taken in decreasing order of their
+//!    estimated load (path-samples per second; ties by stream order). Each goes whole
+//!    to the device with the most spare capacity that can carry it (ties: the lower
+//!    index). A complete channel on a GPU is finalized there under
+//!    [`FinalizePolicy::Owner`], so only its sc16/cf32 output crosses PCIe; on the CPU
+//!    it is finalized on the host.
+//! 2. **Split only when justified.** A channel that no single device can carry is
+//!    split over the fewest devices (most spare capacity first) whose spare capacity
+//!    covers it, with weights in proportion to that spare capacity, and only if the
+//!    added transfers (16 B per complex sample per GPU partition) overload no shared
+//!    resource that was not already overloaded. Otherwise it goes whole to the device
+//!    with the most spare capacity and the plan says it is overloaded.
+//! 3. A split channel is reduced on the host and finalized once: on the host, or
+//!    under [`FinalizePolicy::Owner`] on its largest GPU part (the reduced sum is sent
+//!    there).
+//!
+//! [`PartitionPolicy::Channels`] never splits; [`PartitionPolicy::Split`] splits every
+//! channel over every device (tests and benchmarks). None of this can change output
+//! bits: every device and every split gives the same sums.
+//!
+//! [`plan_memory`] sizes the run's in-flight window from each GPU's reported memory,
+//! and [`transfers`] lists what crosses each device's PCIe link for the budget.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use iqsim_receiver::OutputFormat;
+use iqsim_render::device::{Assignment, DeviceKind, Finalizer, Part, RenderDevice};
+use iqsim_scenario::budget::{DeviceTraffic, PARTITION_BYTES_PER_SAMPLE, TransferKind};
+
+use crate::pipeline::DeviceSet;
+use crate::plan::RunPlan;
+
+/// Default CPU throughput per render worker, path-samples per second, when no
+/// measurement is declared (prompt 20 measured about 34·10⁶ per thread).
+pub const DEFAULT_CPU_PATH_RATE_PER_WORKER: f64 = 3.0e7;
+/// Default GPU throughput, path-samples per second, when no measurement is declared.
+/// Conservative: a T1000 is expected near 10⁹ on dense blocks (plan, "Capacity
+/// estimate"); prompt 20 measured 1.1–2.7·10⁹ on a GTX 1660 SUPER and an RTX 3060.
+pub const DEFAULT_GPU_PATH_RATE: f64 = 1.0e9;
+/// Fraction of a device's throughput the planner fills.
+pub const UTILIZATION: f64 = 0.8;
+/// Minimum device memory planned for when a GPU reports none: the T1000 4 GB target.
+pub const MIN_TARGET_MEMORY_BYTES: u64 = 4 << 30;
+/// Device memory kept for the context, module, constant tables and edge-table cache.
+pub const MEMORY_RESERVE_BYTES: u64 = 256 << 20;
+/// Fraction of the remaining device memory left unused (fragmentation, other users).
+pub const MEMORY_HEADROOM: f64 = 0.15;
+/// Device bytes per render sample of one in-flight render call: the i64 I/Q
+/// accumulator (16), and for finalization the f32 front-end output (8), white noise
+/// (8), LO phases (8), decimated output (8) and the converted output (8), plus 8 for
+/// IQ-file windows and the work list.
+pub const TRANSIENT_BYTES_PER_SAMPLE: u64 = 64;
+/// Device bytes per render sample of a block held resident until its ordered
+/// finalization (the i64 I/Q sums).
+pub const RESIDENT_BYTES_PER_SAMPLE: u64 = 16;
+/// Host-to-device bytes per render sample of the LO phases a receiver chain with an
+/// LO stage uploads for device finalization (contracts §23.4).
+pub const LO_PHASE_BYTES_PER_SAMPLE: u64 = 8;
+
+/// How channels are spread over devices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PartitionPolicy {
+    /// Complete channels first; split a channel only when no device can carry it
+    /// and the shared links allow it.
+    #[default]
+    Auto,
+    /// Never split a channel.
+    Channels,
+    /// Split every channel over every device.
+    Split,
+}
+
+impl std::str::FromStr for PartitionPolicy {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "channels" => Ok(Self::Channels),
+            "split" => Ok(Self::Split),
+            _ => Err(format!(
+                "unknown partition policy {s:?}: expected auto, channels or split"
+            )),
+        }
+    }
+}
+
+/// Where complete sums are finalized.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FinalizePolicy {
+    /// On the owning GPU of a complete channel, or the largest GPU part of a split
+    /// channel; on the host when there is no GPU part.
+    #[default]
+    Owner,
+    /// Always on the host.
+    Host,
+}
+
+impl std::str::FromStr for FinalizePolicy {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "owner" => Ok(Self::Owner),
+            "host" => Ok(Self::Host),
+            _ => Err(format!(
+                "unknown finalize policy {s:?}: expected owner or host"
+            )),
+        }
+    }
+}
+
+/// A device as the planner sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceSpec {
+    /// Selector (`cpu`, `cuda:0`, `cuda:0/s1`).
+    pub id: String,
+    /// CPU or GPU.
+    pub kind: DeviceKind,
+    /// The physical device whose memory and link this entry shares.
+    pub physical: String,
+    /// Sustained throughput, path-samples per second.
+    pub path_rate: f64,
+    /// Device memory available for buffers, bytes (`None`: host memory).
+    pub memory_bytes: Option<u64>,
+    /// The PCIe link resources its transfers cross.
+    pub resources: Vec<String>,
+}
+
+/// A rendered channel as the planner sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChannelSpec {
+    /// Stream id.
+    pub stream: String,
+    /// Render rate, samples per second.
+    pub rate_sps: f64,
+    /// Render samples per block.
+    pub block_len: u64,
+    /// Estimated load, path-samples per second.
+    pub load: f64,
+    /// Finalized output, bytes per second (after decimation, in the sink format).
+    pub output_bytes_per_s: f64,
+    /// A virtual receiver whose chain has an LO stage (device finalization uploads
+    /// its phases).
+    pub lo_phases: bool,
+}
+
+/// The planner's result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartitionPlan {
+    /// Per channel, in the order given.
+    pub assignments: Vec<Assignment>,
+    /// Per device, the load assigned, path-samples per second.
+    pub device_load: Vec<f64>,
+    /// Whether some device carries more than [`UTILIZATION`] of its throughput.
+    pub overloaded: bool,
+    /// What the planner decided and why, for logs and the dry run.
+    pub notes: Vec<String>,
+}
+
+/// Plans `channels` over `devices` (see the module docs). `fits(transfers)` says
+/// whether a set of device transfers overloads no shared resource that the
+/// transfers of complete channels alone do not already overload; pass `|_| true`
+/// without a topology.
+pub fn plan_partitions(
+    devices: &[DeviceSpec],
+    channels: &[ChannelSpec],
+    policy: PartitionPolicy,
+    finalize: FinalizePolicy,
+    fits: &dyn Fn(&[DeviceTraffic]) -> bool,
+) -> PartitionPlan {
+    let mut plan = PartitionPlan {
+        assignments: Vec::with_capacity(channels.len()),
+        device_load: vec![0.0; devices.len()],
+        overloaded: false,
+        notes: Vec::new(),
+    };
+    if devices.is_empty() {
+        return plan;
+    }
+    let capacity: Vec<f64> = devices
+        .iter()
+        .map(|d| (d.path_rate * UTILIZATION).max(0.0))
+        .collect();
+    let complete = |d: usize| {
+        if devices[d].kind == DeviceKind::Gpu && finalize == FinalizePolicy::Owner {
+            Assignment::owner(d)
+        } else {
+            Assignment::host_finalized(d)
+        }
+    };
+    let split_finalizer = |parts: &[Part]| match finalize {
+        FinalizePolicy::Host => Finalizer::Host,
+        FinalizePolicy::Owner => parts
+            .iter()
+            .filter(|p| devices[p.device].kind == DeviceKind::Gpu)
+            .max_by(|a, b| a.weight.cmp(&b.weight).then(b.device.cmp(&a.device)))
+            .map_or(Finalizer::Host, |p| Finalizer::Device(p.device)),
+    };
+    let mut slots: Vec<Option<Assignment>> = vec![None; channels.len()];
+    if policy == PartitionPolicy::Split && devices.len() > 1 {
+        let max = devices.iter().map(|d| d.path_rate).fold(0.0, f64::max);
+        let parts: Vec<Part> = (0..devices.len())
+            .map(|d| Part {
+                device: d,
+                weight: weight_of(devices[d].path_rate, max),
+            })
+            .collect();
+        let total_w: f64 = parts.iter().map(|p| f64::from(p.weight)).sum();
+        for (c, ch) in channels.iter().enumerate() {
+            for p in &parts {
+                plan.device_load[p.device] += ch.load * f64::from(p.weight) / total_w;
+            }
+            slots[c] = Some(Assignment {
+                parts: parts.clone(),
+                finalizer: split_finalizer(&parts),
+            });
+        }
+        plan.notes.push(format!(
+            "every channel split over {} devices (partition policy split)",
+            devices.len()
+        ));
+    } else {
+        let mut order: Vec<usize> = (0..channels.len()).collect();
+        order.sort_by(|&a, &b| {
+            channels[b]
+                .load
+                .total_cmp(&channels[a].load)
+                .then(a.cmp(&b))
+        });
+        let spare = |load: &[f64], d: usize| capacity[d] - load[d];
+        // Transfers of the complete channels placed so far: the baseline a split
+        // must not newly overload.
+        let mut placed: Vec<(usize, Assignment)> = Vec::new();
+        for c in order {
+            let ch = &channels[c];
+            let best = (0..devices.len())
+                .max_by(|&a, &b| {
+                    spare(&plan.device_load, a)
+                        .total_cmp(&spare(&plan.device_load, b))
+                        .then(b.cmp(&a))
+                })
+                .unwrap_or(0);
+            let whole_fits = spare(&plan.device_load, best) >= ch.load;
+            let mut chosen = None;
+            if !whole_fits && policy == PartitionPolicy::Auto && devices.len() > 1 {
+                let mut by_spare: Vec<usize> = (0..devices.len())
+                    .filter(|&d| spare(&plan.device_load, d) > 0.0)
+                    .collect();
+                by_spare.sort_by(|&a, &b| {
+                    spare(&plan.device_load, b)
+                        .total_cmp(&spare(&plan.device_load, a))
+                        .then(a.cmp(&b))
+                });
+                let mut set = Vec::new();
+                let mut sum = 0.0;
+                for d in by_spare {
+                    set.push(d);
+                    sum += spare(&plan.device_load, d);
+                    if sum >= ch.load {
+                        break;
+                    }
+                }
+                if set.len() > 1 && sum >= ch.load {
+                    let max = set
+                        .iter()
+                        .map(|&d| spare(&plan.device_load, d))
+                        .fold(0.0, f64::max);
+                    let parts: Vec<Part> = set
+                        .iter()
+                        .map(|&d| Part {
+                            device: d,
+                            weight: weight_of(spare(&plan.device_load, d), max),
+                        })
+                        .collect();
+                    let candidate = Assignment {
+                        finalizer: split_finalizer(&parts),
+                        parts,
+                    };
+                    let mut with: Vec<DeviceTraffic> = all_transfers(devices, channels, &placed);
+                    let base_ok = fits(&with);
+                    with.extend(transfers(devices, ch, &candidate));
+                    if !base_ok || fits(&with) {
+                        plan.notes.push(format!(
+                            "{} ({:.3e} path-samples/s) exceeds every device: split over {}",
+                            ch.stream,
+                            ch.load,
+                            set.iter()
+                                .map(|&d| devices[d].id.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                        chosen = Some(candidate);
+                    } else {
+                        plan.notes.push(format!(
+                            "{} exceeds every device, but splitting it would overload a shared link; kept whole on {}",
+                            ch.stream, devices[best].id
+                        ));
+                    }
+                }
+            }
+            let a = chosen.unwrap_or_else(|| complete(best));
+            let total_w: f64 = a.parts.iter().map(|p| f64::from(p.weight)).sum();
+            for p in &a.parts {
+                plan.device_load[p.device] += ch.load * f64::from(p.weight) / total_w;
+            }
+            placed.push((c, a.clone()));
+            slots[c] = Some(a);
+        }
+    }
+    plan.assignments = slots
+        .into_iter()
+        .map(|a| a.expect("every channel assigned"))
+        .collect();
+    plan.overloaded = plan
+        .device_load
+        .iter()
+        .zip(&capacity)
+        .any(|(l, c)| *l > *c * (1.0 + 1e-12));
+    if plan.overloaded {
+        plan.notes.push(
+            "a device carries more than 80 % of its throughput: real-time pacing may underrun"
+                .to_owned(),
+        );
+    }
+    plan
+}
+
+/// A u32 weight in proportion to `x / max` (1 to 1000).
+fn weight_of(x: f64, max: f64) -> u32 {
+    if max.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !x.is_finite() {
+        return 1;
+    }
+    let w = (x / max * 1000.0).round();
+    if w < 1.0 { 1 } else { w.min(1000.0) as u32 }
+}
+
+fn all_transfers(
+    devices: &[DeviceSpec],
+    channels: &[ChannelSpec],
+    placed: &[(usize, Assignment)],
+) -> Vec<DeviceTraffic> {
+    placed
+        .iter()
+        .flat_map(|(c, a)| transfers(devices, &channels[*c], a))
+        .collect()
+}
+
+/// What `assignment` moves across each GPU's PCIe links for `channel`, in bits per
+/// second (contracts §24.3). CPU parts move nothing.
+pub fn transfers(
+    devices: &[DeviceSpec],
+    channel: &ChannelSpec,
+    assignment: &Assignment,
+) -> Vec<DeviceTraffic> {
+    let sums_bps = channel.rate_sps * PARTITION_BYTES_PER_SAMPLE as f64 * 8.0;
+    let output_bps = channel.output_bytes_per_s * 8.0;
+    let phases_bps = if channel.lo_phases {
+        channel.rate_sps * LO_PHASE_BYTES_PER_SAMPLE as f64 * 8.0
+    } else {
+        0.0
+    };
+    let mut out = Vec::new();
+    let mut push = |d: usize, kind: TransferKind, out_bps: f64, in_bps: f64| {
+        let dev = &devices[d];
+        if dev.kind != DeviceKind::Gpu {
+            return;
+        }
+        for r in &dev.resources {
+            out.push(DeviceTraffic {
+                resource: r.clone(),
+                device: dev.id.clone(),
+                stream: channel.stream.clone(),
+                kind,
+                out_bps,
+                in_bps,
+            });
+        }
+    };
+    if let [part] = assignment.parts[..] {
+        match assignment.finalizer {
+            Finalizer::Device(f) if f == part.device => {
+                push(f, TransferKind::Output, phases_bps, output_bps);
+            }
+            Finalizer::Device(f) => {
+                push(part.device, TransferKind::Sums, 0.0, sums_bps);
+                push(f, TransferKind::Finalize, sums_bps + phases_bps, output_bps);
+            }
+            Finalizer::Host => push(part.device, TransferKind::Sums, 0.0, sums_bps),
+        }
+    } else {
+        for p in &assignment.parts {
+            push(p.device, TransferKind::Partition, 0.0, sums_bps);
+        }
+        if let Finalizer::Device(f) = assignment.finalizer {
+            push(f, TransferKind::Finalize, sums_bps + phases_bps, output_bps);
+        }
+    }
+    out
+}
+
+/// One physical GPU's memory plan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceMemory {
+    /// The physical device.
+    pub physical: String,
+    /// Memory reported (or the 4 GB minimum target when none was), bytes.
+    pub reported_bytes: u64,
+    /// What buffers may use: reported − reserve, less the headroom, bytes.
+    pub usable_bytes: u64,
+    /// Transient bytes of the concurrent render and finalization calls.
+    pub transient_bytes: u64,
+    /// Resident bytes per in-flight block (sums awaiting ordered finalization).
+    pub resident_bytes_per_block: u64,
+    /// Blocks that fit in flight (`usize::MAX` when nothing stays resident).
+    pub max_blocks: usize,
+}
+
+/// The run's memory plan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemoryPlan {
+    /// Per physical GPU, in first-use order.
+    pub devices: Vec<DeviceMemory>,
+    /// The in-flight window every device allows (`usize::MAX`: no GPU limit).
+    pub max_inflight_blocks: usize,
+}
+
+/// Sizes buffers from each GPU's reported memory (contracts §24.4): every physical
+/// GPU must hold the transient buffers of `workers` concurrent calls on its largest
+/// block and at least two blocks of resident sums, and the run's in-flight window is
+/// limited to what every GPU holds. An error names the device and what to change.
+pub fn plan_memory(
+    devices: &[DeviceSpec],
+    channels: &[ChannelSpec],
+    assignments: &[Assignment],
+    workers: usize,
+) -> Result<MemoryPlan, String> {
+    let mut physical: BTreeMap<&str, (u64, u64, u64, u64)> = BTreeMap::new();
+    let mut first_use: Vec<&str> = Vec::new();
+    for (d, dev) in devices.iter().enumerate() {
+        if dev.kind != DeviceKind::Gpu {
+            continue;
+        }
+        let entry = physical.entry(dev.physical.as_str()).or_insert_with(|| {
+            first_use.push(dev.physical.as_str());
+            let reported = dev.memory_bytes.unwrap_or(MIN_TARGET_MEMORY_BYTES);
+            (reported, 0, 0, 0)
+        });
+        for (c, a) in assignments.iter().enumerate() {
+            let len = channels[c].block_len;
+            let touches =
+                a.parts.iter().any(|p| p.device == d) || a.finalizer == Finalizer::Device(d);
+            if touches {
+                entry.1 = entry.1.max(len.saturating_mul(TRANSIENT_BYTES_PER_SAMPLE));
+            }
+            if a.finalizer == Finalizer::Device(d) {
+                entry.2 = entry
+                    .2
+                    .saturating_add(len.saturating_mul(RESIDENT_BYTES_PER_SAMPLE));
+            }
+            entry.3 += 1;
+        }
+    }
+    let mut plan = MemoryPlan {
+        devices: Vec::new(),
+        max_inflight_blocks: usize::MAX,
+    };
+    for p in first_use {
+        let (reported, largest, resident, _) = physical[p];
+        let after_reserve = reported.saturating_sub(MEMORY_RESERVE_BYTES);
+        let usable = (after_reserve as f64 * (1.0 - MEMORY_HEADROOM)) as u64;
+        let transient = largest.saturating_mul(workers.max(1) as u64);
+        let room = usable.saturating_sub(transient);
+        let max_blocks = match room.checked_div(resident) {
+            Some(n) => usize::try_from(n).unwrap_or(usize::MAX),
+            None if transient > usable => 0,
+            None => usize::MAX,
+        };
+        let mib = |b: u64| b as f64 / f64::from(1u32 << 20);
+        if max_blocks < 2 {
+            return Err(format!(
+                "{p} reports {:.0} MiB; {:.0} MiB is usable after the {:.0} MiB reserve and {:.0} % headroom, but {} concurrent render calls need {:.0} MiB and two blocks of resident sums {:.0} MiB more. Shorten render.block, run fewer render threads (--threads), or put fewer channels on {p}",
+                mib(reported),
+                mib(usable),
+                mib(MEMORY_RESERVE_BYTES),
+                MEMORY_HEADROOM * 100.0,
+                workers.max(1),
+                mib(transient),
+                mib(resident.saturating_mul(2)),
+            ));
+        }
+        plan.max_inflight_blocks = plan.max_inflight_blocks.min(max_blocks);
+        plan.devices.push(DeviceMemory {
+            physical: p.to_owned(),
+            reported_bytes: reported,
+            usable_bytes: usable,
+            transient_bytes: transient,
+            resident_bytes_per_block: resident,
+            max_blocks,
+        });
+    }
+    Ok(plan)
+}
+
+/// Time on the air charged per scheduled emission by the load estimate: a Mode A/C
+/// interrogation (P1 to P3 plus edges, about 22 µs) or reply (20.3 µs plus SPI), with
+/// filter support.
+pub const SCHEDULED_EMISSION_PS: i64 = 30_000_000;
+
+/// A device the scenario declares (`[[devices]]`, contracts §24).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeclaredDevice {
+    /// `cpu` or `cuda:N`.
+    pub name: String,
+    /// The PCIe link resources it crosses.
+    pub resources: Vec<String>,
+    /// Measured throughput, path-samples per second.
+    pub path_rate: Option<f64>,
+}
+
+/// The `[[devices]]` of a scenario.
+pub fn declared_devices(s: &iqsim_scenario::Scenario) -> Vec<DeclaredDevice> {
+    s.devices
+        .iter()
+        .map(|d| DeclaredDevice {
+            name: d.name.get_ref().clone(),
+            resources: d.resources.iter().map(|r| r.as_str().to_owned()).collect(),
+            path_rate: d.path_rate.as_ref().map(|r| *r.get_ref()),
+        })
+        .collect()
+}
+
+/// The planner's view of `devices`: throughput and links from the declared device
+/// with the same id or physical device, otherwise the defaults
+/// ([`DEFAULT_CPU_PATH_RATE_PER_WORKER`] × `workers`, [`DEFAULT_GPU_PATH_RATE`]).
+pub fn device_specs(
+    devices: &[Arc<dyn RenderDevice>],
+    declared: &[DeclaredDevice],
+    workers: usize,
+) -> Vec<DeviceSpec> {
+    devices
+        .iter()
+        .map(|d| {
+            let desc = d.desc();
+            let decl = declared
+                .iter()
+                .find(|x| x.name == desc.id)
+                .or_else(|| declared.iter().find(|x| x.name == desc.physical));
+            let default = match desc.kind {
+                DeviceKind::Cpu => DEFAULT_CPU_PATH_RATE_PER_WORKER * workers.max(1) as f64,
+                DeviceKind::Gpu => DEFAULT_GPU_PATH_RATE,
+            };
+            DeviceSpec {
+                id: desc.id.clone(),
+                kind: desc.kind,
+                physical: desc.physical.clone(),
+                path_rate: decl.and_then(|x| x.path_rate).unwrap_or(default),
+                memory_bytes: desc.memory_bytes,
+                resources: decl.map(|x| x.resources.clone()).unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// The planner's view of declared devices alone (the dry run, which opens none):
+/// kind from the name, memory unknown (planned at the 4 GB minimum target).
+pub fn declared_specs(declared: &[DeclaredDevice], workers: usize) -> Vec<DeviceSpec> {
+    declared
+        .iter()
+        .map(|d| {
+            let kind = if d.name == "cpu" {
+                DeviceKind::Cpu
+            } else {
+                DeviceKind::Gpu
+            };
+            let default = match kind {
+                DeviceKind::Cpu => DEFAULT_CPU_PATH_RATE_PER_WORKER * workers.max(1) as f64,
+                DeviceKind::Gpu => DEFAULT_GPU_PATH_RATE,
+            };
+            DeviceSpec {
+                id: d.name.clone(),
+                kind,
+                physical: d.name.clone(),
+                path_rate: d.path_rate.unwrap_or(default),
+                memory_bytes: None,
+                resources: d.resources.clone(),
+            }
+        })
+        .collect()
+}
+
+/// The estimated load of every stream: render rate × the expected number of
+/// emitter channels on the air (contracts §24.2). An always-on emitter (CW, IQ file)
+/// counts 1; a scheduled one its duty: a `pulse` its rise + width + fall over its
+/// period (1 ms for a responder), an SSR interrogator channel
+/// [`SCHEDULED_EMISSION_PS`] per PRI, a transponder that time per PRI of every
+/// interrogator it answers. Each duty is capped at 1.
+pub fn stream_loads(plan: &RunPlan) -> Vec<f64> {
+    let emitters = &plan.resolved.emitters;
+    let pri_of = |name: &str| {
+        emitters
+            .iter()
+            .find(|e| e.name == name)
+            .and_then(|e| e.ssr_interrogator.as_ref())
+            .map(|i| i.pri_ps)
+    };
+    let duty: f64 = plan
+        .channels
+        .iter()
+        .map(|&(e, _)| {
+            let e = &emitters[e];
+            let d = if let Some(i) = &e.ssr_interrogator {
+                SCHEDULED_EMISSION_PS as f64 / i.pri_ps.max(1) as f64
+            } else if let Some(t) = &e.mode_ac_transponder {
+                t.interrogators
+                    .iter()
+                    .filter_map(|n| pri_of(n))
+                    .map(|pri| SCHEDULED_EMISSION_PS as f64 / pri.max(1) as f64)
+                    .sum()
+            } else if let Some(p) = &e.pulse {
+                let on = (p.rise_ps + p.width_ps + p.fall_ps) as f64;
+                let period = e.periodic.as_ref().map_or(1e9, |x| x.interval_ps as f64);
+                on / period.max(1.0)
+            } else {
+                1.0
+            };
+            d.clamp(0.0, 1.0)
+        })
+        .sum();
+    plan.streams
+        .iter()
+        .map(|s| s.rate().num() as f64 / s.rate().den() as f64 * duty)
+        .collect()
+}
+
+/// The planner's view of stream `i` of `plan`, with load `load`.
+pub fn channel_spec(plan: &RunPlan, i: usize, load: f64) -> ChannelSpec {
+    let s = &plan.streams[i];
+    let rate = s.rate().num() as f64 / s.rate().den() as f64;
+    let factor = s
+        .chain
+        .as_ref()
+        .and_then(|c| c.decimation.as_ref())
+        .map_or(1.0, |d| f64::from(d.factor.max(1)));
+    let bytes = match s.format {
+        OutputFormat::Ci16 => 4.0,
+        OutputFormat::Cf32 => 8.0,
+    };
+    ChannelSpec {
+        stream: s.resolved.id.clone(),
+        rate_sps: rate,
+        block_len: s.resolved.block_len,
+        load,
+        output_bytes_per_s: rate / factor * bytes,
+        lo_phases: s.chain.as_ref().is_some_and(|c| c.lo.is_some()),
+    }
+}
+
+/// A run's device plan: what the scheduler renders with and what the manifest and
+/// the budget record.
+#[derive(Debug)]
+pub struct RunPartition {
+    /// The devices and per-stream assignments.
+    pub set: DeviceSet,
+    /// The devices as planned.
+    pub devices: Vec<DeviceSpec>,
+    /// Per stream (plan order), its planner view, for rendered streams.
+    pub channels: Vec<Option<ChannelSpec>>,
+    /// The partition plan over the rendered streams.
+    pub plan: PartitionPlan,
+    /// The memory plan.
+    pub memory: MemoryPlan,
+    /// Host–device transfers of the plan.
+    pub transfers: Vec<DeviceTraffic>,
+}
+
+/// Plans `plan`'s rendered streams (those with sinks) over `devices` and sizes the
+/// in-flight window (contracts §24).
+pub fn plan_run(
+    plan: &RunPlan,
+    devices: Vec<Arc<dyn RenderDevice>>,
+    declared: &[DeclaredDevice],
+    workers: usize,
+    policy: PartitionPolicy,
+    finalize: FinalizePolicy,
+    fits: &dyn Fn(&[DeviceTraffic]) -> bool,
+) -> Result<RunPartition, String> {
+    let specs = device_specs(&devices, declared, workers);
+    let loads = stream_loads(plan);
+    let rendered: Vec<usize> = (0..plan.streams.len())
+        .filter(|&i| !plan.streams[i].resolved.sinks.is_empty())
+        .collect();
+    let channels: Vec<ChannelSpec> = rendered
+        .iter()
+        .map(|&i| channel_spec(plan, i, loads[i]))
+        .collect();
+    let p = plan_partitions(&specs, &channels, policy, finalize, fits);
+    let memory = plan_memory(&specs, &channels, &p.assignments, workers)?;
+    let transfers = channels
+        .iter()
+        .zip(&p.assignments)
+        .flat_map(|(c, a)| transfers(&specs, c, a))
+        .collect();
+    let mut assignments = vec![None; plan.streams.len()];
+    let mut per_stream = vec![None; plan.streams.len()];
+    for ((&i, a), c) in rendered.iter().zip(&p.assignments).zip(&channels) {
+        assignments[i] = Some(a.clone());
+        per_stream[i] = Some(c.clone());
+    }
+    Ok(RunPartition {
+        set: DeviceSet {
+            devices,
+            assignments,
+            max_inflight: memory.max_inflight_blocks,
+        },
+        devices: specs,
+        channels: per_stream,
+        plan: p,
+        memory,
+        transfers,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gpu(id: &str, rate: f64) -> DeviceSpec {
+        DeviceSpec {
+            id: id.into(),
+            kind: DeviceKind::Gpu,
+            physical: id.into(),
+            path_rate: rate,
+            memory_bytes: Some(4 << 30),
+            resources: vec![format!("{id}_link")],
+        }
+    }
+
+    fn cpu(rate: f64) -> DeviceSpec {
+        DeviceSpec {
+            id: "cpu".into(),
+            kind: DeviceKind::Cpu,
+            physical: "cpu".into(),
+            path_rate: rate,
+            memory_bytes: None,
+            resources: Vec::new(),
+        }
+    }
+
+    fn channel(name: &str, rate: f64, paths: f64) -> ChannelSpec {
+        ChannelSpec {
+            stream: name.into(),
+            rate_sps: rate,
+            block_len: (rate / 1000.0) as u64,
+            load: rate * paths,
+            output_bytes_per_s: rate * 4.0,
+            lo_phases: false,
+        }
+    }
+
+    #[test]
+    fn complete_channels_spread_before_any_split() {
+        let devices = [gpu("cuda:0", 1e9), gpu("cuda:1", 1e9)];
+        // Four 100 MS/s channels of 3 paths: 3·10⁸ each, two per GPU.
+        let channels: Vec<_> = (0..4)
+            .map(|i| channel(&format!("rx.c{i}"), 1e8, 3.0))
+            .collect();
+        let p = plan_partitions(
+            &devices,
+            &channels,
+            PartitionPolicy::Auto,
+            FinalizePolicy::Owner,
+            &|_| true,
+        );
+        assert!(p.assignments.iter().all(|a| !a.is_split()));
+        assert_eq!(p.device_load, vec![6e8, 6e8]);
+        assert!(!p.overloaded);
+        // Owner finalization: only the output crosses the link.
+        assert_eq!(p.assignments[0], Assignment::owner(0));
+        let t = transfers(&devices, &channels[0], &p.assignments[0]);
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].kind, TransferKind::Output);
+        assert_eq!(t[0].in_bps, 1e8 * 4.0 * 8.0); // 400 MB/s
+    }
+
+    #[test]
+    fn a_channel_beyond_every_device_is_split_in_proportion() {
+        let devices = [gpu("cuda:0", 1e9), gpu("cuda:1", 1e9), cpu(2.5e8)];
+        // 100 MS/s × 12 paths = 1.2·10⁹ > 0.8·10⁹ per GPU.
+        let channels = [channel("rx.big", 1e8, 12.0)];
+        let p = plan_partitions(
+            &devices,
+            &channels,
+            PartitionPolicy::Auto,
+            FinalizePolicy::Host,
+            &|_| true,
+        );
+        let a = &p.assignments[0];
+        assert!(a.is_split());
+        assert_eq!(
+            a.parts,
+            vec![
+                Part {
+                    device: 0,
+                    weight: 1000
+                },
+                Part {
+                    device: 1,
+                    weight: 1000
+                }
+            ]
+        );
+        assert_eq!(a.finalizer, Finalizer::Host);
+        // Each GPU partition returns 16 B per sample: 1.6 GB/s.
+        let t = transfers(&devices, &channels[0], a);
+        assert_eq!(t.len(), 2);
+        assert!(
+            t.iter()
+                .all(|t| t.kind == TransferKind::Partition && t.in_bps == 12.8e9)
+        );
+        assert!(!p.overloaded);
+    }
+
+    #[test]
+    fn a_split_that_would_overload_a_link_is_refused() {
+        let devices = [gpu("cuda:0", 1e9), gpu("cuda:1", 1e9)];
+        let channels = [channel("rx.big", 1e8, 12.0)];
+        let p = plan_partitions(
+            &devices,
+            &channels,
+            PartitionPolicy::Auto,
+            FinalizePolicy::Owner,
+            &|t: &[DeviceTraffic]| t.iter().all(|t| t.kind != TransferKind::Partition),
+        );
+        assert!(!p.assignments[0].is_split());
+        assert!(p.overloaded);
+        assert!(
+            p.notes.iter().any(|n| n.contains("shared link")),
+            "{:?}",
+            p.notes
+        );
+    }
+
+    #[test]
+    fn channels_policy_never_splits_and_split_policy_always_does() {
+        let devices = [gpu("cuda:0", 1e9), cpu(1e8)];
+        let channels = [channel("a", 1e8, 12.0), channel("b", 1e6, 1.0)];
+        let p = plan_partitions(
+            &devices,
+            &channels,
+            PartitionPolicy::Channels,
+            FinalizePolicy::Owner,
+            &|_| true,
+        );
+        assert!(p.assignments.iter().all(|a| !a.is_split()));
+        let p = plan_partitions(
+            &devices,
+            &channels,
+            PartitionPolicy::Split,
+            FinalizePolicy::Owner,
+            &|_| true,
+        );
+        for a in &p.assignments {
+            assert_eq!(a.parts.len(), 2);
+            assert_eq!(a.parts[0].weight, 1000);
+            assert_eq!(a.parts[1].weight, 100);
+            // Owner: the GPU part finalizes after the host reduction.
+            assert_eq!(a.finalizer, Finalizer::Device(0));
+        }
+    }
+
+    #[test]
+    fn complete_cpu_channels_finalize_on_the_host() {
+        let p = plan_partitions(
+            &[cpu(1e8)],
+            &[channel("a", 1e6, 1.0)],
+            PartitionPolicy::Auto,
+            FinalizePolicy::Owner,
+            &|_| true,
+        );
+        assert_eq!(p.assignments[0], Assignment::host_finalized(0));
+        assert!(transfers(&[cpu(1e8)], &channel("a", 1e6, 1.0), &p.assignments[0]).is_empty());
+    }
+
+    /// Buffers are sized from reported memory, and a 4 GB T1000 holds the target
+    /// load: four 100 MS/s channels in 10 ms blocks on one card, eight workers.
+    #[test]
+    fn a_4_gb_t1000_holds_the_target_load() {
+        let devices = [gpu("cuda:0", 1e9)];
+        let channels: Vec<_> = (0..4)
+            .map(|i| ChannelSpec {
+                block_len: 1_000_000,
+                ..channel(&format!("c{i}"), 1e8, 1.0)
+            })
+            .collect();
+        let a = vec![Assignment::owner(0); 4];
+        let m = plan_memory(&devices, &channels, &a, 8).unwrap();
+        let d = &m.devices[0];
+        assert_eq!(d.reported_bytes, 4 << 30);
+        assert_eq!(d.transient_bytes, 8 * 64_000_000);
+        assert_eq!(d.resident_bytes_per_block, 4 * 16_000_000);
+        // (0.85 × (4096 − 256) MiB − 512 MB) / 64 MB = 45.5: 45 blocks in flight.
+        assert_eq!(m.max_inflight_blocks, 45);
+        // The 3 GiB a T1000 might report free still holds the window (fewer blocks).
+        let mut small = devices.clone();
+        small[0].memory_bytes = Some(3 << 30);
+        assert!(
+            plan_memory(&small, &channels, &a, 8)
+                .unwrap()
+                .max_inflight_blocks
+                >= 2
+        );
+    }
+
+    #[test]
+    fn too_little_memory_is_refused_with_what_to_change() {
+        let mut devices = [gpu("cuda:0", 1e9)];
+        devices[0].memory_bytes = Some(512 << 20);
+        let channels = [ChannelSpec {
+            block_len: 1_000_000,
+            ..channel("c", 1e8, 1.0)
+        }];
+        let e = plan_memory(&devices, &channels, &[Assignment::owner(0)], 8).unwrap_err();
+        assert!(e.contains("cuda:0") && e.contains("render.block"), "{e}");
+        // Unknown memory plans for the 4 GB minimum target.
+        devices[0].memory_bytes = None;
+        assert!(plan_memory(&devices, &channels, &[Assignment::owner(0)], 8).is_ok());
+    }
+
+    #[test]
+    fn two_streams_of_one_gpu_share_its_memory() {
+        let mut s0 = gpu("cuda:0/s0", 1e9);
+        let mut s1 = gpu("cuda:0/s1", 1e9);
+        s0.physical = "cuda:0".into();
+        s1.physical = "cuda:0".into();
+        let channels = [channel("a", 1e8, 1.0), channel("b", 1e8, 1.0)];
+        let a = [Assignment::owner(0), Assignment::owner(1)];
+        let m = plan_memory(&[s0, s1], &channels, &a, 4).unwrap();
+        assert_eq!(m.devices.len(), 1);
+        assert_eq!(m.devices[0].resident_bytes_per_block, 2 * 100_000 * 16);
+    }
+}

@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod antenna;
+pub mod bench;
 pub mod bundle;
 pub mod clocks;
 pub mod dry_run;
@@ -16,6 +17,7 @@ pub mod exports;
 pub mod geometry;
 pub mod link;
 pub mod offline;
+pub mod partition;
 pub mod pipeline;
 pub mod plan;
 pub mod scene;
@@ -30,7 +32,7 @@ pub use offline::{
     load_scenario, load_scenario_with, register_cuda_build, replay, replay_with, run_controlled,
     run_offline, run_realtime, truth_record,
 };
-pub use pipeline::{Pipeline, PipelineResult, PipelineStatus};
+pub use pipeline::{DeviceSet, Pipeline, PipelineResult, PipelineStatus};
 pub use plan::{
     ResolveError, ResolvedLibrary, ResolvedLibraryItem, ResolvedScenario, RunPlan, StreamPlan,
     resolve,

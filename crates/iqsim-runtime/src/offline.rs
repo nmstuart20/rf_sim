@@ -39,9 +39,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use iqsim_contracts::{
-    AssetKind, AssetRecord, AssetRegistry, BackendRecord, BuildIdentity, CudaBuildRecord,
-    MANIFEST_SCHEMA_VERSION, NondeterministicRecord, OutputRecord, RunManifest, ScenarioRecord,
-    TruthRecord, canonical_json, canonical_sha256, sha256_hex,
+    AssetKind, AssetRecord, AssetRegistry, AssignmentRecord, BackendRecord, BuildIdentity,
+    CudaBuildRecord, DeviceRecord, MANIFEST_SCHEMA_VERSION, NondeterministicRecord, OutputRecord,
+    RunManifest, ScenarioRecord, TruthRecord, canonical_json, canonical_sha256, sha256_hex,
 };
 use iqsim_core::{
     AcqInstant, ClockMap, NUMERIC_CONTRACT_VERSION, SampleIndex, TapKind, TapResponse,
@@ -50,12 +50,18 @@ use iqsim_geo::trajectory::Lookback;
 use iqsim_io::IoError;
 use iqsim_io::sigmf::{CheckedSampleSink, SampleFormat, SigmfCapture, SigmfGlobal, SigmfWriter};
 use iqsim_receiver::{ChainError, OutputFormat, PortError, ReceiverChannelState, Samples};
-use iqsim_render::{Backend, RenderError};
+use iqsim_render::RenderError;
+use iqsim_render::device::{DeviceKind, Finalizer, RenderDevice};
 use iqsim_scenario::{LibraryFile, LibrarySearch};
 use serde_json::{Value, json};
 
 use crate::geometry::{PathGeometry, Residuals};
-use crate::pipeline::{Control, Pacer, PipelineResult, Scheduler, Telemetry, Unpaced, WallClock};
+use crate::partition::{
+    DeclaredDevice, FinalizePolicy, PartitionPolicy, RunPartition, declared_devices, plan_run,
+};
+use crate::pipeline::{
+    Control, DeviceSet, Pacer, PipelineResult, Scheduler, Telemetry, Unpaced, WallClock,
+};
 use crate::plan::{
     ResolveError, ResolvedGeoid, ResolvedLibrary, ResolvedLibraryItem, ResolvedScenario, RunPlan,
     StreamPlan, resolution_warnings, resolve,
@@ -199,19 +205,42 @@ impl Default for RunOptions {
 /// recorded in the manifest's `backend` section, outside every deterministic hash.
 #[derive(Clone)]
 pub struct RunBackend {
-    /// The backend, shared by every render worker.
-    pub backend: Arc<dyn Backend + Send + Sync>,
+    /// The render devices, in order. A single CPU device is the plain CPU backend;
+    /// anything else is planned over the devices (contracts §24).
+    pub devices: Vec<Arc<dyn RenderDevice>>,
     /// Backend name for the manifest (`cpu`, `cuda`).
     pub name: String,
-    /// The device used, for the manifest.
+    /// The device used, for the manifest (single-GPU runs).
     pub device: Option<String>,
     /// Why a requested GPU fell back to the CPU, for the manifest.
     pub fallback: Option<String>,
+    /// How streams are spread over the devices.
+    pub partition: PartitionPolicy,
+    /// Where complete sums are finalized.
+    pub finalize: FinalizePolicy,
+}
+
+impl RunBackend {
+    /// Whether this is the plain CPU backend (one CPU device, no forced split), which
+    /// the runtime renders with its per-worker CPU path.
+    pub fn is_plain_cpu(&self) -> bool {
+        matches!(&self.devices[..], [d] if d.desc().kind == DeviceKind::Cpu)
+    }
 }
 
 impl std::fmt::Debug for RunBackend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RunBackend")
+            .field(
+                "devices",
+                &self
+                    .devices
+                    .iter()
+                    .map(|d| d.desc().id.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .field("partition", &self.partition)
+            .field("finalize", &self.finalize)
             .field("name", &self.name)
             .field("device", &self.device)
             .field("fallback", &self.fallback)
@@ -272,6 +301,8 @@ pub struct LoadedScenario {
     pub library: Vec<LibraryFile>,
     /// The expanded scenario as JSON, when a library item was used.
     pub expanded: Option<Value>,
+    /// The scenario's `[[devices]]` (outside the resolved scenario and every hash).
+    pub devices: Vec<DeclaredDevice>,
 }
 
 /// Format of a library item asset record.
@@ -308,7 +339,15 @@ impl LoadedParts {
 
     /// The rendered errors of the output budget under real-time pacing, if any.
     pub fn realtime_budget_errors(&self) -> Option<String> {
-        let b = iqsim_scenario::budget::budget(&self.scenario, true);
+        self.realtime_budget_errors_with(Vec::new())
+    }
+
+    /// [`Self::realtime_budget_errors`] with a device plan's transfers (contracts §24).
+    pub fn realtime_budget_errors_with(
+        &self,
+        transfers: Vec<iqsim_scenario::budget::DeviceTraffic>,
+    ) -> Option<String> {
+        let b = iqsim_scenario::budget::budget_with(&self.scenario, true, transfers);
         let text: String = iqsim_scenario::budget::diagnostics(&b, &self.scenario)
             .iter()
             .filter(|d| d.is_error())
@@ -366,6 +405,7 @@ pub(crate) fn load_parts(path: &Path, search: &LibrarySearch) -> Result<LoadedPa
             resolved,
             library: loaded.library,
             expanded: loaded.expanded,
+            devices: declared_devices(&loaded.scenario),
         },
         scenario: loaded.scenario,
         sources,
@@ -811,22 +851,88 @@ struct SinkSpec<'a> {
 }
 
 /// The manifest's record of the backend `options` select.
-fn backend_record(options: &RunOptions) -> BackendRecord {
+fn backend_record(options: &RunOptions, partition: Option<&RunPartition>) -> BackendRecord {
     let threads = options.threads.max(1) as u32;
-    match &options.backend {
+    let mut record = match &options.backend {
         None => BackendRecord {
             name: "cpu".to_owned(),
             threads,
             device: None,
             fallback: None,
+            devices: Vec::new(),
+            assignments: Vec::new(),
+            max_inflight_blocks: None,
         },
         Some(b) => BackendRecord {
             name: b.name.clone(),
             threads,
             device: b.device.clone(),
             fallback: b.fallback.clone(),
+            devices: Vec::new(),
+            assignments: Vec::new(),
+            max_inflight_blocks: None,
         },
+    };
+    if let Some(p) = partition {
+        let id = |d: usize| p.set.devices[d].desc().id.clone();
+        record.devices = p
+            .set
+            .devices
+            .iter()
+            .map(|d| DeviceRecord {
+                id: d.desc().id.clone(),
+                kind: d.desc().kind.name().to_owned(),
+                name: d.desc().name.clone(),
+            })
+            .collect();
+        record.assignments = p
+            .channels
+            .iter()
+            .zip(&p.set.assignments)
+            .filter_map(|(c, a)| Some((c.as_ref()?, a.as_ref()?)))
+            .map(|(c, a)| AssignmentRecord {
+                stream: c.stream.clone(),
+                parts: a.parts.iter().map(|x| (id(x.device), x.weight)).collect(),
+                finalizer: match a.finalizer {
+                    Finalizer::Host => "host".to_owned(),
+                    Finalizer::Device(d) => id(d),
+                },
+            })
+            .collect();
+        record.max_inflight_blocks = (p.memory.max_inflight_blocks != usize::MAX)
+            .then_some(p.memory.max_inflight_blocks as u64);
     }
+    record
+}
+
+/// Plans the run's devices (contracts §24): `None` for the plain CPU backend.
+/// `fits` checks device transfers against the shared resources.
+fn plan_backend(
+    plan: &RunPlan,
+    options: &RunOptions,
+    declared: &[DeclaredDevice],
+    fits: &dyn Fn(&[iqsim_scenario::budget::DeviceTraffic]) -> bool,
+) -> Result<Option<RunPartition>, RunError> {
+    let Some(b) = &options.backend else {
+        return Ok(None);
+    };
+    if b.devices.is_empty() {
+        return Err(RunError::Io("the backend lists no device".into()));
+    }
+    if b.is_plain_cpu() {
+        return Ok(None);
+    }
+    plan_run(
+        plan,
+        b.devices.clone(),
+        declared,
+        options.threads.max(1),
+        b.partition,
+        b.finalize,
+        fits,
+    )
+    .map(Some)
+    .map_err(RunError::Budget)
 }
 
 /// Use the same scheduler, delivery path and ordered owners for replay and recording.
@@ -836,6 +942,7 @@ fn backend_record(options: &RunOptions) -> BackendRecord {
 fn render_all(
     plan: &RunPlan,
     options: &RunOptions,
+    devices: Option<&DeviceSet>,
     pacer: &mut dyn Pacer,
     mut make_sink: impl FnMut(SinkSpec<'_>) -> Result<Box<dyn BlockSink>, RunError>,
     preview: bool,
@@ -874,9 +981,9 @@ fn render_all(
         Some((tx, p)) => (Some(tx), Some(p)),
         None => (None, None),
     };
-    let (recordings, mut telemetry) = scheduler.controlled(control, || match &options.backend {
+    let (recordings, mut telemetry) = scheduler.controlled(control, || match devices {
         None => scheduler.run(pacer, Sinks { sinks }, tx),
-        Some(b) => scheduler.run_with_backend(pacer, Sinks { sinks }, tx, &*b.backend),
+        Some(set) => scheduler.run_with_devices(pacer, Sinks { sinks }, tx, set),
     })?;
     telemetry.preview_publisher_drops = preview.map_or(0, Preview::join);
     scheduler.control_metrics(&mut telemetry);
@@ -1204,14 +1311,24 @@ fn record(
     let start_ms = unix_ms();
     let started = Instant::now();
     let parts = load_parts(scenario, &LibrarySearch::Scenario)?;
-    // A known real-time overload is refused before anything starts (contracts §8).
+    let plan = RunPlan::new(parts.loaded.resolved.clone())?;
+    // Devices: a split must not newly overload a shared link (contracts §24).
+    let fits = |t: &[iqsim_scenario::budget::DeviceTraffic]| {
+        !iqsim_scenario::budget::budget_with(&parts.scenario, true, t.to_vec()).overloaded()
+    };
+    let partition = plan_backend(&plan, &options, &parts.loaded.devices, &fits)?;
+    // A known real-time overload, device transfers included, is refused before
+    // anything starts (contracts §8, §24).
     if mode == "realtime"
-        && let Some(text) = parts.realtime_budget_errors()
+        && let Some(text) = parts.realtime_budget_errors_with(
+            partition
+                .as_ref()
+                .map_or_else(Vec::new, |p| p.transfers.clone()),
+        )
     {
         return Err(RunError::Budget(text));
     }
     let loaded = parts.loaded;
-    let plan = RunPlan::new(loaded.resolved.clone())?;
     if out.exists() {
         let mut entries = fs::read_dir(out).map_err(|e| io_err(out, e))?;
         if entries.next().is_some() {
@@ -1229,6 +1346,7 @@ fn record(
     let (outputs, run, telemetry) = render_all(
         &plan,
         &options,
+        partition.as_ref().map(|p| &p.set),
         pacer,
         |spec| match spec.network {
             None => {
@@ -1304,7 +1422,7 @@ fn record(
             .iter()
             .map(crate::exports::ExportFile::record)
             .collect(),
-        backend: backend_record(&options),
+        backend: backend_record(&options, partition.as_ref()),
         nondeterministic: NondeterministicRecord {
             wall_clock_start_unix_ms: start_ms,
             wall_clock_end_unix_ms: unix_ms(),
@@ -1369,6 +1487,8 @@ pub(crate) struct PreparedReplay {
     /// The scenario as resolved from the files actually read (inside a bundle, their
     /// bundle paths).
     pub(crate) resolved: ResolvedScenario,
+    /// The scenario's declared devices (contracts §24).
+    pub(crate) devices: Vec<DeclaredDevice>,
 }
 
 /// Every check replay makes before rendering: the manifest, the build, the scenario
@@ -1599,6 +1719,7 @@ pub(crate) fn prepare_replay(
         manifest: m,
         dir: dir.to_path_buf(),
         resolved: loaded.resolved,
+        devices: loaded.devices,
     })
 }
 
@@ -1612,13 +1733,17 @@ pub(crate) fn render_replay(
         manifest: m,
         dir,
         resolved,
+        devices,
     } = prepared;
     let dir = dir.as_path();
     // Every input checks out: re-render into hashing sinks.
     let plan = RunPlan::new(resolved)?;
+    // Replay is unpaced: device transfers need no budget check.
+    let partition = plan_backend(&plan, &options, &devices, &|_| true)?;
     let (outputs, run, _) = render_all(
         &plan,
         &options,
+        partition.as_ref().map(|p| &p.set),
         &mut Unpaced,
         |spec| {
             let writers = spec

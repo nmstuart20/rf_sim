@@ -1,0 +1,207 @@
+//! Synthetic work lists for benchmarks (`sim bench`, contracts §24.5).
+//!
+//! Deterministic in their arguments (a SplitMix64 stream seeded by `seed`), valid
+//! ([`BlockWorkList::validate`]) and well within the headroom proof:
+//!
+//! - **Dense:** every path covers the whole block. Seven in eight are CW carriers at
+//!   random frequency offsets and phases; one in eight plays a sampled source (an
+//!   IQ-file window at the target rate through the 6-tap Farrow kernel).
+//! - **Sparse:** every path is a pulse train of four short pulses (about 4.5 samples
+//!   each, Mode A/C-like at 10 MS/s) at random places in the block, so the kernels skip
+//!   most chunks.
+//!
+//! Path-samples are counted as block samples × paths for both, so a sparse figure is
+//! a dense-equivalent rate (higher than the work done).
+
+use std::sync::Arc;
+
+use iqsim_worklist::{
+    AmplitudePoly, BlockWorkList, COORD_NATIVE_SAMPLES, COORD_TARGET_SAMPLES, ContinuousEmission,
+    CwEmission, EMISSION_CONTINUOUS, EMISSION_CW, EMISSION_PULSE_TRAIN, EdgeTableArena,
+    EmissionRef, PathSegment, PolyRegisters, Pulse, PulseTrain, SourceWindowArena, TargetDesc,
+};
+
+/// The shape of a synthetic block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Workload {
+    /// Whole-block CW and sampled-source paths.
+    Dense,
+    /// Short pulse trains.
+    Sparse,
+}
+
+impl Workload {
+    /// `dense` or `sparse`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dense => "dense",
+            Self::Sparse => "sparse",
+        }
+    }
+}
+
+/// SplitMix64.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in [-1, 1).
+    fn signed(&mut self) -> f32 {
+        ((self.next() >> 40) as f32) * (1.0 / 8_388_608.0) - 1.0
+    }
+}
+
+/// Registers of a polynomial `d0 + d1·j` with Q32.96 coefficients.
+fn linear(d0: i128, d1: i128) -> PolyRegisters {
+    let mut words = [0u64; 8];
+    for (j, v) in [d0, d1].iter().enumerate() {
+        let u = *v as u128;
+        words[2 * j] = u as u64;
+        words[2 * j + 1] = (u >> 64) as u64;
+    }
+    PolyRegisters { words }
+}
+
+/// A unit edge: 0 to 1 over four samples, 16 points per sample.
+fn unit_edge() -> EdgeTableArena {
+    let mut t = EdgeTableArena::default();
+    let n = 65;
+    let points: Vec<[f32; 2]> = (0..n).map(|i| [i as f32 / (n - 1) as f32, 0.0]).collect();
+    t.push(-(2_i64 << 32), 4, &points)
+        .expect("a valid unit edge");
+    t
+}
+
+/// A synthetic block of `len` samples (≥ 16) with `paths` paths, for target scale
+/// `lsb_per_volt` = 2⁴⁰ (1 V full scale). Each path's peak contribution is 2³⁰ LSB.
+pub fn work_list(kind: Workload, len: u64, paths: usize, seed: u64) -> BlockWorkList {
+    let len = len.max(16);
+    let mut rng = Rng(seed);
+    let volts = 1.0 / 1024.0; // 2⁻¹⁰ V × 2⁴⁰ LSB/V = 2³⁰ LSB
+    let mut list = BlockWorkList {
+        target: TargetDesc {
+            response: [0x5a; 32],
+            tap_kind: 2,
+            lsb_per_volt: 1_099_511_627_776.0,
+        },
+        block: 0,
+        first_sample: 0,
+        len,
+        paths: Vec::with_capacity(paths),
+        cw: Vec::new(),
+        trains: Vec::new(),
+        pulses: Vec::new(),
+        continuous: Vec::new(),
+        tables: Arc::new(unit_edge()),
+        windows: Arc::new(SourceWindowArena::default()),
+    };
+    let mut windows = SourceWindowArena::default();
+    let one = 1_i128 << 96; // one sample per sample, Q32.96
+    for p in 0..paths {
+        // A carrier offset anywhere in the band and a random start phase (0.128).
+        let phase = linear(
+            i128::from(rng.next()) << 64,
+            (i128::from(rng.next() as i64)) << 32,
+        );
+        let mut seg = PathSegment {
+            delay: PolyRegisters::default(),
+            coord: linear(0, one),
+            phase,
+            block: 0,
+            amplitude: AmplitudePoly::constant(volts, len),
+            target: 0,
+            coord_units: COORD_TARGET_SAMPLES,
+            coord_source: 0,
+            emission: EmissionRef {
+                kind: EMISSION_CW,
+                index: 0,
+            },
+            first: 0,
+            len: len as u32,
+        };
+        match kind {
+            Workload::Dense if p % 8 == 7 => {
+                let samples: Vec<[f32; 2]> = (0..len + 8)
+                    .map(|_| [rng.signed() * 0.7, rng.signed() * 0.7])
+                    .collect();
+                let w = windows.push(0, &samples).expect("a valid window");
+                seg.emission = EmissionRef {
+                    kind: EMISSION_CONTINUOUS,
+                    index: list.continuous.len() as u32,
+                };
+                list.continuous
+                    .push(ContinuousEmission { window: w, _pad: 0 });
+                seg.coord_units = COORD_NATIVE_SAMPLES;
+                seg.coord = linear(3_i128 << 96, one);
+            }
+            Workload::Dense => {
+                seg.emission.index = list.cw.len() as u32;
+                list.cw.push(CwEmission {
+                    envelope: [1.0, 0.0],
+                });
+            }
+            Workload::Sparse => {
+                let first_pulse = list.pulses.len() as u32;
+                let mut starts: Vec<i64> = (0..4)
+                    .map(|_| ((rng.next() % (len - 12)) as i64 + 4) << 32)
+                    .collect();
+                starts.sort_unstable();
+                for s in starts {
+                    list.pulses.push(Pulse {
+                        start: s,
+                        fall_start: s + (9_i64 << 31),
+                        amplitude: 1.0,
+                        rise_table: 0,
+                        fall_table: 0,
+                        _pad: 0,
+                    });
+                }
+                seg.emission = EmissionRef {
+                    kind: EMISSION_PULSE_TRAIN,
+                    index: list.trains.len() as u32,
+                };
+                list.trains.push(PulseTrain {
+                    first_pulse,
+                    pulse_count: 4,
+                });
+            }
+        }
+        list.paths.push(seg);
+    }
+    list.windows = Arc::new(windows);
+    list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Backend, CpuBackend};
+
+    #[test]
+    fn synthetic_lists_are_valid_deterministic_and_render() {
+        for kind in [Workload::Dense, Workload::Sparse] {
+            let a = work_list(kind, 4096, 17, 7);
+            a.validate().unwrap();
+            assert_eq!(a.paths.len(), 17);
+            assert_eq!(
+                a.content_hash(),
+                work_list(kind, 4096, 17, 7).content_hash()
+            );
+            assert_ne!(
+                a.content_hash(),
+                work_list(kind, 4096, 17, 8).content_hash()
+            );
+            let mut acc = vec![0; 2 * 4096];
+            CpuBackend::new(2).render(&a, &mut acc).unwrap();
+            assert!(acc.iter().any(|&v| v != 0));
+        }
+        assert_eq!(work_list(Workload::Dense, 64, 16, 1).continuous.len(), 2);
+    }
+}

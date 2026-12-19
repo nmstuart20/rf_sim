@@ -44,6 +44,9 @@ use iqsim_core::{ClockMap, SampleIndex};
 use iqsim_receiver::{
     ChainError, ChannelOutput, OutputFormat, PortError, ReceiverChannelState, Samples,
 };
+#[cfg(feature = "cuda")]
+use iqsim_render::device::DeviceKind;
+use iqsim_render::device::{CpuDevice, DeviceDesc, FinalizeError, RenderDevice, ResidentSums};
 use iqsim_render::{Backend, CpuBackend, RenderError};
 use iqsim_worklist::BlockWorkList;
 
@@ -262,6 +265,13 @@ pub struct CudaBackend {
     inner: Arc<device::Device>,
     #[cfg(feature = "cuda")]
     chunk_len: u64,
+    /// The stream every call uses, or `None` for round robin over the device's
+    /// streams.
+    #[cfg(feature = "cuda")]
+    stream: Option<usize>,
+    /// The identity [`RenderDevice::desc`] reports.
+    #[cfg(feature = "cuda")]
+    desc: DeviceDesc,
     #[cfg(not(feature = "cuda"))]
     never: std::convert::Infallible,
 }
@@ -279,6 +289,9 @@ impl fmt::Debug for CudaBackend {
 pub struct DeviceSums {
     #[cfg(feature = "cuda")]
     inner: device::Sums,
+    /// Ordinal of the device holding them.
+    #[cfg(feature = "cuda")]
+    ordinal: usize,
     #[cfg(not(feature = "cuda"))]
     never: std::convert::Infallible,
 }
@@ -320,9 +333,20 @@ impl CudaBackend {
     pub fn new(ordinal: usize) -> Result<Self, Unavailable> {
         #[cfg(feature = "cuda")]
         {
+            let inner = Arc::new(device::Device::new(ordinal)?);
+            let free = inner.memory().ok().map(|(free, _)| free);
+            let info = inner.info().clone();
             Ok(Self {
-                inner: Arc::new(device::Device::new(ordinal)?),
+                desc: DeviceDesc {
+                    id: format!("cuda:{ordinal}"),
+                    kind: DeviceKind::Gpu,
+                    physical: format!("cuda:{ordinal}"),
+                    name: info.describe(),
+                    memory_bytes: free.or(Some(info.total_memory_bytes)),
+                },
+                inner,
                 chunk_len: DEFAULT_CHUNK_LEN,
+                stream: None,
             })
         }
         #[cfg(not(feature = "cuda"))]
@@ -349,6 +373,56 @@ impl CudaBackend {
         }
     }
 
+    /// The same device, every call on stream `index` (modulo the device's stream
+    /// count) instead of round robin. Entries pinned to different streams of one GPU
+    /// render concurrently; their sums are identical to the CPU's like any other.
+    pub fn on_stream(&self, index: usize) -> Self {
+        #[cfg(feature = "cuda")]
+        {
+            let ordinal = self.inner.info().ordinal;
+            Self {
+                inner: Arc::clone(&self.inner),
+                chunk_len: self.chunk_len,
+                stream: Some(index),
+                desc: DeviceDesc {
+                    id: format!("cuda:{ordinal}/s{index}"),
+                    name: format!("{} stream {index}", self.inner.info().describe()),
+                    ..self.desc.clone()
+                },
+            }
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = index;
+            match self.never {}
+        }
+    }
+
+    /// Streams the device has (calls not pinned with [`Self::on_stream`] rotate over
+    /// them).
+    pub fn streams(&self) -> usize {
+        #[cfg(feature = "cuda")]
+        {
+            self.inner.stream_count()
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            match self.never {}
+        }
+    }
+
+    /// (free, total) device memory now, bytes, as the driver reports it.
+    pub fn memory(&self) -> Result<(u64, u64), CudaError> {
+        #[cfg(feature = "cuda")]
+        {
+            self.inner.memory()
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            match self.never {}
+        }
+    }
+
     /// The device.
     pub fn device(&self) -> &DeviceInfo {
         #[cfg(feature = "cuda")]
@@ -371,7 +445,8 @@ impl CudaBackend {
         #[cfg(feature = "cuda")]
         {
             Ok(DeviceSums {
-                inner: self.inner.render(work, self.chunk_len, None)?,
+                inner: self.inner.render(work, self.chunk_len, None, self.stream)?,
+                ordinal: self.inner.info().ordinal,
             })
         }
         #[cfg(not(feature = "cuda"))]
@@ -389,7 +464,8 @@ impl CudaBackend {
         #[cfg(feature = "cuda")]
         {
             Ok(DeviceSums {
-                inner: self.inner.upload_sums(acc)?,
+                inner: self.inner.upload_sums(acc, self.stream)?,
+                ordinal: self.inner.info().ordinal,
             })
         }
         #[cfg(not(feature = "cuda"))]
@@ -419,6 +495,9 @@ impl CudaBackend {
         }
         #[cfg(feature = "cuda")]
         {
+            if sums.ordinal != self.inner.info().ordinal {
+                return Err(CudaError::Argument("the sums are on another device"));
+            }
             self.inner
                 .finalize_receiver(&sums.inner, take, state, block, first, clock)
         }
@@ -443,6 +522,9 @@ impl CudaBackend {
         }
         #[cfg(feature = "cuda")]
         {
+            if sums.ordinal != self.inner.info().ordinal {
+                return Err(CudaError::Argument("the sums are on another device"));
+            }
             self.inner.finalize_port(&sums.inner, take, format)
         }
         #[cfg(not(feature = "cuda"))]
@@ -550,7 +632,7 @@ impl Backend for CudaBackend {
         {
             let sums = self
                 .inner
-                .render(work, self.chunk_len, Some(acc))
+                .render(work, self.chunk_len, Some(acc), self.stream)
                 .map_err(device)?;
             let out = sums.download().map_err(device)?;
             acc.copy_from_slice(&out[..expected]);
@@ -571,6 +653,243 @@ fn device_code(e: &CudaError) -> u32 {
         CudaError::Driver { code, .. } => *code,
         _ => 0,
     }
+}
+
+/// A [`CudaError`] as the render interface reports it.
+fn render_error(e: CudaError) -> RenderError {
+    match e {
+        CudaError::Render(e) => e,
+        other => RenderError::Device {
+            code: device_code(&other),
+        },
+    }
+}
+
+/// A [`CudaError`] as the finalization interface reports it.
+fn finalize_error(e: CudaError) -> FinalizeError {
+    match e {
+        CudaError::Render(e) => FinalizeError::Render(e),
+        CudaError::Chain(e) => FinalizeError::Chain(e),
+        CudaError::Port(e) => FinalizeError::Port(e),
+        other => FinalizeError::Render(RenderError::Device {
+            code: device_code(&other),
+        }),
+    }
+}
+
+impl ResidentSums for DeviceSums {
+    fn len(&self) -> usize {
+        DeviceSums::len(self)
+    }
+    fn download(&self) -> Result<Vec<i64>, RenderError> {
+        DeviceSums::download(self).map_err(render_error)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl CudaBackend {
+    /// Whether `sums` are on this device.
+    fn holds(&self, sums: &DeviceSums) -> bool {
+        #[cfg(feature = "cuda")]
+        {
+            sums.ordinal == self.inner.info().ordinal
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = sums;
+            match self.never {}
+        }
+    }
+
+    /// Runs `f` on `sums` as this device's own: in place when they are, otherwise
+    /// after downloading them and uploading them here.
+    fn with_local<T>(
+        &self,
+        sums: &dyn ResidentSums,
+        f: impl FnOnce(&DeviceSums) -> Result<T, CudaError>,
+    ) -> Result<T, FinalizeError> {
+        match sums.as_any().downcast_ref::<DeviceSums>() {
+            Some(d) if self.holds(d) => f(d).map_err(finalize_error),
+            _ => {
+                let acc = sums.download()?;
+                let up = self.upload_sums(&acc).map_err(finalize_error)?;
+                f(&up).map_err(finalize_error)
+            }
+        }
+    }
+}
+
+/// The CUDA backend as a multi-device render device (contracts §24): raw sums stay on
+/// the GPU until a finalization on this device, or download for a host reduction.
+impl RenderDevice for CudaBackend {
+    fn desc(&self) -> &DeviceDesc {
+        #[cfg(feature = "cuda")]
+        {
+            &self.desc
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            match self.never {}
+        }
+    }
+
+    fn render_resident(&self, work: &BlockWorkList) -> Result<Box<dyn ResidentSums>, RenderError> {
+        Ok(Box::new(self.render_sums(work).map_err(render_error)?))
+    }
+
+    fn upload(&self, acc: Vec<i64>) -> Result<Box<dyn ResidentSums>, RenderError> {
+        Ok(Box::new(self.upload_sums(&acc).map_err(render_error)?))
+    }
+
+    fn finalize_port(
+        &self,
+        sums: &dyn ResidentSums,
+        take: usize,
+        format: OutputFormat,
+    ) -> Result<Samples, FinalizeError> {
+        self.with_local(sums, |d| CudaBackend::finalize_port(self, d, take, format))
+    }
+
+    fn finalize_receiver(
+        &self,
+        sums: &dyn ResidentSums,
+        take: usize,
+        state: &mut ReceiverChannelState,
+        block: u64,
+        first: SampleIndex,
+        clock: &dyn ClockMap,
+    ) -> Result<ChannelOutput, FinalizeError> {
+        self.with_local(sums, |d| {
+            CudaBackend::finalize_receiver(self, d, take, state, block, first, clock)
+        })
+    }
+}
+
+/// One entry of a device list (`--backend cuda:0,cuda:1,cpu`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DeviceRequest {
+    /// The CPU backend.
+    Cpu,
+    /// CUDA device N.
+    Cuda(usize),
+}
+
+/// Parses `auto` (`None`: every usable GPU, else the CPU) or a comma-separated list
+/// of `cpu`, `cuda` (device 0) and `cuda:N`, each at most once.
+pub fn parse_devices(s: &str) -> Result<Option<Vec<DeviceRequest>>, String> {
+    if s == "auto" {
+        return Ok(None);
+    }
+    let mut out: Vec<DeviceRequest> = Vec::new();
+    for item in s.split(',') {
+        let r = match item {
+            "cpu" => DeviceRequest::Cpu,
+            "cuda" => DeviceRequest::Cuda(0),
+            _ => item
+                .strip_prefix("cuda:")
+                .and_then(|n| n.parse().ok())
+                .map(DeviceRequest::Cuda)
+                .ok_or_else(|| {
+                    format!(
+                        "unknown backend {item:?}: expected auto, or a comma-separated list of cpu, cuda and cuda:N"
+                    )
+                })?,
+        };
+        if out.contains(&r) {
+            return Err(format!("backend {item:?} is listed twice"));
+        }
+        out.push(r);
+    }
+    Ok(Some(out))
+}
+
+/// The devices a run renders on.
+#[derive(Clone)]
+pub struct DeviceSelection {
+    /// The devices, in request order (auto: GPUs by ordinal).
+    pub devices: Vec<Arc<dyn RenderDevice>>,
+    /// The CUDA properties of each entry (`None` for the CPU).
+    pub infos: Vec<Option<DeviceInfo>>,
+    /// Why no GPU was used, when `auto` fell back to the CPU.
+    pub fallback: Option<Unavailable>,
+}
+
+impl fmt::Debug for DeviceSelection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceSelection")
+            .field(
+                "devices",
+                &self
+                    .devices
+                    .iter()
+                    .map(|d| d.desc().id.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .field("fallback", &self.fallback)
+            .finish()
+    }
+}
+
+/// Opens the devices of `request` (from [`parse_devices`]). `None` (auto) opens every
+/// CUDA device that loads the kernels and falls back to the CPU backend, with the
+/// reason, when there is none. A list opens exactly what it names; a GPU that cannot
+/// be opened is an error.
+pub fn open_devices(request: Option<&[DeviceRequest]>) -> Result<DeviceSelection, Unavailable> {
+    let cpu = || -> Arc<dyn RenderDevice> { Arc::new(CpuDevice::new(cpu_backend())) };
+    let mut sel = DeviceSelection {
+        devices: Vec::new(),
+        infos: Vec::new(),
+        fallback: None,
+    };
+    match request {
+        None => {
+            let mut first_failure = None;
+            match probe() {
+                Ok(found) => {
+                    for d in found {
+                        match CudaBackend::new(d.ordinal) {
+                            Ok(b) => {
+                                sel.infos.push(Some(b.device().clone()));
+                                sel.devices.push(Arc::new(b));
+                            }
+                            Err(e) => {
+                                first_failure.get_or_insert(e);
+                            }
+                        }
+                    }
+                    if sel.devices.is_empty() {
+                        sel.fallback = Some(first_failure.unwrap_or(Unavailable::NoDevice {
+                            ordinal: 0,
+                            count: 0,
+                        }));
+                    }
+                }
+                Err(e) => sel.fallback = Some(e),
+            }
+            if sel.devices.is_empty() {
+                sel.devices.push(cpu());
+                sel.infos.push(None);
+            }
+        }
+        Some(list) => {
+            for r in list {
+                match *r {
+                    DeviceRequest::Cpu => {
+                        sel.devices.push(cpu());
+                        sel.infos.push(None);
+                    }
+                    DeviceRequest::Cuda(n) => {
+                        let b = CudaBackend::new(n)?;
+                        sel.infos.push(Some(b.device().clone()));
+                        sel.devices.push(Arc::new(b));
+                    }
+                }
+            }
+        }
+    }
+    Ok(sel)
 }
 
 /// Which backend a run asks for.

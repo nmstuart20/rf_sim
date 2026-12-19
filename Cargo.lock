@@ -462,6 +462,7 @@ name = "iqsim-render"
 version = "0.1.0"
 dependencies = [
  "iqsim-core",
+ "iqsim-receiver",
  "iqsim-waveform",
  "iqsim-worklist",
 ]

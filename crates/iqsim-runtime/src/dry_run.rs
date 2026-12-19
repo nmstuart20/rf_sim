@@ -212,12 +212,55 @@ pub struct DryRunReport {
     pub out_of_band: Vec<String>,
     /// Terrain coverage.
     pub terrain: TerrainReport,
-    /// The output budget.
+    /// The output budget, device transfers included.
     pub budget: Budget,
+    /// The partition plan over the scenario's `[[devices]]`, when it declares any.
+    pub devices: Option<DevicePlanReport>,
     /// Every diagnostic: lint, budget and dry-run, in source order.
     pub diagnostics: Vec<Diagnostic>,
     /// The files the diagnostics point into.
     pub sources: Sources,
+}
+
+/// The multi-device plan over the declared devices (contracts §24).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DevicePlanReport {
+    /// Per device: id, kind, throughput used (path-samples/s), load assigned.
+    pub devices: Vec<DeviceLoadReport>,
+    /// Per rendered stream.
+    pub assignments: Vec<AssignmentReport>,
+    /// The in-flight window the devices' memory allows (absent: no GPU limit).
+    pub max_inflight_blocks: Option<u64>,
+    /// Some device beyond 80 % of its throughput.
+    pub overloaded: bool,
+    /// The planner's decisions.
+    pub notes: Vec<String>,
+}
+
+/// One device of a [`DevicePlanReport`].
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DeviceLoadReport {
+    /// `cpu` or `cuda:N`.
+    pub id: String,
+    /// `cpu` or `gpu`.
+    pub kind: &'static str,
+    /// Throughput planned with, path-samples per second.
+    pub path_rate: f64,
+    /// Load assigned, path-samples per second.
+    pub load: f64,
+}
+
+/// One stream of a [`DevicePlanReport`].
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AssignmentReport {
+    /// Stream id.
+    pub stream: String,
+    /// Estimated load, path-samples per second.
+    pub load: f64,
+    /// (device, weight) parts.
+    pub parts: Vec<(String, u32)>,
+    /// `host` or the finalizing device.
+    pub finalizer: String,
 }
 
 impl DryRunReport {
@@ -339,8 +382,8 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
         parts.scenario_len(),
         realtime,
     ));
-    let budget = budget::budget(&parts.scenario, realtime);
     let plan = RunPlan::new(parts.loaded.resolved.clone())?;
+    let (budget, devices) = device_plan(&parts, &plan, realtime, &mut diagnostics);
     let r = &plan.resolved;
     let mut pipeline = Pipeline::new_survey(&plan)?;
     let blocks = pipeline.block_count();
@@ -723,9 +766,108 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
             note: "terrain arrives with prompt 22: every link is free space, with no terrain or Earth-curvature blockage, diffraction or reflection",
         },
         budget,
+        devices,
         diagnostics,
         sources: parts.sources,
     })
+}
+
+/// The budget with the transfers of the declared devices' partition plan, and the
+/// plan's report; adds the budget diagnostics the plan's transfers cause.
+fn device_plan(
+    parts: &crate::offline::LoadedParts,
+    plan: &RunPlan,
+    realtime: bool,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Budget, Option<DevicePlanReport>) {
+    use crate::partition::{
+        FinalizePolicy, PartitionPolicy, channel_spec, declared_specs, plan_memory,
+        plan_partitions, stream_loads, transfers,
+    };
+    use iqsim_render::device::Finalizer;
+    let declared = &parts.loaded.devices;
+    if declared.is_empty() {
+        return (budget::budget(&parts.scenario, realtime), None);
+    }
+    let workers = crate::offline::RunOptions::default().threads;
+    let specs = declared_specs(declared, workers);
+    let loads = stream_loads(plan);
+    let rendered: Vec<usize> = (0..plan.streams.len())
+        .filter(|&i| !plan.streams[i].resolved.sinks.is_empty())
+        .collect();
+    let channels: Vec<_> = rendered
+        .iter()
+        .map(|&i| channel_spec(plan, i, loads[i]))
+        .collect();
+    let fits = |t: &[budget::DeviceTraffic]| {
+        !budget::budget_with(&parts.scenario, true, t.to_vec()).overloaded()
+    };
+    let p = plan_partitions(
+        &specs,
+        &channels,
+        PartitionPolicy::Auto,
+        FinalizePolicy::Owner,
+        &fits,
+    );
+    let mut notes = p.notes.clone();
+    let max_inflight_blocks = match plan_memory(&specs, &channels, &p.assignments, workers) {
+        Ok(m) => (m.max_inflight_blocks != usize::MAX).then_some(m.max_inflight_blocks as u64),
+        Err(e) => {
+            notes.push(e);
+            None
+        }
+    };
+    let traffic: Vec<budget::DeviceTraffic> = channels
+        .iter()
+        .zip(&p.assignments)
+        .flat_map(|(c, a)| transfers(&specs, c, a))
+        .collect();
+    let with = budget::budget_with(&parts.scenario, realtime, traffic);
+    // The plain budget's diagnostics are already in (lint advisories); add what the
+    // transfers change.
+    let plain: Vec<String> =
+        budget::diagnostics(&budget::budget(&parts.scenario, realtime), &parts.scenario)
+            .into_iter()
+            .map(|d| d.message)
+            .collect();
+    for d in budget::diagnostics(&with, &parts.scenario) {
+        if !plain.contains(&d.message) {
+            diagnostics.push(d);
+        }
+    }
+    let report = DevicePlanReport {
+        devices: specs
+            .iter()
+            .zip(&p.device_load)
+            .map(|(d, l)| DeviceLoadReport {
+                id: d.id.clone(),
+                kind: d.kind.name(),
+                path_rate: d.path_rate,
+                load: *l,
+            })
+            .collect(),
+        assignments: channels
+            .iter()
+            .zip(&p.assignments)
+            .map(|(c, a)| AssignmentReport {
+                stream: c.stream.clone(),
+                load: c.load,
+                parts: a
+                    .parts
+                    .iter()
+                    .map(|x| (specs[x.device].id.clone(), x.weight))
+                    .collect(),
+                finalizer: match a.finalizer {
+                    Finalizer::Host => "host".to_owned(),
+                    Finalizer::Device(d) => specs[d].id.clone(),
+                },
+            })
+            .collect(),
+        max_inflight_blocks,
+        overloaded: p.overloaded,
+        notes,
+    };
+    (with, Some(report))
 }
 
 /// A column-aligned table, every line indented by two.
@@ -939,6 +1081,59 @@ impl DryRunReport {
             format_sps(total),
             format_sps(dense)
         );
+        if let Some(d) = &self.devices {
+            out.push_str("Devices (the scenario's [[devices]]; estimated loads, contracts §24)\n");
+            let mut rows = vec![vec![
+                "device".to_owned(),
+                "kind".to_owned(),
+                "path-samples/s".to_owned(),
+                "assigned".to_owned(),
+            ]];
+            for x in &d.devices {
+                rows.push(vec![
+                    x.id.clone(),
+                    x.kind.to_owned(),
+                    format_sps(x.path_rate),
+                    format_sps(x.load),
+                ]);
+            }
+            out.push_str(&table(&rows));
+            let mut rows = vec![vec![
+                "stream".to_owned(),
+                "load".to_owned(),
+                "parts".to_owned(),
+                "finalized on".to_owned(),
+            ]];
+            for a in &d.assignments {
+                rows.push(vec![
+                    a.stream.clone(),
+                    format_sps(a.load),
+                    a.parts
+                        .iter()
+                        .map(|(id, w)| {
+                            if a.parts.len() == 1 {
+                                id.clone()
+                            } else {
+                                format!("{id}×{w}")
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" + "),
+                    a.finalizer.clone(),
+                ]);
+            }
+            out.push_str(&table(&rows));
+            if let Some(n) = d.max_inflight_blocks {
+                let _ = writeln!(
+                    out,
+                    "  in-flight window limited by device memory to {n} blocks"
+                );
+            }
+            for n in &d.notes {
+                let _ = writeln!(out, "  {n}");
+            }
+            out.push('\n');
+        }
         out.push_str(&self.budget.summary());
         out.push_str(&self.diagnostics_text());
         out
@@ -1052,11 +1247,12 @@ impl DryRunReport {
             "budget": {
                 "sinks": sinks,
                 "resources": resources,
-                "partitions": b.partitions.iter().map(|p| json!({
-                    "resource": p.resource, "stream": p.stream,
-                    "partitions": p.partitions, "bps": p.bps(),
+                "transfers": b.transfers.iter().map(|t| json!({
+                    "resource": t.resource, "device": t.device, "stream": t.stream,
+                    "kind": t.kind.name(), "out_bps": t.out_bps, "in_bps": t.in_bps,
                 })).collect::<Vec<_>>(),
             },
+            "devices": self.devices,
             "diagnostics": diagnostics,
             "errors": self.diagnostics.iter().filter(|d| d.is_error()).count(),
             "warnings": self.diagnostics.iter().filter(|d| !d.is_error()).count(),

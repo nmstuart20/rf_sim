@@ -206,6 +206,18 @@ impl Validator {
             .push(Diagnostic::new(reference.span(), message).with_help(names.candidates(kind)));
     }
 
+    /// [`Self::reference`], returning whether the reference is valid.
+    fn reference_ok(
+        &mut self,
+        names: &Names<'_>,
+        reference: &Ident,
+        kind: &'static str,
+        user: &str,
+    ) -> bool {
+        self.reference(names, reference, kind, user);
+        names.kind_of(reference.as_str()) == Some(kind)
+    }
+
     fn positive(&mut self, value: &Spanned<Frequency>, what: &str) {
         if !value.get_ref().is_positive() {
             self.error(value.span(), format!("{what} must be positive"));
@@ -1815,6 +1827,7 @@ impl Validator {
                 self.reference(&names, sink, "sink", &user);
             }
         }
+        self.devices(s, &names);
         for k in &s.sinks {
             let user = format!("sink \"{}\"", k.name.as_str());
             for resource in &k.resources {
@@ -1829,6 +1842,108 @@ impl Validator {
                 .filter(|sinks| sinks.iter().any(|x| x.as_str() == k.name.as_str()))
                 .count();
             self.sink(k, attached, &user);
+        }
+    }
+
+    /// Render devices and the resource topology (contracts §24): device names, the
+    /// PCIe links they cross, throughput, and `via` chains without cycles.
+    fn devices(&mut self, s: &Scenario, names: &Names<'_>) {
+        use crate::model::ResourceKind;
+        let mut seen: BTreeMap<&str, Range<usize>> = BTreeMap::new();
+        for d in &s.devices {
+            let name = d.name.get_ref().as_str();
+            let user = format!("device \"{name}\"");
+            let valid = name == "cpu"
+                || name.strip_prefix("cuda:").is_some_and(|n| {
+                    !n.is_empty()
+                        && n.bytes().all(|b| b.is_ascii_digit())
+                        && n.parse::<usize>().is_ok()
+                });
+            if !valid {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        d.name.span(),
+                        format!("{user}: a device is `cpu` or `cuda:N`"),
+                    )
+                    .with_help("write name = \"cuda:0\" for the first GPU (as `sim backend` lists them), or name = \"cpu\""),
+                );
+            }
+            if let Some(first) = seen.get(name) {
+                self.diagnostics.push(
+                    Diagnostic::new(d.name.span(), format!("{user} is declared twice"))
+                        .with_note(first.clone(), "first declared here")
+                        .with_help("keep one [[devices]] entry per device"),
+                );
+            } else {
+                seen.insert(name, d.name.span());
+            }
+            if name == "cpu" && !d.resources.is_empty() {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        d.resources[0].span(),
+                        format!("{user}: the CPU backend transfers nothing over PCIe, so it names no resources"),
+                    )
+                    .with_help("remove `resources` from the cpu device"),
+                );
+            }
+            for r in &d.resources {
+                if self.reference_ok(names, r, "resource", &user)
+                    && let Some(res) = s.resources.iter().find(|x| x.name.as_str() == r.as_str())
+                    && res.kind != ResourceKind::Pcie
+                {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            r.span(),
+                            format!(
+                                "{user}: resource \"{}\" is not a PCIe link, but device transfers cross PCIe",
+                                r.as_str()
+                            ),
+                        )
+                        .with_help("name the device's PCIe link (a [[resources]] entry with kind = \"pcie\"); put a shared root behind it with `via`"),
+                    );
+                }
+            }
+            if let Some(rate) = &d.path_rate
+                && !(rate.get_ref().is_finite() && *rate.get_ref() > 0.0)
+            {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        rate.span(),
+                        format!("{user}: path_rate must be a positive number of path-samples per second"),
+                    )
+                    .with_help("run `sim bench` on this host and copy the device's dense path_rate, for example path_rate = 2.5e9"),
+                );
+            }
+        }
+        for r in &s.resources {
+            let Some(via) = &r.via else { continue };
+            let user = format!("resource \"{}\"", r.name.as_str());
+            if !self.reference_ok(names, via, "resource", &user) {
+                continue;
+            }
+            // Follow the chain; returning to this resource is a cycle.
+            let mut at = via.as_str();
+            for _ in 0..=s.resources.len() {
+                if at == r.name.as_str() {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            via.span(),
+                            format!("{user}: its `via` chain leads back to itself"),
+                        )
+                        .with_help("`via` points from a link to the shared resource behind it (for example a GPU link to its root port); remove the entry that closes the loop"),
+                    );
+                    break;
+                }
+                match s
+                    .resources
+                    .iter()
+                    .find(|x| x.name.as_str() == at)
+                    .and_then(|x| x.via.as_ref())
+                {
+                    Some(next) => at = next.as_str(),
+                    None => break,
+                }
+            }
         }
     }
 

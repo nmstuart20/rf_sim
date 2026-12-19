@@ -1,7 +1,9 @@
 //! `--backend` and `sim backend` (contracts §23.4), in the default build and, under
 //! `cargo xtask gpu-test`, with the `cuda` feature: every backend gives the same
 //! outputs and manifest hash, a run on one replays on another, and a CUDA build with
-//! no usable device falls back to the CPU, says so and records it.
+//! no usable device falls back to the CPU, says so and records it. Multi-device runs
+//! (`--backend cpu,cuda:0,…`, `--partition`, `--finalize`; contracts §24) give the same
+//! outputs as the CPU, and `sim bench` writes its report.
 
 #![forbid(unsafe_code)]
 
@@ -114,6 +116,66 @@ fn cpu_is_the_reference_and_is_recorded() {
     assert!(a.contains("manifest "));
 }
 
+#[test]
+fn bad_partition_and_finalize_options_are_usage_errors() {
+    let e = example();
+    let o = temp("bad-partition").display().to_string();
+    for extra in [
+        &["--partition", "spread"][..],
+        &["--partition"][..],
+        &["--finalize", "gpu"][..],
+        &["--partition", "split", "--partition", "split"][..],
+        &["--backend", "cpu,cpu"][..],
+        &["--backend", "cpu,"][..],
+    ] {
+        let mut args = vec!["run", "--offline", e.as_str(), "--out", o.as_str()];
+        args.extend_from_slice(extra);
+        let r = sim(&args, &[]);
+        assert_eq!(r.status.code(), Some(2), "{extra:?}: {}", text(&r.stderr));
+    }
+}
+
+#[test]
+fn bench_writes_a_report_with_cpu_throughput_and_margins() {
+    let dir = temp("bench");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("bench.json");
+    let f = file.display().to_string();
+    let r = sim(
+        &[
+            "bench",
+            "--backend",
+            "cpu",
+            "--no-sinks",
+            "--block",
+            "2000",
+            "--repeats",
+            "1",
+            "--threads",
+            "2",
+            "--out",
+            &f,
+        ],
+        &[],
+    );
+    assert!(r.status.success(), "{}", text(&r.stderr));
+    assert!(text(&r.stdout).contains("path-samples/s"));
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let cpu = &report["devices"][0];
+    assert_eq!(cpu["id"], "cpu");
+    assert_eq!(cpu["render"].as_array().unwrap().len(), 2);
+    assert!(cpu["render"][0]["path_samples_per_s"].as_f64().unwrap() > 0.0);
+    assert_eq!(cpu["margins"][0]["rate_sps"], 10_000_000);
+    assert_eq!(cpu["margins"][1]["rate_sps"], 100_000_000);
+    assert_eq!(report["sinks"], serde_json::json!([]));
+    assert_eq!(report["config"]["block_len"], 2000);
+    // A stray argument is a usage error.
+    let r = sim(&["bench", "--no-sinks", "extra"], &[]);
+    assert_eq!(r.status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[cfg(not(feature = "cuda"))]
 #[test]
 fn the_default_build_has_no_cuda() {
@@ -187,5 +249,83 @@ fn every_backend_gives_the_same_run_and_replays_on_the_others() {
         assert!(r.status.success(), "{}", text(&r.stderr));
         let _ = std::fs::remove_dir_all(out);
     }
+    // Every GPU with the CPU, every stream split over all of them (contracts §24.6),
+    // finalized on the host or on the owning GPU, and auto (every GPU): same outputs.
+    let all = std::iter::once("cpu".to_owned())
+        .chain(devices.iter().map(|d| format!("cuda:{}", d["ordinal"])))
+        .collect::<Vec<_>>()
+        .join(",");
+    for (tag, extra) in [
+        (
+            "m-split-host",
+            vec![
+                "--backend",
+                &all,
+                "--partition",
+                "split",
+                "--finalize",
+                "host",
+            ],
+        ),
+        ("m-split", vec!["--backend", &all, "--partition", "split"]),
+        (
+            "m-channels",
+            vec!["--backend", &all, "--partition", "channels"],
+        ),
+        ("m-auto", vec![]),
+    ] {
+        let (got, m, out, stderr) = run(tag, &extra, &[]);
+        assert_eq!(got, reference, "{tag}: {stderr}");
+        let recorded = m["backend"]["devices"].as_array().unwrap();
+        let want = if tag == "m-auto" {
+            devices.len()
+        } else {
+            devices.len() + 1
+        };
+        assert_eq!(recorded.len(), want, "{tag}: {m}");
+        let assignments = m["backend"]["assignments"].as_array().unwrap();
+        assert_eq!(assignments.len(), 2, "{tag}");
+        if tag.starts_with("m-split") {
+            assert!(
+                assignments
+                    .iter()
+                    .all(|a| a["parts"].as_array().unwrap().len() == want)
+            );
+        }
+        if tag == "m-split-host" {
+            assert!(assignments.iter().all(|a| a["finalizer"] == "host"));
+        }
+        let manifest = out.join("run/manifest.json").display().to_string();
+        let r = sim(&["replay", &manifest, "--backend", "cpu"], &[]);
+        assert!(r.status.success(), "{tag}: {}", text(&r.stderr));
+        let _ = std::fs::remove_dir_all(out);
+    }
+    // The bench measures every GPU and its copy rates.
+    let file = temp("bench-gpu.json");
+    let f = file.display().to_string();
+    let r = sim(
+        &[
+            "bench",
+            "--no-sinks",
+            "--block",
+            "4000",
+            "--repeats",
+            "2",
+            "--out",
+            &f,
+        ],
+        &[],
+    );
+    assert!(r.status.success(), "{}", text(&r.stderr));
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let measured = report["devices"].as_array().unwrap();
+    assert_eq!(measured.len(), devices.len() + 1);
+    for g in &measured[1..] {
+        assert_eq!(g["kind"], "gpu");
+        assert!(g["transfer"]["d2h_bytes_per_s"].as_f64().unwrap() > 0.0);
+        assert!(g["margins"][1]["transfer"]["partition_d2h_margin"].is_number());
+    }
+    let _ = std::fs::remove_file(file);
     let _ = std::fs::remove_dir_all(cpu_out);
 }

@@ -22,6 +22,13 @@
       "description": "What the consumer-knowledge file tells consumers (interrogator survey error).",
       "$ref": "#/$defs/ConsumerKnowledgeSpec"
     },
+    "devices": {
+      "description": "Render devices of the host (the CPU backend and GPUs): the PCIe links their\ntransfers cross and their measured throughput, for multi-device partitioning\nand the resource budget (contracts §24). Not part of the resolved scenario, so\nthey change no run hash.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Device"
+      }
+    },
     "emitters": {
       "description": "RF emitters.",
       "type": "array",
@@ -60,7 +67,7 @@
       "$ref": "#/$defs/Render"
     },
     "resources": {
-      "description": "Shared hardware resources (NIC, disk, USB, PCIe) that sinks use.",
+      "description": "Shared hardware resources (NIC, disk, USB, PCIe) that sinks and devices use.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/Resource"
@@ -1134,6 +1141,33 @@
       "additionalProperties": false,
       "required": [
         "factor"
+      ]
+    },
+    "Device": {
+      "description": "A render device of the host (contracts §24).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The device, as `sim run --backend` names it: `cpu` or `cuda:N`.",
+          "type": "string"
+        },
+        "path_rate": {
+          "description": "Measured sustained render throughput in path-samples per second (output\nsamples × paths), as `sim bench` reports it. Omitted: a conservative default\n(contracts §24.2).",
+          "type": "number",
+          "format": "double",
+          "minimum": 0.0
+        },
+        "resources": {
+          "description": "The PCIe link resources its transfers cross (each with its `via` chain). The\nCPU backend transfers nothing over PCIe and names none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ident"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
       ]
     },
     "DirectionSpec": {
@@ -3365,6 +3399,10 @@
         },
         "name": {
           "description": "Unique entity name.",
+          "$ref": "#/$defs/Ident"
+        },
+        "via": {
+          "description": "The resource this one's traffic also crosses: a PCIe link behind a shared root\nport or switch, or a NIC on a PCIe root. Everything charged to this resource\nis charged to `via` (and to its own `via`, up the chain) as well.",
           "$ref": "#/$defs/Ident"
         }
       },

@@ -24,9 +24,16 @@
 //! contribution is therefore independent of chunking, and integer addition makes the sum
 //! independent of path order and thread count.
 //!
-//! Dependencies: iqsim-core, iqsim-worklist, iqsim-waveform.
+//! Render devices, emitter partitions and the exact host reduction of multi-device
+//! rendering are in [`device`] (contracts §24).
+//!
+//! Dependencies: iqsim-core, iqsim-worklist, iqsim-waveform, iqsim-receiver (the
+//! finalization interface of [`device`]).
 
 #![forbid(unsafe_code)]
+
+pub mod device;
+pub mod synthetic;
 
 use std::fmt;
 
@@ -66,6 +73,8 @@ pub enum RenderError {
         /// The device API's error code (CUDA: the `CUresult` value).
         code: u32,
     },
+    /// A multi-device assignment is malformed (contracts §24).
+    Assignment(&'static str),
 }
 
 impl fmt::Display for RenderError {
@@ -81,6 +90,7 @@ impl fmt::Display for RenderError {
             Self::Overflow { k } => write!(f, "accumulator overflow at sample {k}"),
             Self::Numeric(e) => write!(f, "numeric error: {e}"),
             Self::Device { code } => write!(f, "GPU backend failed (CUDA error code {code})"),
+            Self::Assignment(e) => write!(f, "invalid device assignment: {e}"),
         }
     }
 }

@@ -60,9 +60,15 @@ pub struct Scenario {
     /// Output sinks that channels and antenna ports stream to.
     #[serde(default)]
     pub sinks: Vec<Sink>,
-    /// Shared hardware resources (NIC, disk, USB, PCIe) that sinks use.
+    /// Shared hardware resources (NIC, disk, USB, PCIe) that sinks and devices use.
     #[serde(default)]
     pub resources: Vec<Resource>,
+    /// Render devices of the host (the CPU backend and GPUs): the PCIe links their
+    /// transfers cross and their measured throughput, for multi-device partitioning
+    /// and the resource budget (contracts §24). Not part of the resolved scenario, so
+    /// they change no run hash.
+    #[serde(default)]
+    pub devices: Vec<Device>,
     /// Truth-log settings (privileged output, never consumer-visible).
     #[serde(default)]
     pub truth: TruthSpec,
@@ -1298,6 +1304,28 @@ pub struct Resource {
     /// 0.9, default 0.1): the usable rate is `capacity × (1 − headroom)`.
     #[schemars(with = "Option<f64>", range(min = 0.0, max = 0.9))]
     pub headroom: Option<Spanned<f64>>,
+    /// The resource this one's traffic also crosses: a PCIe link behind a shared root
+    /// port or switch, or a NIC on a PCIe root. Everything charged to this resource
+    /// is charged to `via` (and to its own `via`, up the chain) as well.
+    pub via: Option<Ident>,
+}
+
+/// A render device of the host (contracts §24).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Device {
+    /// The device, as `sim run --backend` names it: `cpu` or `cuda:N`.
+    #[schemars(with = "String")]
+    pub name: Spanned<String>,
+    /// The PCIe link resources its transfers cross (each with its `via` chain). The
+    /// CPU backend transfers nothing over PCIe and names none.
+    #[serde(default)]
+    pub resources: Vec<Ident>,
+    /// Measured sustained render throughput in path-samples per second (output
+    /// samples × paths), as `sim bench` reports it. Omitted: a conservative default
+    /// (contracts §24.2).
+    #[schemars(with = "Option<f64>", range(min = 0.0))]
+    pub path_rate: Option<Spanned<f64>>,
 }
 
 /// Headroom kept free on a resource when `headroom` is omitted (contracts §8).

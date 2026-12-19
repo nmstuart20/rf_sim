@@ -288,8 +288,25 @@ impl Device {
     }
 
     fn stream(&self) -> Arc<CudaStream> {
-        let i = self.next.fetch_add(1, Ordering::Relaxed) % self.streams.len();
+        self.stream_for(None)
+    }
+
+    /// Stream `pin` (modulo the stream count), or the next one in round robin.
+    fn stream_for(&self, pin: Option<usize>) -> Arc<CudaStream> {
+        let i =
+            pin.unwrap_or_else(|| self.next.fetch_add(1, Ordering::Relaxed)) % self.streams.len();
         Arc::clone(&self.streams[i])
+    }
+
+    /// Streams this device created.
+    pub(crate) fn stream_count(&self) -> usize {
+        self.streams.len()
+    }
+
+    /// (free, total) device memory, bytes, as the driver reports it now.
+    pub(crate) fn memory(&self) -> Result<(u64, u64), CudaError> {
+        let (free, total) = self._ctx.mem_get_info()?;
+        Ok((free as u64, total as u64))
     }
 
     fn tables(
@@ -321,8 +338,9 @@ impl Device {
         work: &BlockWorkList,
         chunk: u64,
         onto: Option<&[i64]>,
+        pin: Option<usize>,
     ) -> Result<Sums, CudaError> {
-        let stream = self.stream();
+        let stream = self.stream_for(pin);
         let len = work.len;
         let n = usize::try_from(len).map_err(|_| CudaError::Argument("block too long"))?;
         let chunk = chunk.max(1);
@@ -386,8 +404,8 @@ impl Device {
         })
     }
 
-    pub(crate) fn upload_sums(&self, acc: &[i64]) -> Result<Sums, CudaError> {
-        let stream = self.stream();
+    pub(crate) fn upload_sums(&self, acc: &[i64], pin: Option<usize>) -> Result<Sums, CudaError> {
+        let stream = self.stream_for(pin);
         let len = acc.len() / 2;
         let buf = if acc.is_empty() {
             stream.alloc_zeros::<i64>(2)?

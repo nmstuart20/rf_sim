@@ -452,6 +452,39 @@ pub struct BackendRecord {
     /// Why a requested GPU backend fell back to the CPU (`--backend auto`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
+    /// Every device of a multi-device run, in order (contracts §24).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceRecord>,
+    /// Per rendered stream, the devices that rendered it and where it was finalized.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignments: Vec<AssignmentRecord>,
+    /// The in-flight window the devices' memory allowed, blocks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_inflight_blocks: Option<u64>,
+}
+
+/// One render device of a run (contracts §24).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceRecord {
+    /// Selector (`cpu`, `cuda:0`, `cuda:0/s1`).
+    pub id: String,
+    /// `cpu` or `gpu`.
+    pub kind: String,
+    /// Description.
+    pub name: String,
+}
+
+/// How one stream was rendered (contracts §24).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssignmentRecord {
+    /// Stream id.
+    pub stream: String,
+    /// The parts: (device id, weight). One part is a complete channel.
+    pub parts: Vec<(String, u32)>,
+    /// `host` or the finalizing device's id.
+    pub finalizer: String,
 }
 
 /// Measurements that differ between identical runs.

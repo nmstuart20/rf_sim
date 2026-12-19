@@ -29,6 +29,7 @@ Contents:
 21. Lint advisories and the dry run
 22. Packaging and replay bundles
 23. CUDA backend
+24. Multi-device partitioning and benchmarks
 
 ---
 
@@ -559,13 +560,14 @@ This is a design choice to validate with the real consumer and target host, not 
 | `zmq_framed` | per consumer (fan-out copies): one DATA message (72-byte IQSF header frame + payload frame, each with its ZMTP frame header: 2 B up to 255 B, else 9 B) out, and one IQSF ACK message (≈26 B + ZMTP) in, in its own TCP segment |
 | `vita49` | packets as the packetizer cuts them: a new packet at each block's first sample and at each context boundary (a multiple of the context cadence ⌊interval × rate⌋, at least 1), and after samples-per-packet at the sink's MTU (§7); each 20 B VRT + 8 B UDP + 20 B IPv4 + 38 B Ethernet; one 60-byte context packet (`vita49::CONTEXT_PACKET_BYTES`) per context interval the samples touch. IPv4 only (lint rejects an IPv6 endpoint or bind address: the sender binds IPv4) |
 | `zmq_preview` | one PUB message per block to one subscriber (the publisher cannot know about more) |
-| partitions | 16 B (two i64) per complex sample per emitter partition, **inbound** (device to host, against sink traffic); prompt 21 supplies them, empty on the CPU backend. A partition naming an undeclared resource is an unverified warning |
+| device transfers | §24.4: per GPU and stream, raw sums (16 B, two i64, per complex sample per emitter partition, device to host), whole-stream output and LO phases, and sums sent for finalization, on every PCIe link the `[[devices]]` entry names and every resource on its `via` chain; empty on the CPU backend. A transfer naming an undeclared resource is an unverified warning |
 
 - **TCP** endpoints (`tcp://`): each message (DATA, preview block) is cut into ⌈len / 1448⌉ segments of its own (MSS = MTU 1500 − IPv4 20 − TCP 32 with timestamps). Nothing guarantees that consecutive messages share a segment (a one-block window cannot), so this is exact without coalescing and an upper bound with it. Each segment adds 90 bytes on the wire (TCP + IP + 38 B Ethernet: preamble/SFD 8, MAC 14, FCS 4, inter-frame gap 12). The receiver acknowledges every second segment of a message (rounded up) with a bare 90-byte segment in the reverse direction. **IPC** (`ipc://`) counts only the ZMTP bytes.
 - **Directions.** A NIC or PCIe link is full duplex: the larger direction is checked. A disk or USB controller is checked on the sum of both directions.
 - **Headroom.** `[[resources]] headroom` is a fraction from 0 to 0.9 (default 0.1). The usable rate is `capacity × (1 − headroom)`. Needing exactly the usable rate fits: the comparison allows 10⁻⁹ relative for f64 rounding.
 - **Outcomes.** A resource is *ok* (needed ≤ usable), *over*, *unverified* (no capacity, with traffic) or *unused*. A sink that names no resource is unverified. An unverified resource or sink is a warning, with a measurement step for its kind: `iperf3` for a NIC, `fio` for a disk, the radio vendor's streaming benchmark for USB, `lspci -vv` link width/speed or a CUDA bandwidth test for PCIe.
 - **Pacing.** Over budget is a lint **error** in real time and a **warning** offline. The offline warning gives the slow-down (needed / usable × real time) and names any UDP or PUB sinks on the resource: those cannot slow the sender down, so an offline run may still lose data at their consumer. Pacing comes from the file's `run_mode`, overridden by `--realtime`/`--offline` on `sim lint` and `sim dry-run`.
+- **Topology (prompt 21).** `[[resources]] via` puts a resource behind a shared one (a GPU link behind its root port): traffic through it also loads the whole `via` chain, sinks' traffic included (§24.4).
 - **Refusal.** `sim run --realtime` refuses a scenario whose budget has an error before it opens a sink, creates the output directory or binds a `--control` endpoint (`RunError::Budget`, exit 1; `check_realtime_budget`). Resources are not part of the resolved scenario, so changing a capacity or headroom changes no run hash.
 
 ## 9. Crate placement and dependency graph
@@ -580,7 +582,7 @@ iqsim-core ─┬─ iqsim-units ─┬─ iqsim-contracts ─┬─ iqsim-contr
             │               │                   └─ iqsim-runtime     (implements handler traits)
             │               ├─ iqsim-geo ── iqsim-antenna, iqsim-terrain
             │               └─ iqsim-waveform ── iqsim-behavior   (since prompt 12)
-            └─ iqsim-worklist ── iqsim-render ── iqsim-render-cuda ── (also iqsim-receiver, prompt 20)
+            └─ iqsim-worklist ── iqsim-render ── iqsim-render-cuda   (both also → iqsim-receiver: prompts 20, 21)
 iqsim-cli = runtime + control + hil + scenario + contracts + io + core (wiring and reference consumers)
             + iqsim-render-cuda with the `cuda` feature
 ```
@@ -597,6 +599,7 @@ iqsim-cli = runtime + control + hil + scenario + contracts + io + core (wiring a
 - **Reference scenario and exports (prompt 13):** the column-table type and the deterministic Parquet writer/reader in **iqsim-io** (`table`; new external dependencies `parquet` without default features, and `bytes`, §18.1); the truth tables and the consumer-knowledge file in **iqsim-runtime** (`exports`); `StreamKind::SurveyError` in **iqsim-core**. The independent checks live in a new workspace member **iqsim-testtools** (`tests/tools`): SigMF reader, pulse detector, Mode A/C decoder, Gillham table, geodesy, knowledge parser and the bistatic estimator, depending only on `libm` and `serde_json`. `cargo xtask deps` requires that it depends on **no** iqsim crate, normal or dev (it must not share code with what it checks); iqsim-runtime and iqsim-cli use it, and iqsim-testkit, as dev-dependencies only.
 - **Receiver clocks and transports (prompt 15):** the oscillator, `OscillatorClockMap`, `SamplingClock`, `ReportedClock` and `StreamKind::ReceiverClock` in **iqsim-core** (`oscillator`); the framed-IQ protocol and the VITA-49 profile codec in **iqsim-contracts** (`iqframe`, `vita49`); the strict framed sender and consumer, the VITA-49 sender and consumer, the preview publisher and subscriber and the GNU Radio bridge in **iqsim-io** (`zmq_framed`, `vita49`, `zmq_preview`, `gr_bridge`), with the new external dependency **`zmq` 0.10** (libzmq built from vendored source by `zeromq-src`, so the C++ toolchain is the only system requirement) initially kept in iqsim-io; clock resolution and the `BlockSink` set in **iqsim-runtime** (`clocks`, `sinks`); `sim receive` and `sim bridge` in **iqsim-cli**. **New internal edges:** iqsim-cli → iqsim-io and iqsim-cli → iqsim-core (both already transitive through the runtime). The independent VITA-49 parser is in iqsim-testtools (`vita49`, no iqsim dependency).
 - **CUDA backend (prompt 20, §23):** kernels, the FFI host module and backend selection in **iqsim-render-cuda**, with the new external dependency **cudarc 0.19** (optional, the `cuda` feature; only dependency `libloading`). **New internal edge: iqsim-render-cuda → iqsim-receiver**, so the device finalizer reads and commits the one `ReceiverChannelState` (receiver depends only on core, units and contracts, so no cycle can form). The runtime still does not depend on the CUDA crate: the CLI passes a `RunBackend` and registers the build identity.
+- **Multi-device partitioning (prompt 21, §24):** the `RenderDevice` trait, `CpuDevice`, assignments, splitting, exact reduction, device finalization and the synthetic benchmark lists in **iqsim-render** (`device`, `synthetic`); `RenderDevice for CudaBackend`, CUDA streams and device-list selection in **iqsim-render-cuda**; the planner, memory plan, transfers, `DeviceSet` scheduling and the device benchmark in **iqsim-runtime** (`partition`, `pipeline`, `bench`); the sink benchmark in **iqsim-io** (`bench`); `[[devices]]`, `via` and device transfers in **iqsim-scenario** (`budget`). **New internal edge: iqsim-render → iqsim-receiver**, so every device finalizes through one `RenderDevice` interface with the one `ReceiverChannelState` (receiver depends only on core, units and contracts, so no cycle can form). No new external dependency.
 - **Libraries (prompt 17):** loading, expansion, the multi-file diagnostic span space (`Sources`) and scenario-template instantiation in **iqsim-scenario** (`library`, §20), which now reads library files itself (std only); hashing, the asset records, the run's bundle and bundle replay in **iqsim-runtime**; `sim new` and the template search path in **iqsim-cli**. No new dependency or edge.
 - **iqsim-receiver:** the virtual-receiver chain and the antenna-port conversion (§5.4, §5.5). **iqsim-io:** SigMF and UTC labels (sha2, serde_json). **iqsim-runtime:** scenario resolution, the bounded pipeline and pacer, truth record, manifest and replay (sha2, serde, serde_json, hex, libm; a `build.rs` that only runs `rustc -vV`).
 - **iqsim-contracts:** pure data and pure encode/decode, with no sockets, files or simulation logic (serde, serde_json, sha2, hex since prompt 6). It holds:
@@ -1383,7 +1386,7 @@ Plan, "Compute backends and scaling", "Time, numerics and determinism", "Receive
 
 - The host side uses cudarc 0.19 with `dynamic-loading`. `libcuda.so` is opened at run time, and the binary links no CUDA library, so the §22.1 link check applies to `sim-cuda` unchanged. nvrtc is never loaded.
 - The driver must support CUDA 13.0 or later (`MIN_DRIVER_VERSION` 13000, NVIDIA R580+). No CUDA toolkit is needed at run time.
-- `select(Auto)` opens device 0. When any of the following holds, `auto` uses the CPU backend and records the reason (`Unavailable`), and the CLI logs it on stderr:
+- `select(Auto)` opens device 0 (the CLI's `auto` opens every usable GPU since prompt 21, §24.1). When any of the following holds, `auto` uses the CPU backend and records the reason (`Unavailable`), and the CLI logs it on stderr:
   - no `libcuda` (checked with `is_culib_present` before any call);
   - a missing driver symbol (caught with `catch_unwind`);
   - a driver that is too old;
@@ -1426,8 +1429,8 @@ Each render thread owns a contiguous chunk of output samples (`chunk_len`, defau
 - **In the runtime (this prompt).**
   - `RunOptions::backend` (`RunBackend`: a shared `Backend` plus the manifest record) replaces the per-worker CPU backend.
   - `CudaBackend` implements `Backend` as the CPU backend does: the device starts from a copy of the caller's accumulator and adds path by path with checked adds. So an overflow of what the caller already holds is reported at the same path and sample, even if a later path would cancel it. On success the result is copied back; on failure the caller's accumulator is unchanged. A driver failure is `RenderError::Device { code }`.
-  - The pipeline's host finalization is unchanged. Device-side finalization is exposed and tested, and prompt 21 schedules it.
-- **CLI.** `--backend auto|cpu|cuda|cuda:N` on `run` and `replay`. The default is `auto`, which in a build without the feature is the CPU, silently. `sim backend [--json]` lists the build, the fatbin, the devices and the default.
+  - The pipeline's host finalization is unchanged. Device-side finalization is exposed and tested, and prompt 21 schedules it (§24: port taps are finalized in the parallel compute stage, receiver taps in the ordered stage with the stream's `ReceiverChannelState`).
+- **CLI.** `--backend auto|cpu|cuda|cuda:N` on `run` and `replay`. The default is `auto`, which in a build without the feature is the CPU, silently. Since prompt 21, `--backend` takes a device list and `auto` opens every usable GPU (§24.1). `sim backend [--json]` lists the build, the fatbin, the devices and the default.
 
 ### 23.5 Equivalence tests (`cargo xtask gpu-test`)
 
@@ -1485,3 +1488,79 @@ As a sensitivity check, rebuilding the kernels with `--fmad=true` fails six of t
   - the quickstart passes with `SIM=sim-cuda`.
 
   The binaries installed are the ones checked on the host. `rpm -V` verifies them, and `BUILD-INFO` records their hashes.
+
+## 24. Multi-device partitioning and benchmarks (prompt 21)
+
+Plan, "Compute backends and scaling" (multi-GPU partitioning, capacity estimate), "Output/resource budget", "Validation strategy". Code: `iqsim_render::device` (`RenderDevice`, `CpuDevice`, `Assignment`, `split_work`, `reduce_exact`, `render_assigned`, `finalize_port`, `finalize_receiver`), `iqsim_render::synthetic`, `RenderDevice for CudaBackend` with `on_stream`, `parse_devices` and `open_devices` in **iqsim-render-cuda**, `iqsim_runtime::partition` (planner, memory, transfers), `DeviceSet` and `run_with_devices` in the pipeline, `iqsim_runtime::bench`, `iqsim_io::bench`, `[[devices]]` and `[[resources]] via` in **iqsim-scenario**, `--backend <list>`, `--partition`, `--finalize` and `sim bench` in **iqsim-cli**, `docs/performance.md`.
+
+### 24.1 Devices
+
+- A **device** is anything that implements `RenderDevice`: the CPU backend (`CpuDevice`), one CUDA GPU (`CudaBackend`) or one CUDA stream of a GPU (`CudaBackend::on_stream(i)`, id `cuda:N/sI`, sharing the GPU's context and module). Each has a `DeviceDesc`: id, kind (`cpu`/`gpu`), physical device (memory is shared by every stream of it), name and reported memory (`cuMemGetInfo` free memory at open, else total).
+- A device renders a work list into **raw sums** (`render_resident`: kept on the device; `render_raw`: returned to the host). Raw sums are the §2 i64 I/Q accumulators from zero: no noise, gain, receiver effect, clipping or conversion. `upload` places a host sum on the device; `finalize_port` and `finalize_receiver` are §5.5 and §5.4 on the device holding the sums (§23.4). Sums resident on another GPU are downloaded and uploaded first.
+- **`--backend`** takes `auto` or a comma-separated list of `cpu`, `cuda` (device 0) and `cuda:N`, each at most once. `auto` opens every probed GPU whose context and module load (in ordinal order) and falls back to the CPU, with the logged and recorded reason, when none does (§23.2). A list opens exactly what it names and fails (exit 1) if one is unusable. `cpu` alone, and every option in a build without the feature, is the plain CPU backend of earlier prompts (`RunOptions::backend = None`). The device list never changes output (§24.6).
+
+### 24.2 The partitioner (`plan_partitions`)
+
+Every rendered stream gets an `Assignment`: `parts` (device, weight ≥ 1) and a `finalizer` (`Host` or `Device(d)`).
+
+- **Load.** A stream's estimated load is render rate × the expected number of emitter channels on the air (`stream_loads`): an always-on emitter (CW, IQ file) counts 1; a `pulse` emitter its (rise + width + fall) / interval (1 ms when it only responds); an SSR interrogator channel 30 µs per PRI (`SCHEDULED_EMISSION_PS`); a transponder 30 µs per PRI of every interrogator it answers. Each duty is capped at 1. It is an estimate for placement only.
+- **Capacity.** A device carries 0.8 (`UTILIZATION`) of its path rate: the `[[devices]] path_rate` measured with `sim bench`, else 3·10⁷ path-samples/s per render worker for the CPU and 10⁹ for a GPU.
+- **`auto` (default).**
+  1. Streams in decreasing load (ties: stream order) each go **whole** to the device with the most spare capacity (ties: lower index) when it can carry them.
+  2. A stream no single device can carry is **split** over the fewest devices, most spare first, whose spare capacity covers it, with weights in proportion to that spare capacity (1–1000), but only if the added transfers overload no resource that the whole-channel placement had not already overloaded. Otherwise it goes whole to the device with the most spare capacity and the plan is marked overloaded (a note; real-time pacing may underrun).
+- **`channels`** never splits. **`split`** splits every stream over every device, weighted by path rate (tests and benchmarks).
+- **Finalizer.** `--finalize owner` (default): a whole stream on a GPU is finalized on it, so only its output (and the LO phases, §23.4) crosses PCIe; a whole stream on the CPU, on the host; a split stream on its largest GPU part (ties: lower index), or on the host when it has none. `--finalize host`: every stream on the host.
+- **Splitting a work list** (`split_work`). Paths are grouped by emission (kind, index): every segment of one emission goes to one partition, together with the pulses, IQ windows and CW records it references. Groups are placed greedily, in order, on the partition with the smallest (assigned Σ segment length) / weight, compared by exact cross-multiplication (ties: lower index). The split is a pure function of the work list and the weights.
+- **Reduction** (`reduce_exact`). The host adds the partitions' raw sums element by element with checked i64 adds (`RenderError::Overflow { k }`, never a wrap). Every block passes the §2 headroom proof before it renders, so no partial or total sum can overflow: the check is a guard. Integer addition makes the order irrelevant, so the result equals the unsplit render bit for bit.
+- **One finalization.** The reduced sum is finalized once: on the host, or uploaded to the designated device. Noise, the LO, IQ imbalance, decimation, AGC, the ADC and conversion run exactly once per stream and block, with the stream's single `ReceiverChannelState` (§5.4).
+
+### 24.3 Memory (`plan_memory`)
+
+Per physical GPU, from its reported memory (or 4 GiB, the T1000 minimum target, when it reports none):
+
+- usable = (reported − 256 MiB reserve) × (1 − 0.15 headroom);
+- transient = 64 B × the longest block it renders × render workers (the accumulator, finalization buffers and IQ windows of each concurrent render call);
+- resident = 16 B × block length summed over the streams it finalizes (sums held until the ordered stage).
+
+The run's in-flight window (§19.1) is capped at ⌊(usable − transient) / resident⌋ blocks, the smallest over the GPUs, and recorded as `backend.max_inflight_blocks`. A GPU with nothing resident does not bound the window. A GPU that cannot hold the transients and two blocks of resident sums refuses the run (`RunError::Budget`, before any output exists) and says how to fix it: a shorter `render.block`, fewer `--threads` or fewer channels on it.
+
+### 24.4 Transfers and topology
+
+`transfers` lists what crosses each GPU's declared PCIe links for every assignment (16 B = two i64 per complex sample):
+
+| Kind | When | Host → device | Device → host |
+| --- | --- | --- | --- |
+| `output` | whole stream finalized on its GPU | LO phases, 8 B per render sample when the chain has an LO | the output (sc16: 4 B, cf32: 8 B per output sample) |
+| `sums` | whole stream rendered on one device, finalized elsewhere | – | 16 B per render sample |
+| `partition` | each GPU part of a split stream | – | 16 B per render sample |
+| `finalize` | the GPU finalizing a reduced or foreign sum | 16 B per render sample + LO phases | the output |
+
+At 100 MS/s a full-channel sc16 output is 400 MB/s and each i64 partition 1.6 GB/s.
+
+- **`[[devices]]`** (optional): `name` (`cpu` or `cuda:N`, each once), `resources` (the PCIe links its transfers cross: `kind = "pcie"` entries; the CPU names none) and `path_rate` (measured path-samples/s, > 0). It names no device to open: `--backend` does that, and a declaration is matched by id or physical device.
+- **`[[resources]] via`** names the shared resource behind a resource: a GPU link behind its root port, a NIC behind the root it hangs from. Traffic through a resource also loads every resource on its `via` chain. Lint rejects an unknown `via` and a chain that leads back to itself.
+- The budget (§8) adds the device transfers to the sinks' traffic on every resource they cross, `via` chains included: payload, framing, ACKs and fan-out copies of the strict, VITA-49 and preview sinks share roots with partitions and outputs. PCIe is full duplex: each direction is checked on its own.
+- **Refusal.** `sim run --realtime` plans the devices it opened and refuses, before opening a sink or creating the output directory, a scenario whose budget with those transfers has an error (`RunError::Budget`, exit 1), for example two GPUs each returning 1.6 GB/s partitions through one undersized root. Offline the overload is a warning with the slow-down. `sim dry-run` plans the scenario's declared devices (`auto`, `owner`; memory unknown, so planned at 4 GiB) and reports the plan ("Devices" section, JSON `devices`) and the transfers ("device transfer" lines, JSON `budget.transfers`).
+
+### 24.5 `sim bench [--out <FILE>] [--no-sinks] [--block <N>] [--repeats <N>] [--sink-blocks <N>]`
+
+Wall-clock measurements: never part of a run, a manifest or a hash.
+
+- **Devices.** The CPU (on `--threads` workers) and every GPU that `--backend` opens, one at a time. Each renders synthetic **dense** blocks (64 whole-block paths: 7 in 8 CW, 1 in 8 an IQ-file window through the Farrow kernel) and **sparse** blocks (512 paths of four 4.5-sample pulses each) of `--block` samples (default 100 000: 1 ms at 100 MS/s). The lists are deterministic (`iqsim_render::synthetic`, SplitMix64 seed 21) and valid. Each is rendered once untimed and checked, then `--repeats` times (default 10) into resident sums and again with the copy to the host. Path-samples are block samples × paths (a sparse figure is dense-equivalent).
+- **Transfers.** For each GPU, the copy rate of one block of raw sums (16 B per sample) to and from the device.
+- **Margins** at the reference (10 MS/s) and target (100 MS/s) rates: render margin = 1 − rate × paths / measured, with the most paths the device carries at that rate; transfer margin = 1 − 16 B × rate / measured, for a partition's D2H and a finalization's H2D, with the most partitions the link carries.
+- **Sinks** (`iqsim_io::bench`, unless `--no-sinks`): each software sink (`sigmf`, `zmq_framed`, `vita49`, `zmq_preview`) at both rates, one sc16 stream in 1 ms blocks over loopback or the temporary directory, `--sink-blocks` blocks (default 500). Reported: payload and sent bytes, ACK bytes and messages, copies, overhead fraction, per-block delivery time and margin to the block period (min/p50/p99/max), late blocks, the unpaced rate and the consumer's loss count. The method is in the module documentation.
+- The report (`--out`) is JSON: version, features, threads, configuration, devices (with per-rate margins) and sinks. A text summary goes to stdout. `docs/performance.md` says how to run it on the 4× T1000 host and what to record.
+
+### 24.6 Equivalence (tested)
+
+Output never depends on the devices, the policy, the weights or the finalizer:
+
+- `iqsim-render/tests/device.rs`: three CPU devices with different thread counts and chunk lengths. Whole, host-finalized, split (2 and 3 parts, unequal weights), split finalized on a device, and rendered on one device but finalized on another. Checked against an unsplit CPU render and the CPU chain over 4 consecutive blocks of varying length (the last one partial) for each of 4 receiver chains (gain, noise, coupled LO, IQ imbalance, decimation by 3, with and without AGC, a 12-bit ADC that clips, ci16 and cf32) on an ideal and a perturbed clock, and antenna ports in ci16 and cf32. Raw sums, output bytes, carried history and clip totals must be equal. Also: emissions are never split, the split balances by weight, reduction overflow is an error, malformed assignments are refused, empty partitions reduce to zero.
+- `iqsim-render-cuda/tests/multi.rs` (`cargo xtask gpu-test`): the same harness with two streams of GPU 0, the CPU and every other GPU, covering two streams of one GPU, GPU + CPU, a CPU sum finalized on a GPU, every device at once, and a second GPU finalizing sums from all of them.
+- `iqsim-runtime/tests/devices.rs`: a scenario (three CW emitters and a pulser; a receiver channel with noise, LO offset, IQ imbalance, decimation, AGC and a clipping ADC, a plain channel and an antenna port; 12 blocks) split over 2 and 3 CPU devices and placed by channel gives the plain run's output hashes, truth hash and deterministic manifest hash, and replays on the plain CPU. GPU-kind test devices check the shared-root refusal, the offline warning path and the memory refusal.
+- `iqsim-cli/tests/backend.rs` (with the feature): `--backend cpu,cuda:0,…` with `--partition split` (host and owner finalization) and `channels`, and `auto` over every GPU, give the CPU run's output and manifest hashes and replay on the CPU.
+
+### 24.7 Manifest
+
+`backend` gains `devices` (`{id, kind, name}` of every device used), `assignments` (`{stream, parts: [[device, weight]], finalizer}`) and `max_inflight_blocks`, each omitted when empty. Like the rest of `backend` they are outside every deterministic hash, so a run on any device set replays on any other. A plain CPU run's manifest is unchanged. The manifest schema stays at 3.

@@ -44,6 +44,7 @@ use iqsim_core::{
 };
 use iqsim_receiver::chain::{ReceiverFront, ReceiverInput};
 use iqsim_receiver::{PortConverter, ReceiverChannelState, Samples};
+use iqsim_render::device::{Assignment, BlockSums, FinalizeError, RenderDevice, render_assigned};
 use iqsim_render::{Backend, CpuBackend};
 
 use crate::link::LinkModel;
@@ -521,8 +522,15 @@ impl<'p> Pipeline<'p> {
         let job = self.reserve_block()?;
         let job = build(&self.renderers, b, job)?;
         let mut trace = Trace::new(None);
-        let reduced = compute(self.plan, &self.renderers, backend, b, job, &mut trace)?;
-        let output = finalize(&mut self.owners, b, reduced)?;
+        let reduced = compute(
+            self.plan,
+            &self.renderers,
+            Renderer::Backend(backend),
+            b,
+            job,
+            &mut trace,
+        )?;
+        let output = finalize(&mut self.owners, b, reduced, None)?;
         self.progress.lock().unwrap().rendered = b + 1;
         Ok(Some(output))
     }
@@ -673,13 +681,66 @@ fn build(renderers: &[Option<Render<'_>>], b: u64, job: Job<'_>) -> Result<Work,
 enum TapInput {
     Receiver(ReceiverInput),
     Port(Samples),
+    /// A complete sum resident on the device that finalizes it, in the ordered stage
+    /// with the channel's state (contracts §24).
+    Device {
+        device: usize,
+        sums: Box<dyn iqsim_render::device::ResidentSums>,
+        take: usize,
+        first: u64,
+    },
 }
 type Computed = Vec<(usize, BlockLog, TapInput)>;
+
+/// The devices a run renders on and each stream's assignment (contracts §24).
+pub struct DeviceSet {
+    /// The devices, in the run's order.
+    pub devices: Vec<Arc<dyn RenderDevice>>,
+    /// Per stream (plan order), its assignment; `None` for a stream that is not
+    /// rendered.
+    pub assignments: Vec<Option<Assignment>>,
+    /// The in-flight window every device's memory allows.
+    pub max_inflight: usize,
+}
+
+impl std::fmt::Debug for DeviceSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceSet")
+            .field(
+                "devices",
+                &self
+                    .devices
+                    .iter()
+                    .map(|d| d.desc().id.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .field("assignments", &self.assignments)
+            .field("max_inflight", &self.max_inflight)
+            .finish()
+    }
+}
+
+/// What renders the run's work lists.
+#[derive(Clone, Copy)]
+pub(crate) enum Renderer<'a> {
+    /// One synchronous backend, called by every worker; finalization on the host.
+    Backend(&'a (dyn Backend + Sync)),
+    /// Several devices with per-stream assignments.
+    Devices(&'a DeviceSet),
+}
+
+fn finalize_err(e: FinalizeError) -> RunError {
+    match e {
+        FinalizeError::Render(e) => RunError::Render(e),
+        FinalizeError::Chain(e) => RunError::Chain(e),
+        FinalizeError::Port(e) => RunError::Port(e),
+    }
+}
 
 fn compute(
     plan: &RunPlan,
     renderers: &[Option<Render<'_>>],
-    backend: &dyn Backend,
+    renderer: Renderer<'_>,
     b: u64,
     job: Work,
     trace: &mut Trace,
@@ -688,19 +749,51 @@ fn compute(
     for (i, work, log) in job {
         let render = renderers[i].as_ref().expect("active stream");
         let s = &plan.streams[i];
-        // One CPU partition covers all paths. Backend::render checks every
-        // i64 add directly into the global sum. No per-partition conversion.
-        let mut acc = vec![0_i64; 2 * work.len as usize];
-        backend.render(&work, &mut acc)?;
-        trace.render();
         let first = b * s.resolved.block_len;
         let take = (s.resolved.sample_count - first).min(s.resolved.block_len);
-        acc.truncate(2 * take as usize);
-        let input = match &render.front {
-            Some(front) => {
+        let sums = match renderer {
+            Renderer::Backend(backend) => {
+                // One CPU partition covers all paths. Backend::render checks every
+                // i64 add directly into the global sum. No per-partition conversion.
+                let mut acc = vec![0_i64; 2 * work.len as usize];
+                backend.render(&work, &mut acc)?;
+                BlockSums::Host(acc)
+            }
+            Renderer::Devices(set) => {
+                let a = set.assignments[i]
+                    .as_ref()
+                    .ok_or_else(|| RunError::Io(format!("stream {i} has no device assignment")))?;
+                // Partitions return raw sums; the exact reduction precedes the one
+                // finalization below (contracts §24).
+                render_assigned(&set.devices, a, &work)?
+            }
+        };
+        trace.render();
+        let input = match (sums, &render.front) {
+            (BlockSums::Host(mut acc), Some(front)) => {
+                acc.truncate(2 * take as usize);
                 TapInput::Receiver(front.prepare(b, SampleIndex::new(first), &acc, &s.clock)?)
             }
-            None => TapInput::Port(render.port.convert(&acc)?),
+            (BlockSums::Host(mut acc), None) => {
+                acc.truncate(2 * take as usize);
+                TapInput::Port(render.port.convert(&acc)?)
+            }
+            (BlockSums::Resident { device, sums }, None) => {
+                let Renderer::Devices(set) = renderer else {
+                    unreachable!("a backend returns host sums")
+                };
+                TapInput::Port(
+                    set.devices[device]
+                        .finalize_port(&*sums, take as usize, s.format)
+                        .map_err(finalize_err)?,
+                )
+            }
+            (BlockSums::Resident { device, sums }, Some(_)) => TapInput::Device {
+                device,
+                sums,
+                take: take as usize,
+                first,
+            },
         };
         trace.receiver();
         out.push((i, log, input));
@@ -712,6 +805,7 @@ fn finalize(
     owners: &mut [Option<Owner>],
     b: u64,
     computed: Computed,
+    devices: Option<(&DeviceSet, &RunPlan)>,
 ) -> Result<Vec<(usize, Samples)>, RunError> {
     let mut out = Vec::with_capacity(computed.len());
     for (i, log, input) in computed {
@@ -751,6 +845,28 @@ fn finalize(
                     .samples
             }
             TapInput::Port(samples) => samples,
+            TapInput::Device {
+                device,
+                sums,
+                take,
+                first,
+            } => {
+                let (set, plan) = devices.ok_or_else(|| {
+                    RunError::Io("device sums reached a finalizer without devices".into())
+                })?;
+                let chain = owner.chain.as_mut().expect("receiver owner");
+                set.devices[device]
+                    .finalize_receiver(
+                        &*sums,
+                        take,
+                        chain,
+                        b,
+                        SampleIndex::new(first),
+                        &plan.streams[i].clock,
+                    )
+                    .map_err(finalize_err)?
+                    .samples
+            }
         };
         out.push((i, samples));
     }

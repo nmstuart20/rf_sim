@@ -26,8 +26,15 @@
 //!   60-byte context packet per context interval touched. No traffic comes back.
 //! - **Preview:** one PUB message per block and stream to one subscriber (more
 //!   subscribers are more copies, which the publisher cannot know).
-//! - **Emitter partitions:** 16 bytes (two i64) per complex sample per partition,
-//!   from the devices to the host (inbound).
+//! - **Device transfers** (multi-device rendering, contracts §24): per device and
+//!   stream, what crosses the device's PCIe link: 16 bytes (two i64) per complex
+//!   sample per emitter partition or host-finalized channel (device to host), the
+//!   finalized output of a channel finalized on its GPU (device to host), and the
+//!   reduced sum plus LO phases sent to a designated finalizing device (host to
+//!   device).
+//! - **Topology:** a resource's `via` names the shared resource behind it (a GPU
+//!   link's root port, a NIC's PCIe root). Everything charged to a resource is also
+//!   charged to every resource up its `via` chain.
 //!
 //! A NIC or PCIe link is full duplex: each direction is checked against the usable
 //! rate. A disk or USB controller is checked on the sum of both directions. The
@@ -210,7 +217,8 @@ impl SinkTraffic {
     }
 }
 
-/// Emitter-partition transfers along one resource (multi-GPU rendering, prompt 21).
+/// Emitter-partition transfers along one resource (multi-GPU rendering): the
+/// partition-only form of [`DeviceTraffic`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartitionTraffic {
     /// The PCIe link or root they cross.
@@ -231,6 +239,70 @@ impl PartitionTraffic {
             * u128::from(self.partitions)
             * 8;
         bytes as f64 / self.rate.1 as f64
+    }
+}
+
+/// What a host–device transfer carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferKind {
+    /// An emitter partition's raw i64 sums (device to host).
+    Partition,
+    /// A complete channel's raw i64 sums, finalized on the host (device to host).
+    Sums,
+    /// Finalized sc16/cf32 output of a channel finalized on its GPU (device to host).
+    Output,
+    /// A reduced sum and LO phases sent to the finalizing device (host to device).
+    Finalize,
+}
+
+impl TransferKind {
+    /// `partition`, `sums`, `output`, `finalize`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Partition => "partition",
+            Self::Sums => "sums",
+            Self::Output => "output",
+            Self::Finalize => "finalize",
+        }
+    }
+}
+
+/// Host–device transfers of one device for one stream, along the PCIe link it
+/// crosses (contracts §24). The budget also charges every resource up the link's
+/// `via` chain.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceTraffic {
+    /// The PCIe link the device's transfers cross.
+    pub resource: String,
+    /// The device (`cuda:0`).
+    pub device: String,
+    /// The render target (stream id).
+    pub stream: String,
+    /// What the transfer carries.
+    pub kind: TransferKind,
+    /// Host to device, b/s.
+    pub out_bps: f64,
+    /// Device to host, b/s.
+    pub in_bps: f64,
+}
+
+impl DeviceTraffic {
+    /// `cuda:0 partition rx.ch0`.
+    pub fn label(&self) -> String {
+        format!("{} {} {}", self.device, self.kind.name(), self.stream)
+    }
+}
+
+impl From<PartitionTraffic> for DeviceTraffic {
+    fn from(p: PartitionTraffic) -> Self {
+        Self {
+            resource: p.resource.clone(),
+            device: format!("partitions ×{}", p.partitions),
+            stream: p.stream.clone(),
+            kind: TransferKind::Partition,
+            out_bps: 0.0,
+            in_bps: p.bps(),
+        }
     }
 }
 
@@ -268,7 +340,7 @@ pub struct ResourceLoad {
     pub out_bps: f64,
     /// Inbound to the host, b/s.
     pub in_bps: f64,
-    /// Per contributor (sink name or `partition <stream>`): (out, in), b/s.
+    /// Per contributor (sink name or a device transfer's label): (out, in), b/s.
     pub contributions: Vec<(String, f64, f64)>,
     /// The outcome.
     pub status: ResourceStatus,
@@ -297,8 +369,8 @@ pub struct Budget {
     pub sinks: Vec<SinkTraffic>,
     /// Every resource, in scenario order.
     pub resources: Vec<ResourceLoad>,
-    /// Emitter-partition transfers (empty until multi-GPU rendering, prompt 21).
-    pub partitions: Vec<PartitionTraffic>,
+    /// Host–device transfers of multi-device rendering (empty on the CPU backend).
+    pub transfers: Vec<DeviceTraffic>,
 }
 
 impl Budget {
@@ -397,12 +469,31 @@ pub fn budget(scenario: &Scenario, realtime: bool) -> Budget {
     budget_with(scenario, realtime, Vec::new())
 }
 
-/// [`budget`] with emitter-partition transfers (prompt 21 supplies them).
-pub fn budget_with(
-    scenario: &Scenario,
-    realtime: bool,
-    partitions: Vec<PartitionTraffic>,
-) -> Budget {
+/// Every resource from `names` up their `via` chains, each once, in the order
+/// reached. Unknown names are kept (the diagnostics report them); a cycle (a lint
+/// error) stops at the first repeat.
+pub fn crossed(scenario: &Scenario, names: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for &n in names {
+        let mut at = Some(n);
+        while let Some(name) = at {
+            if out.iter().any(|x| x == name) {
+                break;
+            }
+            out.push(name.to_owned());
+            at = scenario
+                .resources
+                .iter()
+                .find(|r| r.name.as_str() == name)
+                .and_then(|r| r.via.as_ref())
+                .map(|v| v.as_str());
+        }
+    }
+    out
+}
+
+/// [`budget`] with the host–device transfers of a multi-device partition plan.
+pub fn budget_with(scenario: &Scenario, realtime: bool, transfers: Vec<DeviceTraffic>) -> Budget {
     let block_ps = scenario
         .render
         .as_ref()
@@ -519,12 +610,8 @@ pub fn budget_with(
         if copies > 1 {
             notes.push(format!("fan-out: {copies} consumers, one copy each"));
         }
-        let mut resources: Vec<String> = Vec::new();
-        for r in &k.resources {
-            if !resources.iter().any(|x| x == r.as_str()) {
-                resources.push(r.as_str().to_owned());
-            }
-        }
+        let declared: Vec<&str> = k.resources.iter().map(|r| r.as_str()).collect();
+        let resources = crossed(scenario, &declared);
         sinks.push(SinkTraffic {
             index,
             name: k.name.as_str().to_owned(),
@@ -551,15 +638,15 @@ pub fn budget_with(
                     contributions.push((k.name.clone(), k.out_bps, k.in_bps));
                 }
             }
-            for p in &partitions {
-                if p.resource == r.name.as_str() {
-                    // Raw partition sums travel from the GPUs to the host, against
-                    // the direction of sink traffic (host to NIC or radio).
-                    contributions.push((
-                        format!("partition {} ×{}", p.stream, p.partitions),
-                        0.0,
-                        p.bps(),
-                    ));
+            for t in &transfers {
+                if crossed(scenario, &[t.resource.as_str()])
+                    .iter()
+                    .any(|x| x == r.name.as_str())
+                {
+                    // Raw sums and finalized output travel from the GPUs to the host
+                    // (against sink traffic, host to NIC or radio); a designated
+                    // finalizer receives the reduced sum from the host.
+                    contributions.push((t.label(), t.out_bps, t.in_bps));
                 }
             }
             let out_bps = contributions.iter().map(|c| c.1).sum();
@@ -602,7 +689,7 @@ pub fn budget_with(
         block_s,
         sinks,
         resources,
-        partitions,
+        transfers,
     }
 }
 
@@ -704,25 +791,35 @@ pub fn diagnostics(b: &Budget, scenario: &Scenario) -> Vec<Diagnostic> {
             );
         }
     }
-    // Partition transfers over a resource the scenario does not declare.
-    for p in &b.partitions {
-        if !b.resources.iter().any(|r| r.name == p.resource) {
+    // Device transfers over a resource the scenario does not declare.
+    let mut reported: Vec<&str> = Vec::new();
+    for t in &b.transfers {
+        if !b.resources.iter().any(|r| r.name == t.resource)
+            && !reported.contains(&t.resource.as_str())
+        {
+            reported.push(&t.resource);
+            let total: f64 = b
+                .transfers
+                .iter()
+                .filter(|x| x.resource == t.resource)
+                .map(|x| x.out_bps.max(x.in_bps))
+                .sum();
             out.push(
                 Diagnostic {
                     span: None,
                     ..Diagnostic::warning(
                         0..0,
                         format!(
-                            "emitter partitions of {} ({}) cross resource \"{}\", which the scenario does not declare (unverified)",
-                            p.stream,
-                            format_bps(p.bps()),
-                            p.resource
+                            "device transfers ({}, {}) cross resource \"{}\", which the scenario does not declare (unverified)",
+                            t.label(),
+                            format_bps(total),
+                            t.resource
                         ),
                     )
                 }
                 .with_help(format!(
                     "declare [[resources]] name = \"{}\", kind = \"pcie\" with its measured capacity (for example from `lspci -vv` link speed and width)",
-                    p.resource
+                    t.resource
                 )),
             );
         }
@@ -971,17 +1068,17 @@ impl Budget {
             out.push('\n');
             out.push_str(&table(&rows));
         }
-        if self.partitions.is_empty() {
+        if self.transfers.is_empty() {
             out.push_str("  emitter partitions: none (CPU backend, one partition per target)\n");
         } else {
-            for p in &self.partitions {
+            for t in &self.transfers {
                 let _ = writeln!(
                     out,
-                    "  emitter partitions: {} × {} on {}: {}",
-                    p.partitions,
-                    p.stream,
-                    p.resource,
-                    format_bps(p.bps())
+                    "  device transfer: {} on {}: {} to device, {} to host",
+                    t.label(),
+                    t.resource,
+                    format_bps(t.out_bps),
+                    format_bps(t.in_bps)
                 );
             }
         }

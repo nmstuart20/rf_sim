@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 
 use iqsim_runtime::RunOptions;
+use iqsim_runtime::partition::{FinalizePolicy, PartitionPolicy};
 
 /// Why `--backend` was refused.
 pub enum Refusal {
@@ -15,70 +16,128 @@ pub enum Refusal {
     Unavailable(String),
 }
 
-/// Takes `--backend <B>` out of `args` and sets `options.backend` (logging a fallback).
-pub fn take_backend(args: &mut Vec<OsString>, options: &mut RunOptions) -> Result<(), Refusal> {
+/// Takes the value of option `name` out of `args` (at most once).
+fn take_value(
+    args: &mut Vec<OsString>,
+    name: &str,
+    expect: &str,
+) -> Result<Option<String>, Refusal> {
     let mut choice = None;
-    while let Some(i) = args.iter().position(|a| a == "--backend") {
+    while let Some(i) = args.iter().position(|a| a == name) {
         let value = args
             .get(i + 1)
             .and_then(|v| v.to_str())
-            .ok_or_else(|| Refusal::Usage("--backend needs auto, cpu, cuda or cuda:N".into()))?
+            .ok_or_else(|| Refusal::Usage(format!("{name} needs {expect}")))?
             .to_owned();
         if choice.replace(value).is_some() {
-            return Err(Refusal::Usage("--backend given twice".into()));
+            return Err(Refusal::Usage(format!("{name} given twice")));
         }
         args.drain(i..i + 2);
     }
-    options.backend = select(choice.as_deref().unwrap_or("auto"))?;
+    Ok(choice)
+}
+
+/// Takes `--backend <B>`, `--partition <P>` and `--finalize <F>` out of `args` and
+/// sets `options.backend` (logging the devices or a fallback).
+pub fn take_backend(args: &mut Vec<OsString>, options: &mut RunOptions) -> Result<(), Refusal> {
+    let choice = take_value(
+        args,
+        "--backend",
+        "auto, or a comma-separated list of cpu, cuda and cuda:N",
+    )?;
+    let partition: PartitionPolicy = take_value(args, "--partition", "auto, channels or split")?
+        .as_deref()
+        .unwrap_or("auto")
+        .parse()
+        .map_err(Refusal::Usage)?;
+    let finalize: FinalizePolicy = take_value(args, "--finalize", "owner or host")?
+        .as_deref()
+        .unwrap_or("owner")
+        .parse()
+        .map_err(Refusal::Usage)?;
+    options.backend = select(choice.as_deref().unwrap_or("auto"), partition, finalize)?;
     Ok(())
 }
 
 #[cfg(feature = "cuda")]
-fn select(choice: &str) -> Result<Option<iqsim_runtime::RunBackend>, Refusal> {
-    use iqsim_render_cuda::BackendRequest;
-    let request: BackendRequest = choice.parse().map_err(Refusal::Usage)?;
-    if request == BackendRequest::Cpu {
+fn select(
+    choice: &str,
+    partition: PartitionPolicy,
+    finalize: FinalizePolicy,
+) -> Result<Option<iqsim_runtime::RunBackend>, Refusal> {
+    let request = iqsim_render_cuda::parse_devices(choice).map_err(Refusal::Usage)?;
+    if request.as_deref() == Some(&[iqsim_render_cuda::DeviceRequest::Cpu][..]) {
         return Ok(None);
     }
-    let s = iqsim_render_cuda::select(request)
+    let s = iqsim_render_cuda::open_devices(request.as_deref())
         .map_err(|e| Refusal::Unavailable(format!("--backend {choice}: {e}")))?;
     let fallback = s.fallback.as_ref().map(ToString::to_string);
-    match (&s.device, &fallback) {
-        (Some(d), _) => eprintln!("sim: rendering on CUDA {}", d.describe()),
-        (None, Some(why)) => eprintln!("sim: CUDA unavailable ({why}); using the CPU backend"),
-        (None, None) => {}
+    let gpus: Vec<&iqsim_render_cuda::DeviceInfo> = s.infos.iter().flatten().collect();
+    match (&gpus[..], &fallback) {
+        ([], Some(why)) => eprintln!("sim: CUDA unavailable ({why}); using the CPU backend"),
+        ([], None) => {}
+        _ => {
+            for d in &s.devices {
+                match d.desc().kind.name() {
+                    "gpu" => eprintln!("sim: rendering on CUDA {}", d.desc().name),
+                    _ => eprintln!("sim: rendering on the CPU backend"),
+                }
+            }
+        }
     }
     Ok(Some(iqsim_runtime::RunBackend {
-        backend: s.backend,
-        name: s.name.to_owned(),
-        device: s
-            .device
-            .as_ref()
-            .map(iqsim_render_cuda::DeviceInfo::describe),
+        name: if gpus.is_empty() { "cpu" } else { "cuda" }.to_owned(),
+        device: match &gpus[..] {
+            [one] if s.devices.len() == 1 => Some(one.describe()),
+            _ => None,
+        },
+        devices: s.devices,
         fallback,
+        partition,
+        finalize,
     }))
 }
 
 #[cfg(not(feature = "cuda"))]
-fn select(choice: &str) -> Result<Option<iqsim_runtime::RunBackend>, Refusal> {
-    match choice {
-        "auto" | "cpu" => Ok(None),
-        "cuda" => Err(Refusal::Unavailable(
-            "--backend cuda: this sim was built without the cuda feature (sim-cuda has it)".into(),
-        )),
-        other
-            if other
-                .strip_prefix("cuda:")
-                .is_some_and(|n| n.parse::<usize>().is_ok()) =>
-        {
-            Err(Refusal::Unavailable(format!(
-                "--backend {other}: this sim was built without the cuda feature (sim-cuda has it)"
-            )))
+fn select(
+    choice: &str,
+    partition: PartitionPolicy,
+    finalize: FinalizePolicy,
+) -> Result<Option<iqsim_runtime::RunBackend>, Refusal> {
+    let _ = finalize;
+    let mut cpu = false;
+    for item in choice.split(',') {
+        match item {
+            "auto" | "cpu" if !cpu => cpu = true,
+            "auto" | "cpu" => {
+                return Err(Refusal::Usage(format!("backend {item:?} is listed twice")));
+            }
+            "cuda" => {
+                return Err(Refusal::Unavailable(
+                    "--backend cuda: this sim was built without the cuda feature (sim-cuda has it)"
+                        .into(),
+                ));
+            }
+            other
+                if other
+                    .strip_prefix("cuda:")
+                    .is_some_and(|n| n.parse::<usize>().is_ok()) =>
+            {
+                return Err(Refusal::Unavailable(format!(
+                    "--backend {other}: this sim was built without the cuda feature (sim-cuda has it)"
+                )));
+            }
+            other => {
+                return Err(Refusal::Usage(format!(
+                    "unknown backend {other:?}: expected auto, or a comma-separated list of cpu, cuda and cuda:N"
+                )));
+            }
         }
-        other => Err(Refusal::Usage(format!(
-            "unknown backend {other:?}: expected auto, cpu, cuda or cuda:N"
-        ))),
     }
+    if partition == PartitionPolicy::Split {
+        eprintln!("sim: --partition split has one device to split over (the CPU)");
+    }
+    Ok(None)
 }
 
 /// Registers the embedded kernels with the runtime's build identity.
@@ -178,7 +237,7 @@ fn report() -> serde_json::Value {
                 "machine_code": d.has_machine_code(),
                 "describe": d.describe(),
             })).collect::<Vec<_>>(),
-            "default": "cuda:0",
+            "default": if devices.len() > 1 { "every CUDA device (auto)" } else { "cuda:0" },
         }),
         Ok(_) => json!({
             "cuda_build": build,

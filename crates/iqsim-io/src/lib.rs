@@ -14,6 +14,8 @@
 
 #![forbid(unsafe_code)]
 
+/// Paced delivery and unpaced throughput measurements for the four software sinks.
+pub mod bench;
 mod error;
 pub mod gr_bridge;
 pub mod iq_input;

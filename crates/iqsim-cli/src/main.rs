@@ -55,15 +55,25 @@ Commands:
                                          Strict consumer that forwards one stream to a
                                          GNU Radio ZMQ PULL Source (optionally with tags)
   backend [--json]                       Show the build's CUDA support and the GPUs found
+  bench [--out <FILE>] [--no-sinks]      Measure render throughput per device (synthetic
+    [--block <SAMPLES>] [--repeats <N>]  dense and sparse work), host<->GPU copy rates,
+    [--sink-blocks <N>]                  real-time margins at 10 and 100 MS/s and each
+                                         software sink's delivery; write a JSON report
+                                         (docs/performance.md). Devices: --backend
 
 Options:
   -h, --help       Print help
   -V, --version    Print version
   --threads <N>    Render threads for run and replay (output does not depend on it)
-  --backend <B>    Render backend for run and replay: auto (default; CUDA device 0
-                   when built with cuda and a driver and GPU are found, else the CPU,
-                   logged), cpu, cuda or cuda:N (fail if unavailable). Output does not
-                   depend on it.
+  --backend <B>    Render devices for run, replay and bench: auto (default; every CUDA
+                   device that loads when built with cuda, else the CPU, logged), or a
+                   comma-separated list of cpu, cuda (device 0) and cuda:N (fail if one
+                   is unavailable). Output does not depend on it.
+  --partition <P>  Spread streams over the devices: auto (default; whole channels,
+                   splitting a channel's emitters only when no device can carry it),
+                   channels or split (every stream over every device)
+  --finalize <F>   Where receiver effects run: owner (default; the device holding a
+                   whole channel) or host
 
 Exit status: 0 success (warnings allowed), 1 lint, dry-run, run, replay or receive
              failure, 2 usage error,
@@ -262,6 +272,155 @@ fn take_threads(args: &mut Vec<OsString>) -> Result<iqsim_runtime::RunOptions, S
         args.drain(i..i + 2);
     }
     Ok(options)
+}
+
+/// Takes the number after `name` out of `args`.
+fn take_number(
+    args: &mut Vec<OsString>,
+    name: &str,
+    range: std::ops::RangeInclusive<u64>,
+) -> Result<Option<u64>, String> {
+    let Some(i) = args.iter().position(|a| a == name) else {
+        return Ok(None);
+    };
+    let value = args
+        .get(i + 1)
+        .and_then(|v| v.to_str())
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|n| range.contains(n))
+        .ok_or_else(|| {
+            format!(
+                "{name} needs a number from {} to {}",
+                range.start(),
+                range.end()
+            )
+        })?;
+    args.drain(i..i + 2);
+    Ok(Some(value))
+}
+
+/// `sim bench`: device throughput, transfer rates, margins and sink delivery.
+fn bench(mut args: Vec<OsString>) -> ExitCode {
+    use iqsim_runtime::bench::{BenchConfig, bench_devices, cpu_device, device_json, summary};
+    let options = match take_run_options(&mut args, "bench") {
+        Ok(o) => o,
+        Err(code) => return code,
+    };
+    let mut config = BenchConfig::default();
+    let parsed = (|| -> Result<(Option<OsString>, bool, u64), String> {
+        if let Some(n) = take_number(&mut args, "--block", 1000..=10_000_000)? {
+            config.block_len = n;
+        }
+        if let Some(n) = take_number(&mut args, "--repeats", 1..=10_000)? {
+            config.repeats = n as u32;
+        }
+        let sink_blocks = take_number(&mut args, "--sink-blocks", 10..=1_000_000)?.unwrap_or(500);
+        let sinks = match args.iter().position(|a| a == "--no-sinks") {
+            Some(i) => {
+                args.remove(i);
+                false
+            }
+            None => true,
+        };
+        let out = match args.iter().position(|a| a == "--out") {
+            Some(i) => {
+                let v = args.get(i + 1).cloned().ok_or("--out needs a file")?;
+                args.drain(i..i + 2);
+                Some(v)
+            }
+            None => None,
+        };
+        if let Some(a) = args.first() {
+            return Err(format!("unexpected argument {}", a.to_string_lossy()));
+        }
+        Ok((out, sinks, sink_blocks))
+    })();
+    let (out, sinks, sink_blocks) = match parsed {
+        Ok(p) => p,
+        Err(e) => return usage_error(&format!("bench: {e}")),
+    };
+    // Always the CPU, then every other device the backend option opened.
+    let mut devices = vec![cpu_device(options.threads)];
+    if let Some(b) = &options.backend {
+        devices.extend(
+            b.devices
+                .iter()
+                .filter(|d| d.desc().kind.name() != "cpu")
+                .cloned(),
+        );
+    }
+    let results = match bench_devices(&devices, &config) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("sim bench: error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print!("{}", summary(&results, &config));
+    let mut sink_reports = Vec::new();
+    if sinks {
+        let dir = std::env::temp_dir().join(format!("iqsim-bench-{}", std::process::id()));
+        for (label, rate) in &config.rates {
+            for sink in iqsim_io::bench::BenchSink::ALL {
+                let sink_config = iqsim_io::bench::SinkBenchConfig {
+                    rate_sps: *rate,
+                    streams: 1,
+                    block_len: (*rate / 1000) as usize,
+                    blocks: sink_blocks,
+                    cf32: false,
+                    dir: dir.join(format!("{label}-{}", sink.name())),
+                };
+                let report = match iqsim_io::bench::bench_sink(sink, &sink_config) {
+                    Ok(r) => {
+                        println!(
+                            "sink {:12} {label:9} {:>4} MS/s: {:.0} MB/s sent, overhead {:.2}%, margin p50 {:.3} ms p99 {:.3} ms, {} late, unpaced {:.0} MB/s",
+                            sink.name(),
+                            rate / 1_000_000,
+                            r.sent_bytes as f64 / (sink_blocks as f64 * 1e-3) / 1e6,
+                            100.0 * r.overhead_fraction,
+                            r.margin_ns.p50 / 1e6,
+                            r.margin_ns.p99 / 1e6,
+                            r.late_blocks,
+                            r.unpaced_bytes_per_s / 1e6
+                        );
+                        let mut j = r.to_json();
+                        j["label"] = serde_json::json!(label);
+                        j
+                    }
+                    Err(e) => {
+                        println!("sink {:12} {label:9}: failed: {e}", sink.name());
+                        serde_json::json!({ "sink": sink.name(), "label": label, "rate_sps": rate, "error": e })
+                    }
+                };
+                sink_reports.push(report);
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+    let report = serde_json::json!({
+        "sim_version": env!("CARGO_PKG_VERSION"),
+        "features": FEATURES,
+        "threads": options.threads,
+        "config": {
+            "block_len": config.block_len,
+            "dense_paths": config.dense_paths,
+            "sparse_paths": config.sparse_paths,
+            "repeats": config.repeats,
+            "sink_blocks": if sinks { Some(sink_blocks) } else { None },
+            "rates": config.rates.iter().map(|(l, r)| serde_json::json!({"label": l, "rate_sps": r})).collect::<Vec<_>>(),
+        },
+        "devices": results.iter().map(|r| device_json(r, &config)).collect::<Vec<_>>(),
+        "sinks": sink_reports,
+    });
+    if let Some(path) = out {
+        let text = serde_json::to_string_pretty(&report).expect("JSON serializes");
+        if let Err(e) = fs::write(&path, text + "\n") {
+            eprintln!("sim bench: error: {}: {e}", path.to_string_lossy());
+            return ExitCode::FAILURE;
+        }
+        println!("report: {}", path.to_string_lossy());
+    }
+    ExitCode::SUCCESS
 }
 
 /// Record a scenario using the selected pacer.
@@ -936,6 +1095,7 @@ fn main() -> ExitCode {
         [command, rest @ ..] if command == "bundle" => return bundle(rest.to_vec()),
         [command, rest @ ..] if command == "receive" => return receive(rest.to_vec()),
         [command, rest @ ..] if command == "bridge" => return bridge(rest.to_vec()),
+        [command, rest @ ..] if command == "bench" => return bench(rest.to_vec()),
         [command, rest @ ..] if command == "backend" => {
             return match backend::info(rest) {
                 Ok(text) => {

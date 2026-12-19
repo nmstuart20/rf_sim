@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use iqsim_scenario::budget::{self, PartitionTraffic, ResourceStatus};
+use iqsim_scenario::budget::{self, DeviceTraffic, PartitionTraffic, ResourceStatus, TransferKind};
 use iqsim_scenario::{Diagnostic, Scenario, Severity, advise, lint, parse};
 
 const HEAD: &str = r#"schema_version = 1
@@ -202,12 +202,20 @@ fn partition_transfers_load_pcie_links() {
             partitions: n,
         }]
     };
-    let b = budget::budget_with(&s, true, partitions(4));
+    let b = budget::budget_with(
+        &s,
+        true,
+        partitions(4).into_iter().map(Into::into).collect(),
+    );
     let r = &b.resources[0];
     // 4 partitions × 100 MS/s × 16 B × 8 b = 51.2 Gb/s, under 0.9 × 128 Gb/s.
     assert_eq!(r.out_bps + r.in_bps, 51.2e9);
     assert!(!b.overloaded());
-    let b = budget::budget_with(&s, true, partitions(10));
+    let b = budget::budget_with(
+        &s,
+        true,
+        partitions(10).into_iter().map(Into::into).collect(),
+    );
     assert!(b.overloaded(), "128 Gb/s against 115.2 Gb/s usable");
 }
 
@@ -384,7 +392,7 @@ fn disks_sum_directions_and_pcie_separates_partitions_from_sinks() {
         rate: (100_000_000, 1),
         partitions: 1,
     };
-    let b = budget::budget_with(&s, true, vec![part.clone()]);
+    let b = budget::budget_with(&s, true, vec![part.clone().into()]);
     let r = &b.resources[0];
     // 12.8 Gb/s of sums inbound, about 3.3 Gb/s of sink traffic outbound: the
     // larger direction is checked, not the sum (14.4 Gb/s usable).
@@ -396,10 +404,13 @@ fn disks_sum_directions_and_pcie_separates_partitions_from_sinks() {
     let b = budget::budget_with(
         &s,
         true,
-        vec![PartitionTraffic {
-            resource: "nowhere".to_owned(),
-            ..part
-        }],
+        vec![
+            PartitionTraffic {
+                resource: "nowhere".to_owned(),
+                ..part
+            }
+            .into(),
+        ],
     );
     let d = budget::diagnostics(&b, &s);
     assert!(
@@ -407,4 +418,121 @@ fn disks_sum_directions_and_pcie_separates_partitions_from_sinks() {
             .any(|d| d.message.contains("\"nowhere\"") && d.message.contains("unverified")),
         "{d:?}"
     );
+}
+
+/// Two GPU links behind one root (prompt 21, contracts §24.4): PCIe is full duplex,
+/// so the 25.6 Gb/s of sums returning fits each 4 GB/s link but not the 3 GB/s root
+/// (21.6 Gb/s usable). Each link fits, the
+/// root carries both and the NIC behind it, and is the resource that overloads.
+#[test]
+fn a_shared_root_carries_every_link_and_sink_behind_it() {
+    let body = format!(
+        "{}{}[[resources]]\nname = \"root\"\nkind = \"pcie\"\ncapacity = \"3 GB/s\"\n\
+         [[resources]]\nname = \"g0\"\nkind = \"pcie\"\ncapacity = \"4 GB/s\"\nvia = \"root\"\n\
+         [[resources]]\nname = \"g1\"\nkind = \"pcie\"\ncapacity = \"4 GB/s\"\nvia = \"root\"\n\
+         [[resources]]\nname = \"gbe\"\nkind = \"nic\"\ncapacity = \"10 Gb/s\"\nvia = \"root\"\n\
+         [[devices]]\nname = \"cuda:0\"\nresources = [\"g0\"]\n\
+         [[devices]]\nname = \"cuda:1\"\nresources = [\"g1\"]\npath_rate = 2.5e9\n",
+        channel("c0", "1090 MHz", "100 MS/s", "80 MHz", "\"v\""),
+        vita("v", 4991, "gbe")
+    );
+    let (_, s) = scenario(&body);
+    assert_eq!(s.devices.len(), 2);
+    assert_eq!(
+        s.devices[1].path_rate.as_ref().map(|r| *r.get_ref()),
+        Some(2.5e9)
+    );
+    assert_eq!(budget::crossed(&s, &["g0"]), ["g0", "root"]);
+    assert_eq!(budget::crossed(&s, &["g0", "g1"]), ["g0", "root", "g1"]);
+    // Raw sums of one 100 MS/s partition per GPU: 1.6 GB/s = 12.8 Gb/s each.
+    let sums = |device: &str, resource: &str| DeviceTraffic {
+        resource: resource.into(),
+        device: device.into(),
+        stream: "rx.c0".into(),
+        kind: TransferKind::Partition,
+        out_bps: 0.0,
+        in_bps: 12.8e9,
+    };
+    let one = budget::budget_with(&s, true, vec![sums("cuda:0", "g0")]);
+    assert!(!one.overloaded(), "{:?}", one.resources);
+    let two = budget::budget_with(&s, true, vec![sums("cuda:0", "g0"), sums("cuda:1", "g1")]);
+    let load = |b: &budget::Budget, name: &str| {
+        b.resources.iter().find(|r| r.name == name).unwrap().clone()
+    };
+    // The NIC's 400 MB/s of VITA-49 also crosses the root.
+    let root = load(&two, "root");
+    assert!(root.out_bps > 3.2e9, "{root:?}");
+    assert!((root.in_bps - 25.6e9).abs() < 1.0, "{root:?}");
+    assert!(matches!(root.status, ResourceStatus::Over(_)), "{root:?}");
+    assert!(!matches!(load(&two, "g0").status, ResourceStatus::Over(_)));
+    assert!(two.overloaded());
+    // Real time refuses it: the diagnostic is an error naming the root.
+    let d = budget::diagnostics(&two, &s);
+    assert!(
+        d.iter()
+            .any(|d| d.is_error() && d.message.contains("\"root\"")),
+        "{d:?}"
+    );
+    // Offline only warns.
+    let offline = budget::budget_with(&s, false, vec![sums("cuda:0", "g0"), sums("cuda:1", "g1")]);
+    assert!(
+        budget::diagnostics(&offline, &s)
+            .iter()
+            .all(|d| !d.is_error())
+    );
+}
+
+#[test]
+fn malformed_devices_and_via_chains_are_lint_errors() {
+    let base = format!(
+        "{}[[sinks]]\nname = \"r\"\nkind = \"sigmf\"\n\
+         [[resources]]\nname = \"p\"\nkind = \"pcie\"\ncapacity = \"16 GB/s\"\n\
+         [[resources]]\nname = \"n\"\nkind = \"nic\"\ncapacity = \"1 Gb/s\"\n",
+        channel("c0", "1090 MHz", "10 MS/s", "8 MHz", "\"r\"")
+    );
+    let ok = format!(
+        "{base}[[devices]]\nname = \"cpu\"\n[[devices]]\nname = \"cuda:3\"\nresources = [\"p\"]\n"
+    );
+    assert!(lint(&format!("{HEAD}{ok}")).is_empty());
+    for (extra, expect) in [
+        ("[[devices]]\nname = \"gpu0\"\n", "`cpu` or `cuda:N`"),
+        ("[[devices]]\nname = \"cuda:x\"\n", "`cpu` or `cuda:N`"),
+        (
+            "[[devices]]\nname = \"cuda:0\"\n[[devices]]\nname = \"cuda:0\"\n",
+            "declared twice",
+        ),
+        (
+            "[[devices]]\nname = \"cpu\"\nresources = [\"p\"]\n",
+            "names no resources",
+        ),
+        (
+            "[[devices]]\nname = \"cuda:0\"\nresources = [\"n\"]\n",
+            "not a PCIe link",
+        ),
+        (
+            "[[devices]]\nname = \"cuda:0\"\nresources = [\"q\"]\n",
+            "\"q\"",
+        ),
+        (
+            "[[devices]]\nname = \"cuda:0\"\npath_rate = 0.0\n",
+            "path_rate must be a positive",
+        ),
+        (
+            "[[resources]]\nname = \"a\"\nkind = \"pcie\"\nvia = \"b\"\n[[resources]]\nname = \"b\"\nkind = \"pcie\"\nvia = \"a\"\n",
+            "leads back to itself",
+        ),
+        (
+            "[[resources]]\nname = \"a\"\nkind = \"pcie\"\nvia = \"zz\"\n",
+            "\"zz\"",
+        ),
+    ] {
+        let errors = lint(&format!("{HEAD}{base}{extra}"));
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.is_error() && d.message.contains(expect)),
+            "{extra}: {errors:?}"
+        );
+        assert!(errors.iter().all(|d| d.help.is_some()), "{errors:?}");
+    }
 }

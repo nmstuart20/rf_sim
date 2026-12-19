@@ -132,3 +132,87 @@ fn short_runs_and_huge_bins_report_exact_times() {
     .unwrap();
     assert_eq!(report.bin_s, report.duration_s);
 }
+
+/// Prompt 21 (contracts §24.4): the dry run plans the scenario's `[[devices]]` and
+/// puts their transfers in the resource graph. Whole channels go to devices first;
+/// an undersized root fails the real-time budget, behind the link that fits.
+#[test]
+fn declared_devices_are_planned_and_their_transfers_budgeted() {
+    let topology = |root: &str| {
+        format!(
+            "\n[[resources]]\nname = \"root\"\nkind = \"pcie\"\ncapacity = \"{root}\"\n\
+             [[resources]]\nname = \"g0\"\nkind = \"pcie\"\ncapacity = \"16 GB/s\"\nvia = \"root\"\n\
+             [[resources]]\nname = \"g1\"\nkind = \"pcie\"\ncapacity = \"16 GB/s\"\nvia = \"root\"\n\
+             [[devices]]\nname = \"cuda:0\"\nresources = [\"g0\"]\n\
+             [[devices]]\nname = \"cuda:1\"\nresources = [\"g1\"]\npath_rate = 2e9\n"
+        )
+    };
+    let text = minimal()
+        .replace("10 MS/s", "100 MS/s")
+        .replace("8 MHz", "80 MHz")
+        .replace("run_mode = \"offline\"", "run_mode = \"realtime\"")
+        // Room for two 400 MB/s recordings on the disk: only PCIe is in question.
+        .replace("capacity = \"400 MB/s\"", "capacity = \"4 GB/s\"");
+    let realtime = DryRunOptions {
+        realtime: Some(true),
+        ..DryRunOptions::default()
+    };
+    let report = dry_run(
+        &scenario("devices_fit", &(text.clone() + &topology("16 GB/s"))),
+        realtime,
+    )
+    .unwrap();
+    let plan = report.devices.as_ref().expect("a device plan");
+    assert_eq!(plan.devices.len(), 2);
+    assert_eq!(plan.devices[1].path_rate, 2e9);
+    assert_eq!(plan.assignments.len(), 2);
+    // One whole channel per GPU, each finalized where it renders: only output (and LO
+    // phases, none here) crosses PCIe.
+    let owners: Vec<&str> = plan
+        .assignments
+        .iter()
+        .map(|a| a.finalizer.as_str())
+        .collect();
+    assert!(owners.iter().all(|f| f.starts_with("cuda:")), "{owners:?}");
+    assert!(
+        report
+            .budget
+            .transfers
+            .iter()
+            .all(|t| t.kind.name() == "output")
+    );
+    // 100 MS/s sc16 = 400 MB/s = 3.2 Gb/s back per stream.
+    assert!(report.budget.transfers.iter().all(|t| t.in_bps == 3.2e9));
+    assert!(!report.budget.overloaded());
+    assert!(!report.diagnostics.iter().any(|d| d.is_error()));
+
+    // 6.4 Gb/s of output through a 500 MB/s root (3.6 Gb/s usable): an error.
+    let report = dry_run(
+        &scenario("devices_over", &(text + &topology("500 MB/s"))),
+        realtime,
+    )
+    .unwrap();
+    assert!(report.budget.overloaded());
+    let root = report
+        .budget
+        .resources
+        .iter()
+        .find(|r| r.name == "root")
+        .unwrap();
+    assert_eq!(root.in_bps, 6.4e9);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.is_error() && d.message.contains("\"root\"")),
+        "{:?}",
+        report.diagnostics
+    );
+    // Without [[devices]] there is no plan.
+    let report = dry_run(
+        &scenario("devices_none", &minimal()),
+        DryRunOptions::default(),
+    )
+    .unwrap();
+    assert!(report.devices.is_none());
+}

@@ -18,7 +18,10 @@ use iqsim_receiver::Samples;
 use iqsim_render::{Backend, CpuBackend};
 use serde::Serialize;
 
-use super::{Pipeline, PipelineResult, PipelineStatus, RunError, RunPlan, compute, finalize};
+use super::{
+    DeviceSet, Pipeline, PipelineResult, PipelineStatus, Renderer, RunError, RunPlan, compute,
+    finalize,
+};
 
 /// A consumer block. Only stream indices and IQ leave the render pipeline.
 #[derive(Debug)]
@@ -352,6 +355,30 @@ impl<'p> Scheduler<'p> {
         preview: Option<SyncSender<Arc<OutputBlock>>>,
         backend: &(dyn Backend + Sync),
     ) -> Result<(S::Output, Telemetry), RunError> {
+        self.run_inner(pacer, sink, preview, Renderer::Backend(backend))
+    }
+
+    /// Render on several devices (contracts §24): each stream as its assignment in
+    /// `devices` says, raw partition sums reduced exactly on the host, and one
+    /// finalization per block on the host or the designated device, in channel order.
+    /// The in-flight window is limited to `devices.max_inflight`.
+    pub fn run_with_devices<S: RequiredSink>(
+        &self,
+        pacer: &mut dyn Pacer,
+        sink: S,
+        preview: Option<SyncSender<Arc<OutputBlock>>>,
+        devices: &DeviceSet,
+    ) -> Result<(S::Output, Telemetry), RunError> {
+        self.run_inner(pacer, sink, preview, Renderer::Devices(devices))
+    }
+
+    fn run_inner<S: RequiredSink>(
+        &self,
+        pacer: &mut dyn Pacer,
+        sink: S,
+        preview: Option<SyncSender<Arc<OutputBlock>>>,
+        renderer: Renderer<'_>,
+    ) -> Result<(S::Output, Telemetry), RunError> {
         if self.started.swap(true, Ordering::Relaxed) {
             return Err(RunError::Io("scheduler already started".into()));
         }
@@ -361,7 +388,12 @@ impl<'p> Scheduler<'p> {
         let block_ps = plan.resolved.block_ps;
         let buffer_ps = actor.budget_ps - actor.lookahead_ps;
         // Cap allocation for very short blocks. The time bound always wins.
-        let depth = (buffer_ps / block_ps).min(4096).min(total as i64) as usize;
+        let mut depth = (buffer_ps / block_ps).min(4096).min(total as i64) as usize;
+        if let Renderer::Devices(set) = renderer {
+            // Resident device sums live until their ordered finalization: keep the
+            // window within every device's memory (contracts §24.4).
+            depth = depth.min(set.max_inflight.max(1));
+        }
         let mut telemetry = Telemetry {
             capacity_blocks: depth,
             latency_budget_ps: actor.budget_ps,
@@ -428,7 +460,7 @@ impl<'p> Scheduler<'p> {
                         queues[1].fetch_sub(1, Ordering::Relaxed);
                         trace.end("render queue");
                         let computed = job
-                            .and_then(|job| compute(plan, renderers, backend, b, job, &mut trace));
+                            .and_then(|job| compute(plan, renderers, renderer, b, job, &mut trace));
                         queues[2].fetch_add(1, Ordering::Relaxed);
                         if done.send((b, trace, computed)).is_err() {
                             break;
@@ -478,7 +510,12 @@ impl<'p> Scheduler<'p> {
                     while let Some((mut trace, result)) = waiting.remove(&next) {
                         queues[2].fetch_sub(1, Ordering::Relaxed);
                         trace.end("ordered queue");
-                        let samples = result.and_then(|computed| finalize(owners, next, computed));
+                        let devices = match renderer {
+                            Renderer::Devices(set) => Some((set, plan)),
+                            Renderer::Backend(_) => None,
+                        };
+                        let samples =
+                            result.and_then(|computed| finalize(owners, next, computed, devices));
                         let failed = samples.is_err();
                         if !failed {
                             progress.lock().unwrap().rendered = next + 1;

@@ -14,8 +14,8 @@ pub mod manifest;
 pub mod vita49;
 
 pub use manifest::{
-    AssetKind, AssetMismatch, AssetRecord, AssetRegistry, BackendRecord, BuildIdentity,
-    CudaBuildRecord, EventLogRecord, ExportRecord, MANIFEST_SCHEMA_VERSION, NondeterministicRecord,
-    OutputRecord, RunManifest, ScenarioRecord, TruthRecord, canonical_json, canonical_sha256,
-    sha256_hex,
+    AssetKind, AssetMismatch, AssetRecord, AssetRegistry, AssignmentRecord, BackendRecord,
+    BuildIdentity, CudaBuildRecord, DeviceRecord, EventLogRecord, ExportRecord,
+    MANIFEST_SCHEMA_VERSION, NondeterministicRecord, OutputRecord, RunManifest, ScenarioRecord,
+    TruthRecord, canonical_json, canonical_sha256, sha256_hex,
 };
