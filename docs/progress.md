@@ -1357,3 +1357,40 @@ No new dependencies, internal edges or golden changes. Prompt 16 made a delibera
 **Open questions**
 
 Measure longer command histories and storage sync latency on the deployment host. Determine whether operator switching requires filtered transients for the intended spectral measurements.
+
+## Prompt 16 review follow-up — Group commit and admission duty cap (2026-12-18)
+
+**Measured first**
+
+- Instrumenting admission in the release reference harness showed where the lock time goes: `sync_all` on the journal took 6.4 ms at p50 and up to 16 ms (on macOS it is a full device flush), `Changes::prepare` 0.66 ms at p50 and the write about 17 µs. The sync is required by contracts §4, so the fix had to bound how often it runs and how much of wall time admission can take, not remove it.
+- A flood harness (one command per poll, as fast as admission answered) failed the unmodified reference run with `DeliveryTimeout` at block 86 after 41 commands. Admissions had priority over reservations, so back-to-back commands starved the block producer.
+- The first command after Start held the lock for about 620 ms: it built the cold pulse edge tables under the lock, racing the scheduler's own warm-up. The earlier harness hid this because its first command came after ten delivered blocks.
+
+**Built**
+
+- **Group commit.** `CommandHandler::handle_batch` (contracts, default: one at a time) takes requests already queued. The runtime admits them in lock holds and makes one `sync_all` per hold, before releasing the lock and before any reply, so the §4 ordering is unchanged: durable before an ack, and before any stage advances across an effective time. `Session::append` now only writes and `Session::sync` makes everything written durable, including the final record at sealing. A failed sync turns that hold's acks into errors and poisons the run. A hold stops taking requests after 2 ms; the remainder use later holds.
+- **Duty cap.** The next operator hold waits until the previous hold's duration has passed since it ended (`duty_cap_wait`), so admission takes at most half of wall time and reservations take the lock freely in between.
+- **ZMQ adapter.** Each poll drains up to `MAX_BATCH` = 16 already queued requests without waiting, answers malformed ones immediately and passes the rest to `handle_batch`.
+- **Early table warm-up.** The initial pulse tables (`prepare_tables`, shared with the scheduler) are built before the control socket is polled.
+- **Telemetry.** `admission_lock_ns` is now per lock hold (one sync each). New `journal_syncs`. `admission_ns` stays per command.
+- **Scene invariants.** `debug_assert!`s in `SceneBuilder::set_epoch` (no empty epoch) and before the per-block epoch filter (a continuous epoch without split points must span the whole run). With the empty-interval filter in `Changes::prepare` commented out, the `i64::MAX` regression test now panics on the assertion.
+
+**Results (release, development Mac, reference scenario, eight workers, three runs each)**
+
+- Flood, one request per poll: completes all 1,200 blocks with 93–94 commands; hold p50 5.7 ms, max 10–19 ms; minimum delivery margin 42 ms. The same flood failed before at block 86.
+- Flood, 16 requests per poll: 225 commands in 79–81 syncs; hold p50 7.2 ms, max 12.6 ms; minimum delivery margin 43 ms.
+- Scripted admission harness (100 commands at one per ten delivered blocks): 75 holds for 100 commands; hold p50 5.3–5.4 ms, max 9.8–12.5 ms. The harness now hands every due command to `handle_batch`, as the adapter does with a backlog. Sent one at a time it fell behind schedule (94 of 101 by the end of the run), because a strictly synchronous client is now limited to about one command per two hold durations.
+- Trade-off: wall-clock admission latency per command rose from about 6 ms to 12 ms at p50, because of the duty-cap gap. Effective times are unaffected, since C is already ahead by the latency budget.
+
+**Tests**
+
+- `queued_requests_share_one_sync_and_reply_after_release`: one batch of two admissions, a conflicting id, a malformed request and a status query against a real journal file gets one reply per request, one sync for the hold, both records on disk before either ack, and the lock released during replies.
+- `duty_cap_leaves_the_lock_free_for_as_long_as_it_was_held` covers the wait computation.
+- The CLI test pipelines three commands over a real DEALER socket without waiting, and checks consecutive ingress numbers and that the conflicting-id hold needed no sync.
+- `reference_control_flood` (ignored, release, run alone) runs both flood modes.
+- `cargo xtask ci` passed.
+
+**Open questions**
+
+- Measure `fdatasync`-backed `sync_all` on the RHEL 9 target storage. The 2 ms hold budget and the one-half duty ratio are conservative defaults for this host, not tuned values.
+- The sync-failure path (acks converted to errors) is covered by inspection only; injecting a failing sync would need a test hook in the journal.

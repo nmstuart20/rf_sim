@@ -89,6 +89,61 @@ impl Server {
     }
 }
 
+/// Requests already queued at the ROUTER that one poll hands to the runtime
+/// together, so they can share one durable journal sync.
+pub const MAX_BATCH: usize = 16;
+
+// The client identity a reply needs, recovered from a malformed request when possible.
+fn identity(data: &[u8]) -> (String, String) {
+    let v = serde_json::from_slice::<serde_json::Value>(data).unwrap_or_default();
+    let field = |name: &str| {
+        v[name]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.chars().count() <= 128)
+            .unwrap_or("unknown")
+            .to_owned()
+    };
+    (field("client_session_id"), field("id"))
+}
+
+/// One routed request: peer identity, decoded envelope and the raw frame.
+type Received = (Vec<u8>, Result<Envelope, String>, Vec<u8>);
+
+impl Server {
+    // One routed request: peer identity, then exactly one JSON frame.
+    fn receive(&self, flags: i32) -> Result<Option<Received>, String> {
+        let peer = match self.router.recv_bytes(flags) {
+            Ok(peer) => peer,
+            Err(zmq::Error::EAGAIN) => return Ok(None),
+            Err(e) => return Err(error(e)),
+        };
+        let data = self.router.recv_bytes(0).map_err(error)?;
+        let mut request = decode(&data);
+        while self.router.get_rcvmore().map_err(error)? {
+            self.router.recv_msg(0).map_err(error)?;
+            request = Err("expected one JSON frame".into());
+        }
+        Ok(Some((peer, request, data)))
+    }
+
+    fn send(&self, peer: &[u8], session: &str, id: &str, body: Message) -> bool {
+        let env = Envelope {
+            schema_version: VERSION,
+            client_session_id: session.to_owned(),
+            id: id.to_owned(),
+            body,
+        };
+        let bytes = serde_json::to_vec(&env).expect("typed control reply");
+        match self.router.send_multipart([peer, &bytes], 0) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("control reply {session:?}/{id:?} failed: {e}");
+                false
+            }
+        }
+    }
+}
+
 impl ControlService for Server {
     fn poll(&mut self, handler: &dyn CommandHandler) -> Result<(), String> {
         if self.publisher.is_some() && Instant::now() >= self.next {
@@ -98,48 +153,31 @@ impl ControlService for Server {
         if self.router.poll(zmq::POLLIN, 5).map_err(error)? == 0 {
             return Ok(());
         }
-        let peer = self.router.recv_bytes(0).map_err(error)?;
-        let data = self.router.recv_bytes(0).map_err(error)?;
-        let mut request = decode(&data);
-        while self.router.get_rcvmore().map_err(error)? {
-            self.router.recv_msg(0).map_err(error)?;
-            request = Err("expected one JSON frame".into());
-        }
-        let (session, id) = match &request {
-            Ok(env) => (env.client_session_id.clone(), env.id.clone()),
-            Err(_) => {
-                let v = serde_json::from_slice::<serde_json::Value>(&data).unwrap_or_default();
-                let field = |name: &str| {
-                    v[name]
-                        .as_str()
-                        .filter(|s| !s.is_empty() && s.chars().count() <= 128)
-                        .unwrap_or("unknown")
-                        .to_owned()
-                };
-                (field("client_session_id"), field("id"))
-            }
-        };
-        let mut reply = |body| {
-            let env = Envelope {
-                schema_version: VERSION,
-                client_session_id: session.clone(),
-                id: id.clone(),
-                body,
+        // Drain what is already queued, without waiting for more.
+        let mut peers = Vec::new();
+        let mut requests = Vec::new();
+        let mut flags = 0;
+        while requests.len() < MAX_BATCH {
+            let Some((peer, request, data)) = self.receive(flags)? else {
+                break;
             };
-            let bytes = serde_json::to_vec(&env).expect("typed control reply");
-            match self.router.send_multipart([peer.as_slice(), &bytes], 0) {
-                Ok(()) => true,
-                Err(e) => {
-                    eprintln!("control reply {session:?}/{id:?} failed: {e}");
-                    false
+            flags = zmq::DONTWAIT;
+            match request {
+                Ok(env) => {
+                    peers.push((peer, env.client_session_id.clone(), env.id.clone()));
+                    requests.push(env);
+                }
+                Err(message) => {
+                    let (session, id) = identity(&data);
+                    self.send(&peer, &session, &id, Message::Error { message });
                 }
             }
-        };
-        match request {
-            Ok(req) => handler.handle(req, &mut reply),
-            Err(message) => {
-                reply(Message::Error { message });
-            }
+        }
+        if !requests.is_empty() {
+            handler.handle_batch(requests, &mut |i, body| {
+                let (peer, session, id) = &peers[i];
+                self.send(peer, session, id, body)
+            });
         }
         Ok(())
     }

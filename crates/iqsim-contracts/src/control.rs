@@ -217,6 +217,16 @@ pub trait StatusProvider {
 pub trait CommandHandler: StatusProvider {
     /// Dispatch one request. The callback returns whether delivery was queued.
     fn handle(&self, request: Envelope, reply: &mut dyn FnMut(Message) -> bool);
+
+    /// Dispatch requests that were already queued together, so the runtime can
+    /// make one durable sync cover several admissions. `reply(i, message)`
+    /// answers `requests[i]`; each request gets exactly one reply. The default
+    /// handles them one at a time.
+    fn handle_batch(&self, requests: Vec<Envelope>, reply: &mut dyn FnMut(usize, Message) -> bool) {
+        for (i, request) in requests.into_iter().enumerate() {
+            self.handle(request, &mut |m| reply(i, m));
+        }
+    }
 }
 
 /// One bounded service iteration on the adapter's owning thread.

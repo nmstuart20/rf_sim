@@ -18,7 +18,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const PATH: &str = "run/events.jsonl";
 
@@ -63,6 +63,10 @@ pub(super) struct Session {
     replay: VecDeque<Entry>,
     status: Snapshot,
     admission_lock_ns: Vec<u64>,
+    /// Records written since the last sync.
+    dirty: bool,
+    /// Syncs made for operator requests (group commits).
+    syncs: u64,
     failed: Option<String>,
     pub identity: Option<EventLogRecord>,
 }
@@ -74,17 +78,32 @@ fn invalid() -> RunError {
     RunError::Replay("event-log replay: invalid, inconsistent or incomplete records".into())
 }
 impl Session {
+    // Write a record. It is durable only after the next `sync`, which the
+    // actor performs before releasing the lock or any outcome (group commit).
     fn append(&mut self, record: &Record) -> Result<(), RunError> {
         let mut bytes = serde_json::to_vec(record).expect("typed log");
         bytes.push(b'\n');
         if let Some(f) = &mut self.file {
-            f.write_all(&bytes)
-                .and_then(|()| f.sync_all())
-                .map_err(io)?;
+            f.write_all(&bytes).map_err(io)?;
+            self.dirty = true;
         }
         self.digest.update(bytes);
         self.count += 1;
         Ok(())
+    }
+
+    // One sync covers every record written since the previous one.
+    fn sync(&mut self) -> Result<bool, RunError> {
+        if !self.dirty {
+            return Ok(false);
+        }
+        self.file
+            .as_mut()
+            .expect("dirty journal")
+            .sync_all()
+            .map_err(io)?;
+        self.dirty = false;
+        Ok(true)
     }
 
     pub(super) fn truth(&self) -> Vec<serde_json::Value> {
@@ -196,6 +215,9 @@ impl Pipeline<'_> {
         Ok(lo)
     }
 
+    // Admit or answer one request. Journal records written here become durable
+    // only at the caller's `Session::sync`, which must precede releasing the
+    // actor or the returned outcome.
     fn submit(
         &mut self,
         session: String,
@@ -375,6 +397,7 @@ impl Pipeline<'_> {
             commit_ps,
             final_output,
         })?;
+        s.sync()?;
         s.identity = Some(EventLogRecord {
             path: PATH.into(),
             sha256: hex::encode(s.digest.clone().finalize()),
@@ -475,85 +498,87 @@ impl StatusProvider for Scheduler<'_> {
         self.actor.lock().unwrap().snapshot(publish)
     }
 }
-impl CommandHandler for Scheduler<'_> {
-    fn handle(&self, request: Envelope, reply: &mut dyn FnMut(Message) -> bool) {
-        let start = Instant::now();
-        if request.schema_version != iqsim_contracts::control::VERSION
-            || [&request.id, &request.client_session_id]
-                .iter()
-                .any(|x| !(1..=128).contains(&x.chars().count()))
-        {
-            reply(Message::Error {
-                message: "invalid control version or identity".into(),
-            });
+/// Requests admitted under one lock hold stop being added once the hold has
+/// lasted this long. The rest wait for the next hold, after the duty-cap gap.
+const HOLD_BUDGET: Duration = Duration::from_millis(2);
+
+/// How long the next operator lock hold must wait so that admissions occupy at
+/// most half of wall time: a hold of `h` that ended at `end` is followed by at
+/// least `h` without one (contracts §7). Reservations take the lock freely in
+/// that gap, so a command flood cannot starve the block producer.
+pub(super) fn duty_cap_wait(last: Option<(Instant, Duration)>, now: Instant) -> Duration {
+    last.map_or(Duration::ZERO, |(end, hold)| {
+        (end + hold).saturating_duration_since(now)
+    })
+}
+
+impl Scheduler<'_> {
+    // Warm response tables outside admission. No timing decision from this
+    // speculative pass survives. The actor checks the current timeline again
+    // under its lock, using the same response keys, before numbering the request.
+    fn warm(&self, request: &Envelope) {
+        let Message::Command(command) = &request.body else {
             return;
-        }
-        if self.actor.lock().unwrap().session.is_none() {
-            reply(Message::Error {
-                message: "no active operator session".into(),
-            });
-            return;
-        }
-        // Warm response tables outside admission. No timing decision from this
-        // speculative pass survives. The actor checks the current timeline again
-        // under its lock, using the same response keys, before numbering the request.
-        if let Message::Command(command) = &request.body
-            && matches!(
-                command.action,
-                Action::Set {
-                    parameter: Parameter::FrequencyUhz(_),
-                    ..
-                } | Action::Inject {
-                    noise_rate_hz: Some(_),
-                    ..
-                }
-            )
-        {
-            let actor = self.actor.lock().unwrap();
-            if let Some(s) = &actor.session
-                && s.status.state == "running"
-                && s.lookup(&request.client_session_id, &request.id).is_none()
-            {
-                let plan = actor.plan;
-                let cache = actor.cache.clone();
-                let mut entries = s.entries.clone();
-                let ingress = entries.len() as u64 + 1;
-                entries.push(Entry {
-                    block: actor.next_block,
-                    client_session_id: request.client_session_id.clone(),
-                    id: request.id.clone(),
-                    command: command.clone(),
-                    duplicate: false,
-                    ack: Ack {
-                        ingress,
-                        effective_ps: actor
-                            .boundary
-                            .effective(TruthTime::from_ps(command.requested_ps))
-                            .as_ps(),
-                        rejection: None,
-                        final_output: BTreeMap::new(),
-                    },
-                });
-                drop(actor);
-                let _ = Changes::prepare(
-                    plan,
-                    &cache,
-                    entries
-                        .iter()
-                        .filter(|e| e.ack.rejection.is_none())
-                        .collect(),
-                    ingress,
-                );
+        };
+        if !matches!(
+            command.action,
+            Action::Set {
+                parameter: Parameter::FrequencyUhz(_),
+                ..
+            } | Action::Inject {
+                noise_rate_hz: Some(_),
+                ..
             }
+        ) {
+            return;
         }
-        self.pending.fetch_add(1, Ordering::SeqCst);
-        let mut actor = self.actor.lock().unwrap();
-        let acquired = Instant::now();
-        let is_command = matches!(request.body, Message::Command(_));
-        let response = match request.body {
+        let actor = self.actor.lock().unwrap();
+        let Some(s) = &actor.session else {
+            return;
+        };
+        if s.status.state != "running"
+            || s.lookup(&request.client_session_id, &request.id).is_some()
+        {
+            return;
+        }
+        let plan = actor.plan;
+        let cache = actor.cache.clone();
+        let mut entries = s.entries.clone();
+        let ingress = entries.len() as u64 + 1;
+        entries.push(Entry {
+            block: actor.next_block,
+            client_session_id: request.client_session_id.clone(),
+            id: request.id.clone(),
+            command: command.clone(),
+            duplicate: false,
+            ack: Ack {
+                ingress,
+                effective_ps: actor
+                    .boundary
+                    .effective(TruthTime::from_ps(command.requested_ps))
+                    .as_ps(),
+                rejection: None,
+                final_output: BTreeMap::new(),
+            },
+        });
+        drop(actor);
+        let _ = Changes::prepare(
+            plan,
+            &cache,
+            entries
+                .iter()
+                .filter(|e| e.ack.rejection.is_none())
+                .collect(),
+            ingress,
+        );
+    }
+
+    // Answer one request under the actor lock. Command outcomes are not yet
+    // durable: the caller syncs before releasing the lock or any reply.
+    fn respond(actor: &mut Pipeline<'_>, request: Envelope) -> Message {
+        match request.body {
             Message::Command(command) => {
-                let result = actor.submit(request.client_session_id, request.id, command, None);
-                match result {
+                match actor.submit(request.client_session_id, request.id, command, None) {
                     Ok(response) => response,
                     Err(e) => {
                         actor.session.as_mut().unwrap().failed = Some(e.to_string());
@@ -578,37 +603,110 @@ impl CommandHandler for Scheduler<'_> {
             _ => Message::Error {
                 message: "expected command or status".into(),
             },
-        };
-        if self.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
-            self.admitted.notify_one();
-        }
-        if is_command {
-            let end = Instant::now();
-            self.admissions
-                .lock()
-                .unwrap()
-                .push(super::schedule::ns(end - start));
-            actor
-                .session
-                .as_mut()
-                .unwrap()
-                .admission_lock_ns
-                .push(super::schedule::ns(end - acquired));
-        }
-        // Both the mutex and the reservation priority gate must be released
-        // before calling the transport, which can block until its send deadline.
-        drop(actor);
-        if !reply(response) {
-            self.actor
-                .lock()
-                .unwrap()
-                .session
-                .as_mut()
-                .unwrap()
-                .status
-                .reply_failures += 1;
         }
     }
+}
+
+impl CommandHandler for Scheduler<'_> {
+    fn handle(&self, request: Envelope, reply: &mut dyn FnMut(Message) -> bool) {
+        self.handle_batch(vec![request], &mut |_, m| reply(m));
+    }
+
+    // Group commit: every request admitted in one lock hold shares one journal
+    // sync, made before the hold ends, so no stage can advance across an
+    // effective time and no reply leaves before its record is durable.
+    fn handle_batch(&self, requests: Vec<Envelope>, reply: &mut dyn FnMut(usize, Message) -> bool) {
+        let start = Instant::now();
+        let mut failures = 0;
+        let mut queue = VecDeque::new();
+        let active = self.actor.lock().unwrap().session.is_some();
+        for (i, request) in requests.into_iter().enumerate() {
+            let message = if request.schema_version != iqsim_contracts::control::VERSION
+                || [&request.id, &request.client_session_id]
+                    .iter()
+                    .any(|x| !(1..=128).contains(&x.chars().count()))
+            {
+                "invalid control version or identity"
+            } else if !active {
+                "no active operator session"
+            } else {
+                self.warm(&request);
+                queue.push_back((i, request));
+                continue;
+            };
+            failures += u64::from(!reply(
+                i,
+                Message::Error {
+                    message: message.into(),
+                },
+            ));
+        }
+        while !queue.is_empty() {
+            let last = *self.last_hold.lock().unwrap();
+            let wait = duty_cap_wait(last, Instant::now());
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+            self.pending.fetch_add(1, Ordering::SeqCst);
+            let mut actor = self.actor.lock().unwrap();
+            let acquired = Instant::now();
+            let mut done = Vec::new();
+            let mut commands = 0;
+            while let Some((i, request)) = queue.pop_front() {
+                commands += usize::from(matches!(request.body, Message::Command(_)));
+                done.push((i, Self::respond(&mut actor, request)));
+                if acquired.elapsed() >= HOLD_BUDGET {
+                    break;
+                }
+            }
+            let session = actor.session.as_mut().unwrap();
+            match session.sync() {
+                Ok(synced) => session.syncs += u64::from(synced),
+                Err(e) => {
+                    // Nothing appended in this hold is durable: no ack may leave.
+                    let message = e.to_string();
+                    session.failed = Some(message.clone());
+                    for (_, response) in &mut done {
+                        if matches!(response, Message::Ack(_)) {
+                            *response = Message::Error {
+                                message: message.clone(),
+                            };
+                        }
+                    }
+                }
+            }
+            if self.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
+                self.admitted.notify_one();
+            }
+            let end = Instant::now();
+            if commands > 0 {
+                let total = super::schedule::ns(end - start);
+                self.admissions
+                    .lock()
+                    .unwrap()
+                    .extend(std::iter::repeat_n(total, commands));
+                session_of(&mut actor)
+                    .admission_lock_ns
+                    .push(super::schedule::ns(end - acquired));
+            }
+            *self.last_hold.lock().unwrap() = Some((end, end - acquired));
+            // Both the mutex and the reservation priority gate must be released
+            // before calling the transport, which can block until its send deadline.
+            drop(actor);
+            for (i, response) in done {
+                failures += u64::from(!reply(i, response));
+            }
+        }
+        if failures > 0
+            && let Some(s) = &mut self.actor.lock().unwrap().session
+        {
+            s.status.reply_failures += failures;
+        }
+    }
+}
+
+fn session_of<'a>(actor: &'a mut Pipeline<'_>) -> &'a mut Session {
+    actor.session.as_mut().expect("controlled")
 }
 
 impl Scheduler<'_> {
@@ -622,6 +720,7 @@ impl Scheduler<'_> {
                 .map(|e| e.ack.effective_ps.abs_diff(e.command.requested_ps))
                 .collect();
             metrics.admission_lock_ns.clone_from(&s.admission_lock_ns);
+            metrics.journal_syncs = s.syncs;
             metrics.admission_ns = self.admissions.lock().unwrap().clone();
         }
     }
@@ -660,6 +759,13 @@ impl Scheduler<'_> {
                 Ok(output)
             }
             Control::Live(dir, service) => {
+                // Build the initial pulse tables before polling, so the first
+                // command after Start finds them in the shared cache instead of
+                // building them while holding the commit lock.
+                {
+                    let actor = self.actor.lock().unwrap();
+                    super::prepare_tables(actor.plan, &actor.renderers)?;
+                }
                 let file = File::create_new(dir.join("events.jsonl")).map_err(io)?;
                 File::open(dir).and_then(|f| f.sync_all()).map_err(io)?;
                 let mut session = Session {
@@ -1057,6 +1163,97 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn duty_cap_leaves_the_lock_free_for_as_long_as_it_was_held() {
+        let now = Instant::now();
+        let hold = Duration::from_millis(5);
+        assert_eq!(duty_cap_wait(None, now), Duration::ZERO);
+        assert_eq!(duty_cap_wait(Some((now, hold)), now), hold);
+        let later = now + Duration::from_millis(2);
+        assert_eq!(
+            duty_cap_wait(Some((now, hold)), later),
+            Duration::from_millis(3)
+        );
+        assert_eq!(
+            duty_cap_wait(Some((now, hold)), now + Duration::from_millis(10)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn queued_requests_share_one_sync_and_reply_after_release() {
+        let plan = plan("minimal.toml");
+        let dir = std::env::temp_dir().join(format!("iqsim-control-batch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        let scheduler = Scheduler::new(&plan, 1).unwrap();
+        scheduler.actor.lock().unwrap().session = Some(Session {
+            file: Some(File::create_new(dir.join("events.jsonl")).unwrap()),
+            ..Session::default()
+        });
+        let envelope = |id: &str, body| Envelope {
+            schema_version: 1,
+            client_session_id: "test".into(),
+            id: id.into(),
+            body,
+        };
+        let command = |at, action| {
+            Message::Command(Command {
+                requested_ps: at,
+                action,
+            })
+        };
+        scheduler.handle(envelope("start", command(0, Action::Start {})), &mut |m| {
+            assert!(matches!(m, Message::Ack(_)));
+            true
+        });
+        let requests = vec![
+            envelope("a", command(MS, power(0.5))),
+            envelope("b", command(2 * MS, power(0.25))),
+            envelope("a", command(MS, power(0.75))),
+            envelope("", command(MS, power(0.75))),
+            envelope(
+                "q",
+                Message::Status {
+                    command_id: Some("b".into()),
+                },
+            ),
+        ];
+        let mut replies = BTreeMap::new();
+        scheduler.handle_batch(requests, &mut |i, m| {
+            // Released, and an admission's ack leaves only after its record:
+            // both admissions are in the journal before either is answered.
+            // The malformed request (3) is answered before admission starts.
+            assert_eq!(scheduler.pending.load(Ordering::SeqCst), 0);
+            assert!(scheduler.actor.try_lock().is_ok());
+            if i < 2 {
+                let journal = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+                assert_eq!(journal.lines().count(), 3);
+            }
+            assert!(replies.insert(i, m).is_none(), "one reply per request");
+            true
+        });
+        assert_eq!(replies.len(), 5);
+        let Message::Ack(b) = &replies[&1] else {
+            panic!("{:?}", replies[&1])
+        };
+        assert!(matches!(&replies[&0], Message::Ack(a) if a.ingress == 2));
+        assert_eq!(b.ingress, 3);
+        assert!(
+            matches!(&replies[&2], Message::Error { message } if message.contains("different command"))
+        );
+        assert!(matches!(&replies[&3], Message::Error { message } if message.contains("identity")));
+        assert!(matches!(&replies[&4], Message::Snapshot(s) if s.command.as_ref() == Some(b)));
+        let actor = scheduler.actor.lock().unwrap();
+        let s = actor.session.as_ref().unwrap();
+        // Start, then one hold with one sync for both admissions.
+        assert_eq!(s.syncs, 2);
+        assert_eq!(s.admission_lock_ns.len(), 2);
+        assert!(scheduler.last_hold.lock().unwrap().is_some());
+        drop(actor);
         fs::remove_dir_all(dir).unwrap();
     }
 

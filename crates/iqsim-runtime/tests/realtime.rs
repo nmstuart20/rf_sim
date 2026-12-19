@@ -298,15 +298,21 @@ fn reference_control_admission() {
     };
     // Drive the operator interface from delivered progress so admissions overlap
     // actual rendering and SigMF delivery. Keep the real durable journal.
+    // Like the ROUTER adapter, hand every command already due to the runtime
+    // in one batch rather than one per poll.
     struct Script(u64);
     impl ControlService for Script {
         fn poll(&mut self, handler: &dyn CommandHandler) -> Result<(), String> {
-            let n = self.0;
-            if n > 100 || n > 0 && handler.snapshot(false).delivered_blocks < n * 10 {
+            let due = if self.0 == 0 {
+                1
+            } else {
+                (handler.snapshot(false).delivered_blocks / 10 + 1).min(101)
+            };
+            if self.0 >= due {
                 std::thread::sleep(Duration::from_millis(1));
                 return Ok(());
             }
-            let action = match n {
+            let action = |n: u64| match n {
                 0 => Action::Start {},
                 50 => Action::Set {
                     target: "ssr_n".into(),
@@ -328,25 +334,25 @@ fn reference_control_admission() {
                     parameter: Parameter::Squawk(format!("{n:04o}")),
                 },
             };
-            handler.handle(
-                Envelope {
+            let requests = (self.0..due)
+                .map(|n| Envelope {
                     schema_version: VERSION,
                     client_session_id: "measure".into(),
                     id: n.to_string(),
                     body: Message::Command(Command {
                         requested_ps: 0,
-                        action,
+                        action: action(n),
                     }),
-                },
-                &mut |m| {
-                    assert!(
-                        matches!(&m, Message::Ack(a) if a.rejection.is_none()),
-                        "{m:?}"
-                    );
-                    self.0 += 1;
-                    true
-                },
-            );
+                })
+                .collect();
+            handler.handle_batch(requests, &mut |_, m| {
+                assert!(
+                    matches!(&m, Message::Ack(a) if a.rejection.is_none()),
+                    "{m:?}"
+                );
+                self.0 += 1;
+                true
+            });
             Ok(())
         }
         fn finish(&mut self, _: Snapshot) -> Result<(), String> {
@@ -368,13 +374,121 @@ fn reference_control_admission() {
     let t: serde_json::Value =
         serde_json::from_slice(&fs::read(out.join("run/telemetry.json")).unwrap()).unwrap();
     assert_eq!(t["blocks"].as_array().unwrap().len(), 1200);
-    for key in ["admission_lock_ns", "admission_ns"] {
+    // Per command (wall latency) and per lock hold (one sync each, covering
+    // the commands that were due together).
+    let percentiles = |key: &str, skip: usize| {
         let mut ns: Vec<u64> = serde_json::from_value(t[key].clone()).unwrap();
-        assert_eq!(ns.len(), 101);
-        ns.remove(0); // Exclude Start.
-        eprintln!("{key} retune={} maneuver={}", ns[49], ns[99]);
+        ns.drain(..skip); // Exclude Start.
+        let n = ns.len();
         ns.sort_unstable();
-        eprintln!("{key} p50={} p99={} max={}", ns[49], ns[98], ns[99]);
-    }
+        eprintln!(
+            "{key} n={n} p50={} p99={} max={}",
+            ns[n / 2],
+            ns[(n * 99).div_ceil(100) - 1],
+            ns[n - 1]
+        );
+        n
+    };
+    assert_eq!(percentiles("admission_ns", 1), 100);
+    let holds = percentiles("admission_lock_ns", 1);
+    eprintln!("journal_syncs={}", t["journal_syncs"]);
+    assert!(holds <= 100);
     fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+#[ignore = "host timing measurement, run alone in release mode"]
+fn reference_control_flood() {
+    use iqsim_contracts::control::{
+        Action, Command, CommandHandler, ControlService, Envelope, Message, Parameter, Snapshot,
+        VERSION,
+    };
+    // Commands as fast as admission accepts them, for most of the run: either
+    // one request per poll (a synchronous client) or the adapter's full batch
+    // of queued requests per poll (many clients, or a pipelined one).
+    struct Flood {
+        batch: u64,
+        sent: u64,
+        acks: u64,
+    }
+    impl ControlService for Flood {
+        fn poll(&mut self, handler: &dyn CommandHandler) -> Result<(), String> {
+            let n = if self.sent == 0 {
+                1
+            } else if handler.snapshot(false).delivered_blocks > 1100 {
+                std::thread::sleep(Duration::from_millis(1));
+                return Ok(());
+            } else {
+                self.batch
+            };
+            let requests = (self.sent..self.sent + n)
+                .map(|k| Envelope {
+                    schema_version: VERSION,
+                    client_session_id: "flood".into(),
+                    id: k.to_string(),
+                    body: Message::Command(Command {
+                        requested_ps: 0,
+                        action: if k == 0 {
+                            Action::Start {}
+                        } else {
+                            Action::Set {
+                                target: "ssr_n".into(),
+                                parameter: Parameter::PowerW(900. + (k % 50) as f64),
+                            }
+                        },
+                    }),
+                })
+                .collect();
+            self.sent += n;
+            handler.handle_batch(requests, &mut |_, m| {
+                assert!(
+                    matches!(&m, Message::Ack(a) if a.rejection.is_none()),
+                    "{m:?}"
+                );
+                self.acks += 1;
+                true
+            });
+            Ok(())
+        }
+        fn finish(&mut self, _: Snapshot) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    for batch in [1, 16] {
+        let out = scratch(&format!("flood-{batch}"));
+        let mut flood = Flood {
+            batch,
+            sent: 0,
+            acks: 0,
+        };
+        iqsim_runtime::run_controlled(
+            &example("reference_modeac.toml"),
+            &out,
+            RunOptions { threads: 8 },
+            true,
+            &mut flood,
+        )
+        .unwrap();
+        assert_eq!(flood.acks, flood.sent);
+        let t: serde_json::Value =
+            serde_json::from_slice(&fs::read(out.join("run/telemetry.json")).unwrap()).unwrap();
+        assert_eq!(t["blocks"].as_array().unwrap().len(), 1200);
+        let mut holds: Vec<u64> = serde_json::from_value(t["admission_lock_ns"].clone()).unwrap();
+        holds.sort_unstable();
+        let min_margin = t["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["delivery_margin_ns"].as_u64())
+            .min()
+            .unwrap();
+        eprintln!(
+            "batch {batch}: commands={} syncs={} hold p50={} max={} min delivery margin={min_margin} ns",
+            flood.sent,
+            t["journal_syncs"],
+            holds[holds.len() / 2],
+            holds[holds.len() - 1],
+        );
+        fs::remove_dir_all(out).unwrap();
+    }
 }

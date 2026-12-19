@@ -714,6 +714,10 @@ impl<'c> SceneBuilder<'c> {
         from: TruthTime,
         to: TruthTime,
     ) {
+        // The runtime drops empty intervals before building a scene. An empty
+        // [MAX, MAX) has no finite split points, so the per-block filter below
+        // would skip it and render the path for the whole run.
+        debug_assert!(from < to, "empty emission epoch [{from:?}, {to:?})");
         let link = &mut self.links[index];
         link.epoch = Some((channel, from, to));
         if !matches!(link.wave, LinkWave::Scheduled { .. }) {
@@ -1033,6 +1037,18 @@ impl<'c> SceneBuilder<'c> {
                         error,
                     }
                 })?;
+            // Continuous epochs are cut at their split points. Without any, an
+            // epoch must cover the whole run, or skipping the filter is wrong.
+            debug_assert!(
+                link.epoch.is_none_or(|(_, lo, hi)| {
+                    lo < hi
+                        && (!link.boundaries.is_empty()
+                            || matches!(link.wave, LinkWave::Scheduled { .. })
+                            || (lo == TruthTime::MIN && hi == TruthTime::MAX))
+                }),
+                "continuous epoch {:?} has no split points",
+                link.epoch
+            );
             if let Some((_, lo, hi)) = link.epoch
                 && !link.boundaries.is_empty()
             {

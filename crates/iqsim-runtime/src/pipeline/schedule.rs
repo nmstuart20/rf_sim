@@ -194,9 +194,13 @@ pub struct Telemetry {
     pub preview_publisher_drops: u64,
     /// Wall-clock time to admit each command, including waiting for the actor.
     pub admission_ns: Vec<u64>,
-    /// Time holding the commit mutex for each operator command, excluding
-    /// speculative preparation, lock contention and transport delivery.
+    /// Time holding the commit mutex for each operator lock hold, which covers
+    /// one or more queued requests and one journal sync. Excludes speculative
+    /// preparation, lock contention, duty-cap waits and transport delivery.
     pub admission_lock_ns: Vec<u64>,
+    /// Journal syncs performed for operator requests (one per lock hold that
+    /// appended records), excluding the final sync at sealing.
+    pub journal_syncs: u64,
     /// Requested-to-effective command delay in ps, in ingress order.
     pub command_delay_ps: Vec<u64>,
     /// Per-block measurements, in output order.
@@ -260,6 +264,9 @@ pub struct Scheduler<'p> {
     started: std::sync::atomic::AtomicBool,
     pub(super) pending: AtomicUsize,
     pub(super) admitted: Condvar,
+    /// End and duration of the latest operator lock hold, for the admission
+    /// duty cap (contracts §7).
+    pub(super) last_hold: Mutex<Option<(Instant, Duration)>>,
 }
 
 fn disconnected() -> RunError {
@@ -281,6 +288,7 @@ impl<'p> Scheduler<'p> {
             started: false.into(),
             pending: AtomicUsize::new(0),
             admitted: Condvar::new(),
+            last_hold: Mutex::new(None),
         })
     }
 
@@ -362,6 +370,7 @@ impl<'p> Scheduler<'p> {
             preview_publisher_drops: 0,
             admission_ns: Vec::new(),
             admission_lock_ns: Vec::new(),
+            journal_syncs: 0,
             command_delay_ps: Vec::new(),
             blocks: Vec::new(),
         };
@@ -375,15 +384,7 @@ impl<'p> Scheduler<'p> {
         let progress = Arc::clone(&actor.progress);
         drop(actor);
 
-        for render in renderers.iter().flatten() {
-            for (i, &(index, _)) in plan.channels.iter().enumerate() {
-                let e = &plan.resolved.emitters[index];
-                let edges = super::edge_shapes(e);
-                if let Some(edges) = edges {
-                    render.builder.prepare_edges(i, edges)?;
-                }
-            }
-        }
+        super::prepare_tables(plan, &renderers)?;
 
         let timeout = wall(plan.resolved.delivery_timeout_ps as u128);
         let finalize_timeout = sink.finish_timeout(timeout);

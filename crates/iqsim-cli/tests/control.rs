@@ -119,6 +119,35 @@ fn live_retry_drain_and_verified_replay() {
         800_000_000_000,
         json!({"kind":"disable","target":"radar"}),
     );
+    // Pipeline three requests without waiting. The adapter may hand them to
+    // the runtime together (one journal sync); each still gets its own ack.
+    for (i, watts) in [10.0, 20.0, 30.0].iter().enumerate() {
+        let req = json!({"schema_version":1,"client_session_id":"range","id":format!("p{i}"),
+            "msg_type":"command","payload":{"requested_ps":700_000_000_000_i64,
+            "action":{"kind":"set","target":"radar","parameter":{"power_w":watts}}}});
+        client.send(req.to_string().as_bytes(), 0).unwrap();
+    }
+    let mut pipelined: Vec<(String, u64)> = (0..3)
+        .map(|_| {
+            let r = receive(&client);
+            assert_eq!(r["msg_type"], "ack", "{r}");
+            assert!(r["payload"]["rejection"].is_null(), "{r}");
+            (
+                r["id"].as_str().unwrap().to_owned(),
+                r["payload"]["ingress"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    pipelined.sort();
+    let first = future["ingress"].as_u64().unwrap() + 1;
+    assert_eq!(
+        pipelined,
+        [
+            ("p0".into(), first),
+            ("p1".into(), first + 1),
+            ("p2".into(), first + 2)
+        ]
+    );
     let stop = command("stop", 350_000_000_000, json!({"kind":"stop"}));
     assert!(stop["rejection"].is_null());
     assert!(child.wait().unwrap().success());
@@ -126,11 +155,14 @@ fn live_retry_drain_and_verified_replay() {
         serde_json::from_slice(&fs::read(out.join("run/telemetry.json")).unwrap()).unwrap();
     let holds = timing["admission_lock_ns"].as_array().unwrap();
     let totals = timing["admission_ns"].as_array().unwrap();
-    assert_eq!(holds.len(), 9); // Includes Start, the retry and the conflicting id.
-    assert_eq!(holds.len(), totals.len());
-    for (hold, total) in holds.iter().zip(totals) {
-        assert!(hold.as_u64().unwrap() <= total.as_u64().unwrap());
-    }
+    // One entry per command, including Start, the retry and the conflicting id.
+    assert_eq!(totals.len(), 12);
+    // One hold per admission chunk; pipelined requests may share one.
+    assert!((10..=12).contains(&holds.len()), "{holds:?}");
+    // The conflicting id appends nothing, so its hold needs no sync.
+    assert!(timing["journal_syncs"].as_u64().unwrap() < holds.len() as u64);
+    let longest = |v: &[Value]| v.iter().map(|x| x.as_u64().unwrap()).max().unwrap();
+    assert!(longest(holds) <= longest(totals));
     let file = out.join("run/manifest.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     let truth: Value =

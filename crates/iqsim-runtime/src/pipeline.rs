@@ -607,6 +607,20 @@ type Work = Vec<(usize, iqsim_worklist::BlockWorkList, BlockLog)>;
 
 // Build source windows in block order. Renderers only receive immutable
 // work lists, so they never compete for a reader or a table cache.
+// Prepare scheduled edge tables known at resolution, before pacing starts and
+// before any operator admission can need them under the commit lock. Repeating
+// it is cheap: the tables live in the run's shared response cache.
+fn prepare_tables(plan: &RunPlan, renderers: &[Option<Render<'_>>]) -> Result<(), RunError> {
+    for render in renderers.iter().flatten() {
+        for (i, &(index, _)) in plan.channels.iter().enumerate() {
+            if let Some(edges) = edge_shapes(&plan.resolved.emitters[index]) {
+                render.builder.prepare_edges(i, edges)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn build(renderers: &[Option<Render<'_>>], b: u64, job: Job<'_>) -> Result<Work, RunError> {
     job.into_iter()
         .map(|(i, emissions, builder)| {
