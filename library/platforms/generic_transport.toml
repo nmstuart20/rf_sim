@@ -1,0 +1,36 @@
+schema_version = 1
+description = """Generic narrow-body transport (about 38 m long, 34 m span) as blockage \
+primitives: a 2 m radius fuselage, two wings at the fuselage axis and a fin; shadow \
+loss 20 dB. Body frame x forward, y right, z down, origin on the fuselage axis below \
+the wing root. L-band blades sit just outside the skin on top (top_blade, pointing up) \
+and underneath (bottom_blade, pointing down). Default emitter `xpdr`: a Mode A/C \
+transponder on the bottom blade; the platform's instance is named <platform>_xpdr."""
+
+[platform.airframe]
+fuselage = { radius = "2 m", front = { x = "18 m" }, back = { x = "-20 m" } }
+shadow_loss = "20 dB"
+
+[[platform.airframe.plates]] # right wing
+corners = [{ x = "4 m", y = "1.9 m" }, { x = "-3 m", y = "1.9 m" }, { x = "-7 m", y = "17 m" }, { x = "-5 m", y = "17 m" }]
+
+[[platform.airframe.plates]] # left wing
+corners = [{ x = "4 m", y = "-1.9 m" }, { x = "-3 m", y = "-1.9 m" }, { x = "-7 m", y = "-17 m" }, { x = "-5 m", y = "-17 m" }]
+
+[[platform.airframe.plates]] # fin
+corners = [{ x = "-14 m", z = "-1.9 m" }, { x = "-20 m", z = "-1.9 m" }, { x = "-22 m", z = "-9 m" }, { x = "-18 m", z = "-9 m" }]
+
+[[platform.mounts]]
+name = "top_blade"
+antenna = "l_band_blade"
+lever_arm = { x = "8 m", z = "-2.1 m" }
+orientation = { roll = "180 deg" }
+
+[[platform.mounts]]
+name = "bottom_blade"
+antenna = "l_band_blade"
+lever_arm = { x = "6 m", z = "2.1 m" }
+
+[[platform.emitters]]
+name = "xpdr"
+preset = "mode_ac_transponder"
+mount = "bottom_blade"

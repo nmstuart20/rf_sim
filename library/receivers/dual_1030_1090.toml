@@ -1,0 +1,25 @@
+schema_version = 1
+description = """Two-channel 1030/1090 MHz receiver: `uplink` at 1030 MHz and `downlink` at \
+1090 MHz, each 10 MS/s with an 8 MHz passband, 20 dB front-end gain, 5 dB noise \
+figure, thermal noise, and a 16-bit ADC with a −10 dBm full scale. Ideal clocks. Name \
+each channel's sinks in the scenario."""
+
+[receiver]
+
+[[receiver.channels]]
+name = "uplink"
+center_frequency = "1030 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+front_end = { gain = "20 dB", noise_figure = "5 dB" }
+thermal_noise = true
+adc = { full_scale = "-10 dBm", bits = 16 }
+
+[[receiver.channels]]
+name = "downlink"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+front_end = { gain = "20 dB", noise_figure = "5 dB" }
+thermal_noise = true
+adc = { full_scale = "-10 dBm", bits = 16 }

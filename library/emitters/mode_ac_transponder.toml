@@ -1,0 +1,14 @@
+schema_version = 1
+description = """Mode A/C transponder: 1090 MHz, 54 dBm (250 W) at the antenna input, \
+answering every SSR interrogator with the model's defaults (3 µs reply delay, ±50 ns \
+jitter, −74 dBm MTL, ±1 MHz carrier spread). The squawk defaults to the VFR code 1200; \
+set mode_ac_transponder.squawk per aircraft."""
+
+[emitter]
+frequency = "1090 MHz"
+power = "54 dBm"
+behavior = "mode_ac_transponder"
+waveform = "mode_ac_reply"
+
+[emitter.mode_ac_transponder]
+squawk = "1200"

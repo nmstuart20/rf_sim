@@ -1,0 +1,112 @@
+# Scenario template "terminal_area" (sim new --template terminal_area <DIR>): one
+# terminal-area SSR, a transport and a business jet with Mode A/C transponders, and a
+# two-channel 1030/1090 MHz receiver 10 km south of the radar, all from the starter
+# library. The scan sweeps both aircraft within the 300 ms run.
+#
+# `sim new` copies this file to <DIR>/scenario.toml with the library path below made
+# absolute and the name set to <DIR>'s name. Then:
+#   sim lint <DIR>/scenario.toml
+#   sim run --offline <DIR>/scenario.toml --out <DIR>/out
+#   sim replay <DIR>/out/run/manifest.json
+
+schema_version = 1
+epoch = 2026-06-01T09:00:00Z
+seed = 1
+run_mode = "offline"
+
+[metadata]
+name = "terminal_area"
+description = "One terminal SSR, two aircraft and a 1030/1090 MHz receiver."
+
+[library]
+paths = [".."]
+
+[render]
+duration = "300 ms"
+block = "1 ms"
+
+# The radar: an ssr_site (LVA sum antenna on a 12 m mast, mount "lva").
+[[platforms]]
+name = "radar_site"
+template = "ssr_site"
+position = { lat = 52.0, lon = 0.0, alt = "30 m MSL" }
+
+# The receiver site: an isotropic antenna on a 10 m mast.
+[[platforms]]
+name = "rx_site"
+position = { lat = 51.91, lon = 0.0, alt = "20 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic", lever_arm = { z = "-10 m" } }]
+
+# A transport 30 km from the radar at azimuth 15°, FL150, eastbound. Its template adds
+# an airframe, top and bottom L-band blades and the transponder "airliner_xpdr".
+[[platforms]]
+name = "airliner"
+template = "generic_transport"
+position = { lat = 52.2606, lon = 0.1133, alt = "FL150" }
+
+[platforms.trajectory]
+kind = "maneuvers"
+heading = "90 deg"
+speed = "280 kt"
+
+[[platforms.trajectory.maneuvers]]
+kind = "straight"
+duration = "60 s"
+
+# Override the template transponder's squawk (it keeps its preset and mount).
+[[platforms.emitters]]
+name = "xpdr"
+mode_ac_transponder = { squawk = "3721" }
+
+# A business jet 25 km from the radar at azimuth 30°, FL250, northbound.
+[[platforms]]
+name = "bizjet"
+template = "generic_business_jet"
+position = { lat = 52.1947, lon = 0.1824, alt = "FL250" }
+
+[platforms.trajectory]
+kind = "maneuvers"
+heading = "0 deg"
+speed = "420 kt"
+
+[[platforms.trajectory.maneuvers]]
+kind = "straight"
+duration = "60 s"
+
+[[platforms.emitters]]
+name = "xpdr"
+power = "51 dBm"
+mode_ac_transponder = { squawk = "5132" }
+
+# The interrogator: preset ssr_terminal, its beam starting at azimuth 10°.
+[[emitters]]
+name = "radar"
+platform = "radar_site"
+preset = "ssr_terminal"
+
+[emitters.ssr_interrogator]
+start_azimuth = "10 deg"
+
+# The receiver: profile dual_1030_1090 ("uplink" and "downlink" channels).
+[[receivers]]
+name = "rx"
+platform = "rx_site"
+mount = "mast"
+profile = "dual_1030_1090"
+
+[[receivers.channels]]
+name = "uplink"
+sinks = ["recording"]
+
+[[receivers.channels]]
+name = "downlink"
+sinks = ["recording"]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"
+resources = ["scratch_disk"]
+
+[[resources]]
+name = "scratch_disk"
+kind = "disk"

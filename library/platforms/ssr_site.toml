@@ -1,0 +1,12 @@
+schema_version = 1
+description = """A fixed SSR site: mount `lva` carries the lva_sum antenna 12 m above the \
+site position, looking north at scan angle 0 (antenna z along body x, pitch 90°). Add \
+an interrogator emitter on the platform with preset ssr_terminal or ssr_enroute."""
+
+[platform]
+
+[[platform.mounts]]
+name = "lva"
+antenna = "lva_sum"
+lever_arm = { z = "-12 m" }
+orientation = { pitch = "90 deg" }

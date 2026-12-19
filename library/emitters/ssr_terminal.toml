@@ -1,0 +1,20 @@
+schema_version = 1
+description = """Generic terminal-area SSR interrogator: 1030 MHz, 60 dBm (1 kW), 4.8 s \
+scan (12.5 rpm), 400 Hz PRF with a three-step stagger and ±2 µs jitter, Mode A/C \
+interlace. Its sum pattern is the platform mount `lva` (the ssr_site template), its \
+control pattern lva_control. Set start_azimuth, and usually prf and stagger, per site."""
+
+[emitter]
+mount = "lva"
+frequency = "1030 MHz"
+power = "60 dBm"
+behavior = "ssr_interrogator"
+waveform = "mode_ac_interrogation"
+
+[emitter.ssr_interrogator]
+control_antenna = "lva_control"
+scan_period = "4.8 s"
+prf = "400 Hz"
+stagger = ["0 us", "40 us", "-40 us"]
+jitter = "2 us"
+interlace = ["A", "C"]

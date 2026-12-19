@@ -1,0 +1,39 @@
+schema_version = 1
+description = """Generic business jet (about 18 m long, 17 m span) as blockage \
+primitives: a 1.1 m radius fuselage, low wings, a fin with a T-tail; shadow loss \
+20 dB. Body frame x forward, y right, z down, origin on the fuselage axis at the wing \
+root. L-band blades sit just outside the skin on top (top_blade, pointing up) and \
+underneath (bottom_blade, pointing down). Default emitter `xpdr`: a Mode A/C \
+transponder on the bottom blade; the platform's instance is named <platform>_xpdr."""
+
+[platform.airframe]
+fuselage = { radius = "1.1 m", front = { x = "8.5 m" }, back = { x = "-9.5 m" } }
+shadow_loss = "20 dB"
+
+[[platform.airframe.plates]] # right wing, below the axis
+corners = [{ x = "1.5 m", y = "1 m", z = "0.6 m" }, { x = "-2 m", y = "1 m", z = "0.6 m" }, { x = "-4 m", y = "8.5 m", z = "0.6 m" }, { x = "-2.8 m", y = "8.5 m", z = "0.6 m" }]
+
+[[platform.airframe.plates]] # left wing
+corners = [{ x = "1.5 m", y = "-1 m", z = "0.6 m" }, { x = "-2 m", y = "-1 m", z = "0.6 m" }, { x = "-4 m", y = "-8.5 m", z = "0.6 m" }, { x = "-2.8 m", y = "-8.5 m", z = "0.6 m" }]
+
+[[platform.airframe.plates]] # fin
+corners = [{ x = "-6 m", z = "-1 m" }, { x = "-9.5 m", z = "-1 m" }, { x = "-10.5 m", z = "-4 m" }, { x = "-8.5 m", z = "-4 m" }]
+
+[[platform.airframe.plates]] # T-tail
+corners = [{ x = "-8.5 m", y = "3 m", z = "-4 m" }, { x = "-10.5 m", y = "3 m", z = "-4 m" }, { x = "-10.5 m", y = "-3 m", z = "-4 m" }, { x = "-8.5 m", y = "-3 m", z = "-4 m" }]
+
+[[platform.mounts]]
+name = "top_blade"
+antenna = "l_band_blade"
+lever_arm = { x = "3 m", z = "-1.2 m" }
+orientation = { roll = "180 deg" }
+
+[[platform.mounts]]
+name = "bottom_blade"
+antenna = "l_band_blade"
+lever_arm = { x = "2.5 m", z = "1.2 m" }
+
+[[platform.emitters]]
+name = "xpdr"
+preset = "mode_ac_transponder"
+mount = "bottom_blade"

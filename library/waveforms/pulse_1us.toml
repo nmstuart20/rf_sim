@@ -1,0 +1,7 @@
+schema_version = 1
+description = """A 1 µs pulse with 50 ns rise and fall, for the generic periodic and \
+responder behaviors."""
+
+[waveform]
+kind = "pulse"
+pulse = { width = "1 us", rise = "50 ns", fall = "50 ns" }

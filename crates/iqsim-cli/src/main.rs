@@ -1,7 +1,7 @@
 //! Command-line entry point for the simulator.
 //! Per the plan section "Interfaces" (CLI), this binary will expose scenario
 //! linting, capacity dry runs, execution, and verified replay.
-//! `sim lint`, `sim run` and `sim replay` are implemented; `sim dry-run`
+//! `sim lint`, `sim run`, `sim replay` and `sim new` are implemented; `sim dry-run`
 //! is not yet. `sim receive framed|vita` are the reference consumers of the strict
 //! framed ZMQ and VITA-49 sinks, and `sim bridge gnuradio` adapts a framed stream to
 //! GNU Radio's ZMQ PULL Source (`docs/transport.md`).
@@ -26,6 +26,12 @@ Commands:
   run --realtime <FILE> --out <DIR>      Pace output on the wall clock with hard deadlines
     [--control ENDPOINT [--telemetry ENDPOINT]]  Wait for a native Start command
   replay <MANIFEST>                      Verify a run's inputs, re-render it and compare
+    [--library-bundle <DIR>]             Take library items only from DIR (e.g. the run's
+                                         run/library), verified against the manifest
+  new --template <NAME> <DIR>            Create DIR/scenario.toml from a scenario template
+    [--library <LIBDIR>]...              Look in LIBDIR/scenarios first (then
+                                         $IQSIM_LIBRARY_PATH, then the starter library)
+  new --list [--library <LIBDIR>]...     List the scenario templates found
   receive framed <ENDPOINT> --consumer <NAME> [--out <DIR>] [--timeout <SECONDS>]
                                          Reference strict consumer: READY, check, ACK,
                                          confirm the end of stream; optionally save raw IQ
@@ -54,13 +60,28 @@ fn lint(path: &OsString) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let diagnostics = iqsim_scenario::lint(&source);
-    if diagnostics.is_empty() {
-        println!("{shown}: ok");
-        return ExitCode::SUCCESS;
-    }
+    // Relative library paths are taken from the scenario file's real directory, as
+    // `sim run` does (a symlinked scenario resolves from its target's directory).
+    let real = fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path));
+    let base = real
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let iqsim_scenario::Load { sources, result } = iqsim_scenario::load(
+        &source,
+        &shown,
+        base,
+        &iqsim_scenario::LibrarySearch::Scenario,
+    );
+    let diagnostics = match result {
+        Ok(_) => {
+            println!("{shown}: ok");
+            return ExitCode::SUCCESS;
+        }
+        Err(diagnostics) => diagnostics,
+    };
     for diagnostic in &diagnostics {
-        eprint!("{}", diagnostic.render(&shown, &source));
+        eprint!("{}", sources.render(diagnostic));
     }
     let count = diagnostics.len();
     let plural = if count == 1 { "" } else { "s" };
@@ -190,16 +211,25 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
     }
 }
 
-/// `sim replay <MANIFEST>`.
+/// `sim replay <MANIFEST> [--library-bundle <DIR>]`.
 fn replay(mut args: Vec<OsString>) -> ExitCode {
     let options = match take_threads(&mut args) {
         Ok(o) => o,
         Err(e) => return usage_error(&format!("replay: {e}")),
     };
+    let mut bundle = None;
+    if let Some(i) = args.iter().position(|a| a == "--library-bundle") {
+        let Some(dir) = args.get(i + 1).cloned() else {
+            return usage_error("replay: --library-bundle needs a directory");
+        };
+        bundle = Some(dir);
+        args.drain(i..i + 2);
+    }
     let [manifest] = args.as_slice() else {
         return usage_error("replay: takes exactly one <MANIFEST>");
     };
-    match iqsim_runtime::replay(manifest.as_ref(), options) {
+    let bundle = bundle.as_ref().map(std::path::Path::new);
+    match iqsim_runtime::replay_with(manifest.as_ref(), options, bundle) {
         Ok(r) => {
             println!(
                 "{}: replay ok, {} outputs match (manifest {})",
@@ -214,6 +244,179 @@ fn replay(mut args: Vec<OsString>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Library roots searched for scenario templates: `--library` directories in order,
+/// then `$IQSIM_LIBRARY_PATH` (colon-separated), then the starter library installed
+/// beside the executable (`<bin>/../share/iqsim/library`) or, in a development build,
+/// the workspace's `library/`. Only existing directories are kept.
+fn template_roots(explicit: &[String]) -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let mut roots: Vec<PathBuf> = explicit.iter().map(PathBuf::from).collect();
+    if let Some(var) = env::var_os("IQSIM_LIBRARY_PATH") {
+        roots.extend(env::split_paths(&var).filter(|p| !p.as_os_str().is_empty()));
+    }
+    if let Some(bin) = env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(PathBuf::from))
+    {
+        roots.push(bin.join("../share/iqsim/library"));
+    }
+    roots.push(PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../library"
+    )));
+    let mut seen = Vec::new();
+    for r in roots {
+        if let Ok(c) = fs::canonicalize(&r)
+            && c.is_dir()
+            && !seen.contains(&c)
+        {
+            seen.push(c);
+        }
+    }
+    seen
+}
+
+/// Scenario template names under `roots`, sorted, each with the root that wins it.
+fn list_templates(roots: &[std::path::PathBuf]) -> Vec<(String, std::path::PathBuf)> {
+    let mut found: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for root in roots {
+        let Ok(entries) = fs::read_dir(root.join(iqsim_scenario::SCENARIO_TEMPLATE_DIR)) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.extension().is_some_and(|x| x == "toml")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && !found.iter().any(|(n, _)| n == stem)
+            {
+                found.push((stem.to_owned(), path));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// `sim new --template <NAME> <DIR> [--library <LIBDIR>]...` and `sim new --list`.
+fn new(args: &[OsString]) -> ExitCode {
+    let parsed = match Args::parse(args, &["list"]) {
+        Ok(p) => p,
+        Err(e) => return usage_error(&format!("new: {e}")),
+    };
+    let mut libraries = Vec::new();
+    let mut template = None;
+    let mut list = false;
+    for (name, value) in &parsed.options {
+        match (name.as_str(), value) {
+            ("library", Some(v)) => libraries.push(v.clone()),
+            ("template", Some(v)) if template.is_none() => template = Some(v.clone()),
+            ("list", None) => list = true,
+            _ => return usage_error(&format!("new: unexpected option --{name}")),
+        }
+    }
+    let roots = template_roots(&libraries);
+    let found = list_templates(&roots);
+    if list {
+        if template.is_some() || !parsed.positional.is_empty() {
+            return usage_error("new: --list takes only --library");
+        }
+        for (name, path) in &found {
+            println!("{name}\t{}", path.display());
+        }
+        return ExitCode::SUCCESS;
+    }
+    let (Some(template), [dir]) = (template, parsed.positional.as_slice()) else {
+        return usage_error("new: needs --template <NAME> and one <DIR>");
+    };
+    let Some((_, path)) = found.iter().find(|(n, _)| *n == template) else {
+        let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
+        let searched: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
+        eprintln!(
+            "sim new: error: no scenario template \"{template}\" (searched {}; found: {})",
+            if searched.is_empty() {
+                "nothing".to_owned()
+            } else {
+                searched.join(", ")
+            },
+            if names.is_empty() {
+                "none".to_owned()
+            } else {
+                names.join(", ")
+            }
+        );
+        return ExitCode::FAILURE;
+    };
+    let dir = std::path::Path::new(dir);
+    match fs::read_dir(dir).map(|mut entries| entries.next().is_some()) {
+        Ok(true) => {
+            eprintln!("sim new: error: {} is not empty", dir.display());
+            return ExitCode::FAILURE;
+        }
+        Ok(false) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            eprintln!("sim new: error: {}: {e}", dir.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("sim new: error: {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let template_dir = path.parent().unwrap_or(std::path::Path::new("."));
+    let name = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&template)
+        .to_owned();
+    let scenario = match iqsim_scenario::instantiate_template(&text, template_dir, &name) {
+        Ok(s) => s,
+        Err(d) => {
+            eprint!("{}", d.render(&path.display().to_string(), &text));
+            return ExitCode::FAILURE;
+        }
+    };
+    let out = dir.join("scenario.toml");
+    // The new scenario must lint clean where it will live (its library paths are now
+    // absolute, so the directory need not exist yet).
+    let iqsim_scenario::Load { sources, result } = iqsim_scenario::load(
+        &scenario,
+        &out.display().to_string(),
+        dir,
+        &iqsim_scenario::LibrarySearch::Scenario,
+    );
+    if let Err(diagnostics) = result {
+        for d in &diagnostics {
+            eprint!("{}", sources.render(d));
+        }
+        eprintln!("sim new: error: template \"{template}\" does not lint clean; nothing written");
+        return ExitCode::FAILURE;
+    }
+    // `create_new`: never replace a file, even one that appeared since the check.
+    let written = fs::create_dir_all(dir).and_then(|()| {
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&out)?
+            .write_all(scenario.as_bytes())
+    });
+    if let Err(e) = written {
+        eprintln!("sim new: error: {}: {e}", out.display());
+        return ExitCode::FAILURE;
+    }
+    println!(
+        "{}: created from template {template} ({})",
+        out.display(),
+        path.display()
+    );
+    ExitCode::SUCCESS
 }
 
 /// `--name VALUE` options and positional arguments, in order.
@@ -484,6 +687,7 @@ fn main() -> ExitCode {
         [command, ..] if command == "lint" => return usage_error("lint: takes exactly one <FILE>"),
         [command, rest @ ..] if command == "run" => return run(rest.to_vec()),
         [command, rest @ ..] if command == "replay" => return replay(rest.to_vec()),
+        [command, rest @ ..] if command == "new" => return new(rest),
         [command, rest @ ..] if command == "receive" => return receive(rest.to_vec()),
         [command, rest @ ..] if command == "bridge" => return bridge(rest.to_vec()),
         _ => {

@@ -1,0 +1,10 @@
+schema_version = 1
+description = """Control pattern (P2) of the same large-vertical-aperture SSR antenna as \
+lva_sum: it fills the sum pattern's sidelobes and sits 20 dB below its own peak toward \
+boresight. Interrogator presets name it as their control antenna."""
+
+[antenna]
+kind = "ssr"
+beamwidth = "2.4 deg"
+control_fill = "-20 dB"
+channel = "control"

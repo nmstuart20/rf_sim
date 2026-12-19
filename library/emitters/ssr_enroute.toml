@@ -1,0 +1,20 @@
+schema_version = 1
+description = """Generic en-route SSR interrogator: 1030 MHz, 63 dBm (2 kW), 10 s scan \
+(6 rpm), 250 Hz PRF with a two-step stagger and ±3 µs jitter, Mode A/C interlace. Its \
+sum pattern is the platform mount `lva` (the ssr_site template), its control pattern \
+lva_control. Set start_azimuth, and usually prf and stagger, per site."""
+
+[emitter]
+mount = "lva"
+frequency = "1030 MHz"
+power = "63 dBm"
+behavior = "ssr_interrogator"
+waveform = "mode_ac_interrogation"
+
+[emitter.ssr_interrogator]
+control_antenna = "lva_control"
+scan_period = "10 s"
+prf = "250 Hz"
+stagger = ["0 us", "60 us"]
+jitter = "3 us"
+interlace = ["A", "C"]

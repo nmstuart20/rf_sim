@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer};
 use toml::Spanned;
 
 /// Checks the identifier charset; returns the reason it is invalid.
-fn check(text: &str, allow_path: bool) -> Result<(), String> {
+pub(crate) fn check(text: &str, allow_path: bool) -> Result<(), String> {
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
         return Err("a name cannot be empty".to_owned());

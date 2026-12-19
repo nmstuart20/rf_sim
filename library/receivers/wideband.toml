@@ -1,0 +1,16 @@
+schema_version = 1
+description = """Wideband receiver: one channel `wide` centred on 1060 MHz at 80 MS/s with \
+a 64 MHz passband, so 1030 MHz interrogations and 1090 MHz replies (±30 MHz) share one \
+stream; 20 dB front-end gain, 6 dB noise figure, thermal noise, and a 16-bit ADC with a \
+−10 dBm full scale. Ideal clocks. Name the channel's sinks in the scenario."""
+
+[receiver]
+
+[[receiver.channels]]
+name = "wide"
+center_frequency = "1060 MHz"
+sample_rate = "80 MS/s"
+bandwidth = "64 MHz"
+front_end = { gain = "20 dB", noise_figure = "6 dB" }
+thermal_noise = true
+adc = { full_scale = "-10 dBm", bits = 16 }

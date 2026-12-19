@@ -96,6 +96,95 @@ fn render_one(
     );
 }
 
+/// One file of a [`Sources`] map.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceFile {
+    /// How diagnostics name the file (the path as given or found).
+    pub name: String,
+    /// The file's text.
+    pub text: String,
+    /// Offset of the file's first byte in the shared span space.
+    pub start: usize,
+}
+
+/// The scenario file and every library file read while expanding it (contracts §20),
+/// laid out in one span space: the scenario starts at 0, so its spans are plain byte
+/// offsets, and each later file starts one byte after the previous one ends. A
+/// [`Diagnostic`] span therefore names both the file and the place in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sources {
+    files: Vec<SourceFile>,
+}
+
+impl Sources {
+    /// A map holding only the scenario file.
+    pub fn new(name: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            files: vec![SourceFile {
+                name: name.into(),
+                text: text.into(),
+                start: 0,
+            }],
+        }
+    }
+
+    /// Adds a file and returns the offset of its first byte.
+    pub fn add(&mut self, name: impl Into<String>, text: impl Into<String>) -> usize {
+        let last = self.files.last().expect("the scenario is always present");
+        let start = last.start + last.text.len() + 1;
+        self.files.push(SourceFile {
+            name: name.into(),
+            text: text.into(),
+            start,
+        });
+        start
+    }
+
+    /// Every file, the scenario first.
+    pub fn files(&self) -> &[SourceFile] {
+        &self.files
+    }
+
+    /// The file that contains offset `at` (its end included).
+    pub fn file_at(&self, at: usize) -> &SourceFile {
+        let i = self.files.partition_point(|f| f.start <= at);
+        &self.files[i.saturating_sub(1)]
+    }
+
+    /// File name, 1-based line and column of the start of `d`'s span.
+    pub fn location(&self, d: &Diagnostic) -> Option<(&str, usize, usize)> {
+        let span = d.span.as_ref()?;
+        let f = self.file_at(span.start);
+        let (line, col) = line_col(&f.text, span.start - f.start);
+        Some((&f.name, line, col))
+    }
+
+    /// Renders `d` like [`Diagnostic::render`], each span in the file it falls in. A
+    /// diagnostic without a span names the scenario file.
+    pub fn render(&self, d: &Diagnostic) -> String {
+        let mut out = String::new();
+        let local = |span: &Range<usize>| {
+            let f = self.file_at(span.start);
+            (f, span.start - f.start..span.end.saturating_sub(f.start))
+        };
+        match &d.span {
+            Some(span) => {
+                let (f, s) = local(span);
+                render_one(&mut out, &f.name, &f.text, Some(&s), "error", &d.message);
+            }
+            None => {
+                let f = &self.files[0];
+                render_one(&mut out, &f.name, &f.text, None, "error", &d.message);
+            }
+        }
+        if let Some((span, note)) = &d.note {
+            let (f, s) = local(span);
+            render_one(&mut out, &f.name, &f.text, Some(&s), "note", note);
+        }
+        out
+    }
+}
+
 /// The largest char boundary at or before `offset` (clamped to the source).
 fn clamp_to_char(source: &str, offset: usize) -> usize {
     let mut i = offset.min(source.len());
@@ -127,6 +216,31 @@ mod tests {
         // 'µ' is two bytes, one column.
         assert_eq!(line_col(src, 8), (2, 2));
         assert_eq!(line_col(src, 999), (3, 1));
+    }
+
+    #[test]
+    fn sources_render_each_span_in_its_own_file() {
+        let mut sources = Sources::new("s.toml", "a = 1\nb = 2\n");
+        let start = sources.add("lib/x.toml", "kind = \"z\"\n");
+        assert_eq!(start, 13);
+        assert_eq!(sources.file_at(12).name, "s.toml");
+        assert_eq!(sources.file_at(13).name, "lib/x.toml");
+        assert_eq!(sources.file_at(999).name, "lib/x.toml");
+        let d = Diagnostic::new(start + 7..start + 10, "bad kind").with_note(6..7, "used here");
+        assert_eq!(sources.location(&d), Some(("lib/x.toml", 1, 8)));
+        assert_eq!(
+            sources.render(&d),
+            "lib/x.toml:1:8: error: bad kind\n\
+             1 | kind = \"z\"\n  |        ^^^\n\
+             s.toml:2:1: note: used here\n\
+             2 | b = 2\n  | ^\n"
+        );
+        let none = Diagnostic {
+            span: None,
+            message: "m".into(),
+            note: None,
+        };
+        assert_eq!(sources.render(&none), "s.toml: error: m\n");
     }
 
     #[test]

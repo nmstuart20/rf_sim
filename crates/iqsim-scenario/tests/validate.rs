@@ -468,22 +468,30 @@ fn mode_ac_tables() {
     assert_eq!(messages.len(), 10, "{messages:#?}");
 }
 
+/// Every example lints clean through the full load path (library expansion included;
+/// the reference scenario uses the starter library since prompt 17).
 #[test]
 fn examples_lint_clean() {
-    for name in [
-        "minimal.toml",
-        "iq_file.toml",
-        "behavior.toml",
-        "mode_ac.toml",
-        "reference_modeac.toml",
-        "streaming.toml",
-    ] {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples")
-            .join(name);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    names.sort();
+    assert!(names.len() >= 9);
+    for path in names {
         let source = std::fs::read_to_string(&path).unwrap();
-        let found = lint(&source);
-        assert!(found.is_empty(), "{name}: {:?}", found);
+        let load = iqsim_scenario::load(
+            &source,
+            &path.display().to_string(),
+            &dir,
+            &iqsim_scenario::LibrarySearch::Scenario,
+        );
+        if let Err(found) = &load.result {
+            let text: String = found.iter().map(|d| load.sources.render(d)).collect();
+            panic!("{text}");
+        }
     }
 }
 

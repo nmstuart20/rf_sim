@@ -1,0 +1,9 @@
+schema_version = 1
+description = """Generic L-band (1030/1090 MHz) quarter-wave blade over a 1 m ground plane, \
+standing for a blade on a fuselage skin. The element lies along antenna +z: mount it \
+with the identity orientation on the belly (pointing down), or with roll 180° on top \
+(pointing up)."""
+
+[antenna]
+kind = "blade"
+ground_radius = "1 m"

@@ -59,6 +59,11 @@ fn render(tag: &str, patches: &[(&str, &str)]) -> Run {
         assert!(text.contains(from), "{from}");
         text = text.replace(from, to);
     }
+    // The copy lives elsewhere: point its library path at the starter library.
+    let library = workspace_file("library").canonicalize().unwrap();
+    let from = "paths = [\"../library\"]";
+    assert!(text.contains(from));
+    text = text.replace(from, &format!("paths = ['{}']", library.display()));
     let scenario = dir.join("scenario.toml");
     fs::write(&scenario, text).unwrap();
     let out = dir.join("out");

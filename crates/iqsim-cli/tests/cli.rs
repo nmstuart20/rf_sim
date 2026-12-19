@@ -47,7 +47,7 @@ fn help_and_no_arguments_list_commands() {
                 .unwrap()
                 .to_owned()
         };
-        for command in ["lint", "run", "replay"] {
+        for command in ["lint", "run", "replay", "new"] {
             assert!(!line(command).contains("not yet implemented"));
         }
         assert!(line("dry-run").contains("not yet implemented"));

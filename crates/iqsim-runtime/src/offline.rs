@@ -39,7 +39,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use iqsim_contracts::{
-    AssetKind, AssetRegistry, BackendRecord, BuildIdentity, MANIFEST_SCHEMA_VERSION,
+    AssetKind, AssetRecord, AssetRegistry, BackendRecord, BuildIdentity, MANIFEST_SCHEMA_VERSION,
     NondeterministicRecord, OutputRecord, RunManifest, ScenarioRecord, TruthRecord, canonical_json,
     canonical_sha256, sha256_hex,
 };
@@ -51,13 +51,14 @@ use iqsim_io::IoError;
 use iqsim_io::sigmf::{CheckedSampleSink, SampleFormat, SigmfCapture, SigmfGlobal, SigmfWriter};
 use iqsim_receiver::{ChainError, OutputFormat, PortError, ReceiverChannelState, Samples};
 use iqsim_render::RenderError;
+use iqsim_scenario::{LibraryFile, LibrarySearch};
 use serde_json::{Value, json};
 
 use crate::geometry::{PathGeometry, Residuals};
 use crate::pipeline::{Control, Pacer, PipelineResult, Scheduler, Telemetry, Unpaced, WallClock};
 use crate::plan::{
-    ResolveError, ResolvedGeoid, ResolvedScenario, RunPlan, StreamPlan, resolution_warnings,
-    resolve,
+    ResolveError, ResolvedGeoid, ResolvedLibrary, ResolvedLibraryItem, ResolvedScenario, RunPlan,
+    StreamPlan, resolution_warnings, resolve,
 };
 use crate::scene::SceneError;
 use crate::sinks::{
@@ -189,7 +190,7 @@ pub fn build_identity() -> BuildIdentity {
     }
 }
 
-/// A scenario file read, linted and resolved.
+/// A scenario file read, expanded, linted and resolved.
 #[derive(Clone, Debug)]
 pub struct LoadedScenario {
     /// Absolute path.
@@ -198,31 +199,86 @@ pub struct LoadedScenario {
     pub bytes: Vec<u8>,
     /// Resolved form.
     pub resolved: ResolvedScenario,
+    /// Every library file the scenario used (contracts §20), with its bytes.
+    pub library: Vec<LibraryFile>,
+    /// The expanded scenario as JSON, when a library item was used.
+    pub expanded: Option<Value>,
 }
 
-/// Reads, lints and resolves a scenario file.
+/// Format of a library item asset record.
+pub const LIBRARY_ITEM_FORMAT: &str = "iqsim-library/1";
+
+/// Reads, expands (on the scenario's `[library] paths`), lints and resolves a
+/// scenario file.
 pub fn load_scenario(path: &Path) -> Result<LoadedScenario, RunError> {
+    load_scenario_with(path, &LibrarySearch::Scenario)
+}
+
+/// [`load_scenario`] with an explicit library search (replay from a bundle).
+pub fn load_scenario_with(path: &Path, search: &LibrarySearch) -> Result<LoadedScenario, RunError> {
     let bytes = fs::read(path).map_err(|e| io_err(path, e))?;
     let abs = fs::canonicalize(path).map_err(|e| io_err(path, e))?;
     let shown = path.display().to_string();
     let source = String::from_utf8(bytes.clone())
         .map_err(|_| RunError::Scenario(format!("{shown}: error: the file is not UTF-8")))?;
-    let scenario = iqsim_scenario::parse(&source)
-        .map_err(|d| RunError::Scenario(d.render(&shown, &source)))?;
-    let diagnostics = iqsim_scenario::validate(&scenario);
-    if !diagnostics.is_empty() {
-        let text: String = diagnostics
-            .iter()
-            .map(|d| d.render(&shown, &source))
-            .collect();
-        return Err(RunError::Scenario(text));
+    let base = abs.parent().unwrap_or(Path::new("/"));
+    let iqsim_scenario::Load { sources, result } =
+        iqsim_scenario::load(&source, &shown, base, search);
+    let loaded = result.map_err(|diagnostics| {
+        RunError::Scenario(diagnostics.iter().map(|d| sources.render(d)).collect())
+    })?;
+    let mut resolved = resolve(&loaded.scenario, base)?;
+    if let Some(expanded) = &loaded.expanded {
+        resolved.library = Some(ResolvedLibrary {
+            items: loaded
+                .library
+                .iter()
+                .map(|f| ResolvedLibraryItem {
+                    kind: f.kind.dir().to_owned(),
+                    name: f.name.clone(),
+                    byte_len: f.bytes.len() as u64,
+                    sha256: sha256_hex(&f.bytes),
+                    path: f.path.display().to_string(),
+                })
+                .collect(),
+            expanded_sha256: canonical_sha256(expanded),
+        });
     }
-    let resolved = resolve(&scenario, abs.parent().unwrap_or(Path::new("/")))?;
     Ok(LoadedScenario {
         path: abs,
         bytes,
         resolved,
+        library: loaded.library,
+        expanded: loaded.expanded,
     })
+}
+
+/// Writes the run's copy of every library item (`run/library/<kind>/<name>.toml`, a
+/// bundle `sim replay --library-bundle` accepts) and the expanded scenario
+/// (`run/expanded_scenario.json`), when the scenario used the library.
+fn write_library(run_dir: &Path, loaded: &LoadedScenario) -> Result<(), RunError> {
+    for f in &loaded.library {
+        let path = run_dir
+            .join("library")
+            .join(f.kind.dir())
+            .join(format!("{}.toml", f.name));
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
+        }
+        // `create_new`: two names that one filesystem folds together (`Blade`,
+        // `blade`) must fail the run, not leave a bundle missing one of them.
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &f.bytes))
+            .map_err(|e| io_err(&path, e))?;
+    }
+    if let Some(expanded) = &loaded.expanded {
+        let path = run_dir.join("expanded_scenario.json");
+        fs::write(&path, canonical_json(expanded)).map_err(|e| io_err(&path, e))?;
+    }
+    Ok(())
 }
 
 /// The geometry-fit summary of one (stream, emitter) path over a run (contracts §14.4).
@@ -833,6 +889,20 @@ pub fn asset_registry(resolved: &ResolvedScenario) -> Result<AssetRegistry, RunE
     for a in &resolved.antennas {
         register_grids(&mut reg, &a.name, &a.model, &sha)?;
     }
+    if let Some(library) = &resolved.library {
+        for item in &library.items {
+            reg.register_digest(
+                AssetKind::LibraryItem,
+                &format!("{}/{}", item.kind, item.name),
+                &item.path,
+                item.byte_len,
+                sha(&item.sha256)?,
+                LIBRARY_ITEM_FORMAT,
+                None,
+            )
+            .map_err(|e| RunError::Io(e.to_string()))?;
+        }
+    }
     for p in &resolved.platforms {
         if let Some(af) = &p.airframe
             && let Some(f) = &af.file
@@ -1005,6 +1075,7 @@ fn record(
     }
     let run_dir = out.join("run");
     fs::create_dir_all(&run_dir).map_err(|e| io_err(&run_dir, e))?;
+    write_library(&run_dir, &loaded)?;
     let epoch = (plan.resolved.epoch_unix_seconds, plan.resolved.epoch_nanos);
 
     let (outputs, run, telemetry) = render_all(
@@ -1113,6 +1184,33 @@ pub struct ReplayReport {
 /// Checks a run manifest's inputs, re-renders the run and compares every output and
 /// the truth record. Nothing is rendered unless every input check passes.
 pub fn replay(manifest_path: &Path, options: RunOptions) -> Result<ReplayReport, RunError> {
+    replay_with(manifest_path, options, None)
+}
+
+/// The asset records with library items' paths blanked: a bundle replay finds the same
+/// bytes at different paths.
+fn without_library_paths(records: &[AssetRecord]) -> Vec<AssetRecord> {
+    records
+        .iter()
+        .cloned()
+        .map(|mut r| {
+            if r.kind == AssetKind::LibraryItem {
+                r.resolved_path.clear();
+            }
+            r
+        })
+        .collect()
+}
+
+/// [`replay`], optionally taking library items only from `library_bundle`, a directory
+/// laid out like a library root (the run's own `run/library` is one). Each recorded
+/// item must be in the bundle with the recorded length and SHA-256, and the scenario's
+/// `[library] paths` are ignored, so nothing on them can be picked up instead.
+pub fn replay_with(
+    manifest_path: &Path,
+    options: RunOptions,
+    library_bundle: Option<&Path>,
+) -> Result<ReplayReport, RunError> {
     if !manifest_path.exists() && manifest_path.with_file_name("events.jsonl").exists() {
         return Err(RunError::Replay(
             "incomplete controlled run, missing manifest".into(),
@@ -1157,9 +1255,68 @@ pub fn replay(manifest_path: &Path, options: RunOptions) -> Result<ReplayReport,
             "the manifest's resolved scenario does not match its hash".to_owned(),
         ));
     }
-    AssetRegistry::verify_digests(&m.assets, file_digest)
-        .map_err(|e| RunError::Replay(e.to_string()))?;
-    let loaded = load_scenario(source)?;
+    let search = match library_bundle {
+        None => {
+            AssetRegistry::verify_digests(&m.assets, file_digest)
+                .map_err(|e| RunError::Replay(e.to_string()))?;
+            LibrarySearch::Scenario
+        }
+        Some(bundle) => {
+            let bundle = fs::canonicalize(bundle).map_err(|e| {
+                RunError::Replay(format!(
+                    "library bundle {} cannot be opened: {e}",
+                    bundle.display()
+                ))
+            })?;
+            let (library, other): (Vec<AssetRecord>, Vec<AssetRecord>) = m
+                .assets
+                .iter()
+                .cloned()
+                .partition(|a| a.kind == AssetKind::LibraryItem);
+            AssetRegistry::verify_digests(&other, file_digest)
+                .map_err(|e| RunError::Replay(e.to_string()))?;
+            for r in &library {
+                // `<kind dir>/<name>` only: a manifest cannot point outside the bundle.
+                let valid = r.logical_name.split_once('/').is_some_and(|(dir, name)| {
+                    iqsim_scenario::LibraryKind::from_dir(dir).is_some()
+                        && !name.is_empty()
+                        && name
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                });
+                if !valid {
+                    return Err(RunError::Replay(format!(
+                        "library item name {:?} is not <kind>/<name>",
+                        r.logical_name
+                    )));
+                }
+                let path = bundle.join(format!("{}.toml", r.logical_name));
+                // The bundle must hold its items itself: no link out of it.
+                if fs::canonicalize(&path).is_ok_and(|real| !real.starts_with(&bundle)) {
+                    return Err(RunError::Replay(format!(
+                        "library item {} links out of the bundle ({})",
+                        r.logical_name,
+                        path.display()
+                    )));
+                }
+                let (len, sha) = file_digest(&path.display().to_string()).map_err(|e| {
+                    RunError::Replay(format!(
+                        "library item {} is not in the bundle ({}): {e}",
+                        r.logical_name,
+                        path.display()
+                    ))
+                })?;
+                if len != r.byte_len || hex::encode(sha) != r.sha256 {
+                    return Err(RunError::Replay(format!(
+                        "library item {} in the bundle differs from the run's",
+                        r.logical_name
+                    )));
+                }
+            }
+            LibrarySearch::Only(vec![bundle])
+        }
+    };
+    let loaded = load_scenario_with(source, &search)?;
     let resolved = serde_json::to_value(&loaded.resolved).expect("resolved scenario serializes");
     if canonical_sha256(&resolved) != m.scenario.resolved_sha256 {
         return Err(RunError::Replay(
@@ -1182,7 +1339,13 @@ pub fn replay(manifest_path: &Path, options: RunOptions) -> Result<ReplayReport,
     // Every asset the resolved scenario needs, with the same identity and metadata
     // (review fix: an omitted or edited record used to pass, because only the
     // listed files were verified).
-    if asset_registry(&loaded.resolved)?.records() != m.assets {
+    let assets = asset_registry(&loaded.resolved)?.records();
+    let same = if library_bundle.is_some() {
+        without_library_paths(&assets) == without_library_paths(&m.assets)
+    } else {
+        assets == m.assets
+    };
+    if !same {
         return Err(RunError::Replay(
             "the manifest's asset list differs from what the scenario resolves to".to_owned(),
         ));

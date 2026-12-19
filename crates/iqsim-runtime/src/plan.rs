@@ -620,6 +620,11 @@ pub struct ResolvedScenario {
     /// Network sinks (`zmq_framed`, `vita49`, `zmq_preview`; contracts §7).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub network_sinks: Vec<ResolvedSink>,
+    /// The library items the scenario used and the identity of its expanded form
+    /// (contracts §20; since resolver 10, absent when no item was used, so a scenario
+    /// without library references serializes as before apart from the version).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library: Option<ResolvedLibrary>,
     /// The built trajectories by platform name. Not serialized: they are derived from
     /// the scenario and the Earth model, and [`ResolvedPlatform::trajectory_sha256`]
     /// identifies each one in the canonical form.
@@ -632,6 +637,33 @@ pub struct ResolvedScenario {
     /// serialized: [`Self::world`] identifies it.
     #[serde(skip)]
     pub altitude: AltitudeModel,
+}
+
+/// The library items a scenario used (contracts §20).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ResolvedLibrary {
+    /// Each item, sorted by kind directory and name.
+    pub items: Vec<ResolvedLibraryItem>,
+    /// SHA-256 of the expanded scenario's canonical JSON (`run/expanded_scenario.json`).
+    pub expanded_sha256: String,
+}
+
+/// One library item by content. Its path is not part of the canonical form, so a
+/// replay from a bundle with the same bytes resolves to the same scenario; the
+/// manifest's asset record carries the path.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ResolvedLibraryItem {
+    /// Kind directory (`platforms`, `antennas`, `waveforms`, `receivers`, `emitters`).
+    pub kind: String,
+    /// The name it was referenced by.
+    pub name: String,
+    /// File length, bytes.
+    pub byte_len: u64,
+    /// File SHA-256, hex.
+    pub sha256: String,
+    /// Where it was found.
+    #[serde(skip)]
+    pub path: String,
 }
 
 /// Consumer-knowledge settings (contracts §18.2).
@@ -1489,6 +1521,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         consumer_knowledge,
         receiver_clocks,
         network_sinks,
+        library: None,
         trajectories,
         grids,
         altitude: model,
@@ -1500,8 +1533,9 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
 /// airframes; 5 since prompt 11: behaviors, pulses, entity ids and the truth-state
 /// interval; 6 since prompt 12: SSR interrogators and Mode A/C transponders; 7 since
 /// prompt 13: consumer knowledge; 8 since prompt 14: latency and delivery bounds; 9
-/// since prompt 15: receiver clock profiles, LO coupling and network sinks).
-pub const RESOLVER_VERSION: u32 = 9;
+/// since prompt 15: receiver clock profiles, LO coupling and network sinks; 10 since
+/// prompt 17: library items).
+pub const RESOLVER_VERSION: u32 = 10;
 
 /// Default pulse rise and fall, ps (50 ns; the scenario's default).
 pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;

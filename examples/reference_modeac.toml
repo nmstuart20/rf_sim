@@ -12,6 +12,12 @@
 # scan starts 8–10° before the first aircraft it will cross, so within 1.2 s every SSR
 # sweeps all three aircraft (12 beam crossings) and the receiver site itself.
 #
+# Since prompt 17 it is built from the starter library (library/, contracts §20): the
+# SSR sites use the ssr_site platform template and its lva_sum antenna, the
+# interrogators the ssr_terminal preset with per-site overrides, the transponders the
+# mode_ac_transponder preset and the receiver the dual_1030_1090 profile. It expands to
+# exactly the scenario it replaced, so its sample and truth hashes are unchanged.
+#
 # Lint it with: sim lint examples/reference_modeac.toml
 # Run it with:  sim run --offline examples/reference_modeac.toml --out /tmp/ref
 # Replay with:  sim replay /tmp/ref/run/manifest.json
@@ -25,6 +31,9 @@ run_mode = "offline"
 name = "reference_modeac"
 description = "Reference scenario: 3 Mode A/C aircraft, 4 SSR interrogators, 1 two-channel receiver."
 
+[library]
+paths = ["../library"]
+
 [render]
 duration = "1200 ms"
 block = "1 ms"
@@ -35,47 +44,33 @@ state_interval = "100 ms"
 [consumer_knowledge]
 survey_error = "0 m"
 
-# Large-vertical-aperture SSR antennas: sum and control patterns of one aperture.
-[[antennas]]
-name = "lva_sum"
-kind = "ssr"
-beamwidth = "2.4 deg"
-control_fill = "-20 dB"
-channel = "sum"
-
-[[antennas]]
-name = "lva_control"
-kind = "ssr"
-beamwidth = "2.4 deg"
-control_fill = "-20 dB"
-channel = "control"
-
 # The receiver site: an isotropic antenna on a 10 m mast.
 [[platforms]]
 name = "rx_site"
 position = { lat = 52.0, lon = 0.0, alt = "40 m MSL" }
 mounts = [{ name = "mast", antenna = "isotropic", lever_arm = { z = "-10 m" } }]
 
-# SSR sites; each antenna looks north at scan angle 0 (antenna z → body x), 12 m up.
+# SSR sites (template ssr_site): mount "lva" carries the large-vertical-aperture sum
+# pattern 12 m up, looking north at scan angle 0.
 [[platforms]]
 name = "ssr_n_site"
+template = "ssr_site"
 position = { lat = 52.2834, lon = 0.0811, alt = "60 m MSL" }
-mounts = [{ name = "lva", antenna = "lva_sum", lever_arm = { z = "-12 m" }, orientation = { pitch = "90 deg" } }]
 
 [[platforms]]
 name = "ssr_e_site"
+template = "ssr_site"
 position = { lat = 51.9407, lon = 0.546, alt = "45 m MSL" }
-mounts = [{ name = "lva", antenna = "lva_sum", lever_arm = { z = "-12 m" }, orientation = { pitch = "90 deg" } }]
 
 [[platforms]]
 name = "ssr_s_site"
+template = "ssr_site"
 position = { lat = 51.7343, lon = -0.076, alt = "90 m MSL" }
-mounts = [{ name = "lva", antenna = "lva_sum", lever_arm = { z = "-12 m" }, orientation = { pitch = "90 deg" } }]
 
 [[platforms]]
 name = "ssr_w_site"
+template = "ssr_site"
 position = { lat = 52.0562, lon = -0.5173, alt = "70 m MSL" }
-mounts = [{ name = "lva", antenna = "lva_sum", lever_arm = { z = "-12 m" }, orientation = { pitch = "90 deg" } }]
 
 # ac1: 18 km north-east of the receiver at FL120, in a left turn.
 [[platforms]]
@@ -128,87 +123,64 @@ rate = "1.5 deg/s"
 direction = "right"
 by = "45 deg"
 
-# Interrogators: different scan periods, PRFs, staggers and powers.
+# Interrogators (preset ssr_terminal: 1030 MHz, 60 dBm, the "lva" mount, control
+# antenna lva_control, A/C interlace): different scan periods, PRFs, staggers and
+# powers per site.
 [[emitters]]
 name = "ssr_n"
 platform = "ssr_n_site"
-mount = "lva"
-frequency = "1030 MHz"
-power = "60 dBm"
-behavior = "ssr_interrogator"
-waveform = "mode_ac_interrogation"
+preset = "ssr_terminal"
 
 [emitters.ssr_interrogator]
-control_antenna = "lva_control"
 scan_period = "5 s"
 start_azimuth = "150 deg"
 prf = "250 Hz"
 stagger = ["0 us", "70 us", "-50 us"]
 jitter = "5 us"
-interlace = ["A", "C"]
 
 [[emitters]]
 name = "ssr_e"
 platform = "ssr_e_site"
-mount = "lva"
-frequency = "1030 MHz"
+preset = "ssr_terminal"
 power = "57 dBm"
-behavior = "ssr_interrogator"
-waveform = "mode_ac_interrogation"
 
 [emitters.ssr_interrogator]
-control_antenna = "lva_control"
 scan_period = "4.6 s"
 start_azimuth = "236 deg"
 prf = "310 Hz"
 stagger = ["0 us", "-40 us", "60 us", "-20 us"]
 jitter = "3 us"
-interlace = ["A", "C"]
 
 [[emitters]]
 name = "ssr_s"
 platform = "ssr_s_site"
-mount = "lva"
-frequency = "1030 MHz"
+preset = "ssr_terminal"
 power = "63 dBm"
-behavior = "ssr_interrogator"
-waveform = "mode_ac_interrogation"
 
 [emitters.ssr_interrogator]
-control_antenna = "lva_control"
 scan_period = "4 s"
 start_azimuth = "330 deg"
 prf = "370 Hz"
 stagger = ["0 us", "45 us"]
 jitter = "4 us"
-interlace = ["A", "C"]
 
 [[emitters]]
 name = "ssr_w"
 platform = "ssr_w_site"
-mount = "lva"
-frequency = "1030 MHz"
-power = "60 dBm"
-behavior = "ssr_interrogator"
-waveform = "mode_ac_interrogation"
+preset = "ssr_terminal"
 
 [emitters.ssr_interrogator]
-control_antenna = "lva_control"
 scan_period = "6 s"
 start_azimuth = "74 deg"
 prf = "430 Hz"
 stagger = ["0 us", "30 us", "-30 us"]
 jitter = "2 us"
-interlace = ["A", "C"]
 
-# Transponders (they answer every SSR).
+# Transponders (preset mode_ac_transponder: 1090 MHz, 54 dBm); they answer every SSR.
 [[emitters]]
 name = "ac1_xpdr"
 platform = "ac1"
-frequency = "1090 MHz"
-power = "54 dBm"
-behavior = "mode_ac_transponder"
-waveform = "mode_ac_reply"
+preset = "mode_ac_transponder"
 
 [emitters.mode_ac_transponder]
 squawk = "4521"
@@ -218,10 +190,8 @@ ident = [{ at = "0 s" }]
 [[emitters]]
 name = "ac2_xpdr"
 platform = "ac2"
-frequency = "1090 MHz"
+preset = "mode_ac_transponder"
 power = "51 dBm"
-behavior = "mode_ac_transponder"
-waveform = "mode_ac_reply"
 
 [emitters.mode_ac_transponder]
 squawk = "1200"
@@ -230,38 +200,29 @@ reply_jitter = "50 ns"
 [[emitters]]
 name = "ac3_xpdr"
 platform = "ac3"
-frequency = "1090 MHz"
-power = "54 dBm"
-behavior = "mode_ac_transponder"
-waveform = "mode_ac_reply"
+preset = "mode_ac_transponder"
 
 [emitters.mode_ac_transponder]
 squawk = "6543"
 reply_jitter = "50 ns"
 
+# The receiver (profile dual_1030_1090: 1030 and 1090 MHz channels at 10 MS/s, 8 MHz,
+# 20 dB gain, 5 dB noise figure, 16-bit ADC at -10 dBm). Thermal noise is written out
+# so that variants can switch it off.
 [[receivers]]
 name = "rx"
 platform = "rx_site"
 mount = "mast"
+profile = "dual_1030_1090"
 
 [[receivers.channels]]
 name = "uplink"
-center_frequency = "1030 MHz"
-sample_rate = "10 MS/s"
-bandwidth = "8 MHz"
-front_end = { gain = "20 dB", noise_figure = "5 dB" }
 thermal_noise = true
-adc = { full_scale = "-10 dBm", bits = 16 }
 sinks = ["recording"]
 
 [[receivers.channels]]
 name = "downlink"
-center_frequency = "1090 MHz"
-sample_rate = "10 MS/s"
-bandwidth = "8 MHz"
-front_end = { gain = "20 dB", noise_figure = "5 dB" }
 thermal_noise = true
-adc = { full_scale = "-10 dBm", bits = 16 }
 sinks = ["recording"]
 
 [[sinks]]

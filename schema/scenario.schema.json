@@ -15,7 +15,7 @@
       "description": "Antenna definitions that mounts refer to (`isotropic` is built in).",
       "type": "array",
       "items": {
-        "$ref": "#/$defs/AntennaSpec"
+        "$ref": "#/$defs/AuthoredAntenna"
       }
     },
     "consumer_knowledge": {
@@ -26,7 +26,7 @@
       "description": "RF emitters.",
       "type": "array",
       "items": {
-        "$ref": "#/$defs/Emitter"
+        "$ref": "#/$defs/AuthoredEmitter"
       }
     },
     "epoch": {
@@ -45,14 +45,14 @@
       "description": "Platforms: anything with a position that carries emitters or receivers.",
       "type": "array",
       "items": {
-        "$ref": "#/$defs/Platform"
+        "$ref": "#/$defs/AuthoredPlatform"
       }
     },
     "receivers": {
       "description": "Virtual receivers and their channels.",
       "type": "array",
       "items": {
-        "$ref": "#/$defs/Receiver"
+        "$ref": "#/$defs/AuthoredReceiver"
       }
     },
     "render": {
@@ -448,6 +448,522 @@
         }
       },
       "additionalProperties": false
+    },
+    "AuthoredAntenna": {
+      "description": "An antenna definition (contracts §15.3). Which fields apply depends on `kind`;\n`sim lint` rejects the others. Physical sizes are in length units: the pattern is\nbuilt at each link's carrier.",
+      "type": "object",
+      "properties": {
+        "beamwidth": {
+          "description": "SSR azimuth 3 dB beamwidth (ssr: required).",
+          "$ref": "#/$defs/Angle"
+        },
+        "channel": {
+          "description": "SSR channel (ssr; default `sum`).",
+          "$ref": "#/$defs/SsrChannelSpec"
+        },
+        "control_fill": {
+          "description": "SSR control-pattern level toward boresight relative to its peak (ssr; default\n−15 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "diameter": {
+          "description": "Dish diameter (dish: required).",
+          "$ref": "#/$defs/Distance"
+        },
+        "efficiency": {
+          "description": "Dish aperture efficiency, 0 < η ≤ 1 (dish; default 0.6).",
+          "type": "number",
+          "format": "double"
+        },
+        "element": {
+          "description": "Array element antenna (array: required; not itself an array).",
+          "$ref": "#/$defs/LibraryRef"
+        },
+        "elements": {
+          "description": "Array element positions and weights (array: at least one).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartialArrayElementSpec"
+          }
+        },
+        "elevation_cutoff": {
+          "description": "SSR lower elevation cutoff (ssr; default −5°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "elevation_peak": {
+          "description": "SSR elevation of the beam peak (ssr; default 3°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "exponent": {
+          "description": "Patch power-pattern exponent q in cos^q θ (patch; default 2).",
+          "type": "number",
+          "format": "double"
+        },
+        "ground_radius": {
+          "description": "Ground-plane radius (monopole, blade; default: infinite ground plane).",
+          "$ref": "#/$defs/Distance"
+        },
+        "height": {
+          "description": "Monopole height (monopole: required).",
+          "$ref": "#/$defs/Distance"
+        },
+        "kind": {
+          "description": "The antenna model.",
+          "$ref": "#/$defs/AntennaKind"
+        },
+        "name": {
+          "description": "Name, referenced by mounts and arrays (not `isotropic`, which is built in).",
+          "$ref": "#/$defs/Ident"
+        },
+        "path": {
+          "description": "Pattern file in the `iqsim-pattern v1` format, relative to the scenario file\n(grid: required).",
+          "type": "string"
+        },
+        "polarization": {
+          "description": "Polarization (dish, patch; default `vertical`).",
+          "$ref": "#/$defs/PolarizationSpec"
+        },
+        "preset": {
+          "description": "Library antenna (antennas/<name>.toml) merged under this entry; the entry's own fields win.",
+          "allOf": [
+            {
+              "$ref": "#/$defs/LibraryName"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "required": [
+                "preset"
+              ]
+            }
+          },
+          "then": {
+            "properties": {
+              "beamwidth": {
+                "description": "SSR azimuth 3 dB beamwidth (ssr: required).",
+                "$ref": "#/$defs/Angle"
+              },
+              "channel": {
+                "description": "SSR channel (ssr; default `sum`).",
+                "$ref": "#/$defs/SsrChannelSpec"
+              },
+              "control_fill": {
+                "description": "SSR control-pattern level toward boresight relative to its peak (ssr; default\n−15 dB).",
+                "$ref": "#/$defs/Gain"
+              },
+              "diameter": {
+                "description": "Dish diameter (dish: required).",
+                "$ref": "#/$defs/Distance"
+              },
+              "efficiency": {
+                "description": "Dish aperture efficiency, 0 < η ≤ 1 (dish; default 0.6).",
+                "type": "number",
+                "format": "double"
+              },
+              "element": {
+                "description": "Array element antenna (array: required; not itself an array).",
+                "$ref": "#/$defs/LibraryRef"
+              },
+              "elements": {
+                "description": "Array element positions and weights (array: at least one).",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ArrayElementSpec"
+                }
+              },
+              "elevation_cutoff": {
+                "description": "SSR lower elevation cutoff (ssr; default −5°).",
+                "$ref": "#/$defs/Angle"
+              },
+              "elevation_peak": {
+                "description": "SSR elevation of the beam peak (ssr; default 3°).",
+                "$ref": "#/$defs/Angle"
+              },
+              "exponent": {
+                "description": "Patch power-pattern exponent q in cos^q θ (patch; default 2).",
+                "type": "number",
+                "format": "double"
+              },
+              "ground_radius": {
+                "description": "Ground-plane radius (monopole, blade; default: infinite ground plane).",
+                "$ref": "#/$defs/Distance"
+              },
+              "height": {
+                "description": "Monopole height (monopole: required).",
+                "$ref": "#/$defs/Distance"
+              },
+              "kind": {
+                "description": "The antenna model.",
+                "$ref": "#/$defs/AntennaKind"
+              },
+              "name": {
+                "description": "Name, referenced by mounts and arrays (not `isotropic`, which is built in).",
+                "$ref": "#/$defs/Ident"
+              },
+              "path": {
+                "description": "Pattern file in the `iqsim-pattern v1` format, relative to the scenario file\n(grid: required).",
+                "type": "string"
+              },
+              "polarization": {
+                "description": "Polarization (dish, patch; default `vertical`).",
+                "$ref": "#/$defs/PolarizationSpec"
+              }
+            },
+            "required": [
+              "name",
+              "kind"
+            ]
+          }
+        }
+      ],
+      "required": [
+        "name"
+      ]
+    },
+    "AuthoredEmitter": {
+      "description": "An RF emitter on a platform.",
+      "type": "object",
+      "properties": {
+        "behavior": {
+          "description": "Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with\n[`Self::periodic`]), `responder` (with [`Self::responder`]),\n`ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`\n(with [`Self::mode_ac_transponder`]).",
+          "$ref": "#/$defs/LibraryRef"
+        },
+        "frequency": {
+          "description": "Carrier frequency.",
+          "$ref": "#/$defs/Frequency"
+        },
+        "iq_file": {
+          "description": "The recording an `iq_file` waveform plays (required exactly when\n`waveform = \"iq_file\"`).",
+          "$ref": "#/$defs/PartialIqFileSpec"
+        },
+        "mode_ac_transponder": {
+          "description": "A Mode A/C transponder's settings (required exactly when\n`behavior = \"mode_ac_transponder\"`).",
+          "$ref": "#/$defs/PartialModeAcTransponderSpec"
+        },
+        "mount": {
+          "description": "The mount the emitter radiates from (default: the platform origin).",
+          "$ref": "#/$defs/Ident"
+        },
+        "name": {
+          "description": "Unique entity name.",
+          "$ref": "#/$defs/Ident"
+        },
+        "periodic": {
+          "description": "Schedule of a `periodic` emitter (required exactly when\n`behavior = \"periodic\"`).",
+          "$ref": "#/$defs/PartialPeriodicSpec"
+        },
+        "platform": {
+          "description": "The platform carrying the emitter.",
+          "$ref": "#/$defs/Ident"
+        },
+        "power": {
+          "description": "Transmit power at the antenna input.",
+          "$ref": "#/$defs/Power"
+        },
+        "preset": {
+          "description": "Emitter preset (emitters/<name>.toml, e.g. an interrogator or transponder preset) merged under this table; the table's own fields win.",
+          "allOf": [
+            {
+              "$ref": "#/$defs/LibraryName"
+            }
+          ]
+        },
+        "pulse": {
+          "description": "The pulse a `pulse` waveform transmits per emission (required exactly when\n`waveform = \"pulse\"`).",
+          "$ref": "#/$defs/PartialPulseSpec"
+        },
+        "responder": {
+          "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
+          "$ref": "#/$defs/PartialResponderSpec"
+        },
+        "ssr_interrogator": {
+          "description": "An SSR interrogator's settings (only with `behavior = \"ssr_interrogator\"`;\nevery field has a default except `prf`, so the table is required).",
+          "$ref": "#/$defs/PartialSsrInterrogatorSpec"
+        },
+        "waveform": {
+          "description": "Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+          "$ref": "#/$defs/LibraryRef"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "required": [
+                "preset"
+              ]
+            }
+          },
+          "then": {
+            "properties": {
+              "behavior": {
+                "description": "Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with\n[`Self::periodic`]), `responder` (with [`Self::responder`]),\n`ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`\n(with [`Self::mode_ac_transponder`]).",
+                "$ref": "#/$defs/LibraryRef"
+              },
+              "frequency": {
+                "description": "Carrier frequency.",
+                "$ref": "#/$defs/Frequency"
+              },
+              "iq_file": {
+                "description": "The recording an `iq_file` waveform plays (required exactly when\n`waveform = \"iq_file\"`).",
+                "$ref": "#/$defs/IqFileSpec"
+              },
+              "mode_ac_transponder": {
+                "description": "A Mode A/C transponder's settings (required exactly when\n`behavior = \"mode_ac_transponder\"`).",
+                "$ref": "#/$defs/ModeAcTransponderSpec"
+              },
+              "mount": {
+                "description": "The mount the emitter radiates from (default: the platform origin).",
+                "$ref": "#/$defs/Ident"
+              },
+              "name": {
+                "description": "Unique entity name.",
+                "$ref": "#/$defs/Ident"
+              },
+              "periodic": {
+                "description": "Schedule of a `periodic` emitter (required exactly when\n`behavior = \"periodic\"`).",
+                "$ref": "#/$defs/PeriodicSpec"
+              },
+              "platform": {
+                "description": "The platform carrying the emitter.",
+                "$ref": "#/$defs/Ident"
+              },
+              "power": {
+                "description": "Transmit power at the antenna input.",
+                "$ref": "#/$defs/Power"
+              },
+              "pulse": {
+                "description": "The pulse a `pulse` waveform transmits per emission (required exactly when\n`waveform = \"pulse\"`).",
+                "$ref": "#/$defs/PartialPulseSpec"
+              },
+              "responder": {
+                "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
+                "$ref": "#/$defs/ResponderSpec"
+              },
+              "ssr_interrogator": {
+                "description": "An SSR interrogator's settings (only with `behavior = \"ssr_interrogator\"`;\nevery field has a default except `prf`, so the table is required).",
+                "$ref": "#/$defs/SsrInterrogatorSpec"
+              },
+              "waveform": {
+                "description": "Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+                "$ref": "#/$defs/LibraryRef"
+              }
+            },
+            "required": [
+              "name",
+              "platform",
+              "frequency",
+              "power",
+              "behavior",
+              "waveform"
+            ]
+          }
+        }
+      ],
+      "required": [
+        "name",
+        "platform"
+      ]
+    },
+    "AuthoredPlatform": {
+      "description": "A platform: a body with a position, trajectory and antenna mounts.",
+      "type": "object",
+      "properties": {
+        "airframe": {
+          "description": "Airframe blockage primitives (default: none, nothing is blocked).",
+          "$ref": "#/$defs/PartialAirframeSpec"
+        },
+        "emitters": {
+          "description": "Emitters on this platform, each named <platform>_<name>: template defaults to override (merged by name) or new ones.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlatformEmitter"
+          }
+        },
+        "mounts": {
+          "description": "Antenna mounts on the platform body.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartialMount"
+          }
+        },
+        "name": {
+          "description": "Unique entity name.",
+          "$ref": "#/$defs/Ident"
+        },
+        "position": {
+          "description": "Initial position (required, except for `track` trajectories, which start at\ntheir first point).",
+          "$ref": "#/$defs/Position"
+        },
+        "template": {
+          "description": "Platform template (platforms/<name>.toml): airframe, mounts and default emitters merged under this table; the table's own fields win and mounts merge by name.",
+          "allOf": [
+            {
+              "$ref": "#/$defs/LibraryName"
+            }
+          ]
+        },
+        "trajectory": {
+          "description": "Motion model (default `static`).",
+          "$ref": "#/$defs/PartialTrajectory"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "required": [
+                "template"
+              ]
+            }
+          },
+          "then": {
+            "properties": {
+              "airframe": {
+                "description": "Airframe blockage primitives (default: none, nothing is blocked).",
+                "$ref": "#/$defs/AirframeSpec"
+              },
+              "emitters": {
+                "items": {
+                  "$ref": "#/$defs/StandalonePlatformEmitter"
+                }
+              },
+              "mounts": {
+                "description": "Antenna mounts on the platform body.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Mount"
+                }
+              },
+              "name": {
+                "description": "Unique entity name.",
+                "$ref": "#/$defs/Ident"
+              },
+              "position": {
+                "description": "Initial position (required, except for `track` trajectories, which start at\ntheir first point).",
+                "$ref": "#/$defs/Position"
+              },
+              "trajectory": {
+                "description": "Motion model (default `static`).",
+                "$ref": "#/$defs/Trajectory"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        }
+      ],
+      "required": [
+        "name"
+      ]
+    },
+    "AuthoredReceiver": {
+      "description": "A virtual receiver: an antenna on a platform feeding one or more channels.",
+      "type": "object",
+      "properties": {
+        "channels": {
+          "description": "Receiver channels (at least one).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartialChannel"
+          }
+        },
+        "clock": {
+          "description": "The receiver's sampling oscillator, shared by all its channels (default: ideal).",
+          "$ref": "#/$defs/PartialReceiverClockSpec"
+        },
+        "lo": {
+          "description": "The receiver's common LO error and its coupling (default: coupled to the\nsampling oscillator).",
+          "$ref": "#/$defs/PartialReceiverLoSpec"
+        },
+        "mount": {
+          "description": "The mount the receiver antenna sits on (default: the platform origin).",
+          "$ref": "#/$defs/Ident"
+        },
+        "name": {
+          "description": "Unique entity name.",
+          "$ref": "#/$defs/Ident"
+        },
+        "platform": {
+          "description": "The platform carrying the receiver antenna.",
+          "$ref": "#/$defs/Ident"
+        },
+        "profile": {
+          "description": "Receiver profile (receivers/<name>.toml): clocks, LO and channels merged under this table; channels merge by name.",
+          "allOf": [
+            {
+              "$ref": "#/$defs/LibraryName"
+            }
+          ]
+        },
+        "timestamp": {
+          "description": "The receiver's timestamp clock (default: ideal, reports truth time).",
+          "$ref": "#/$defs/PartialTimestampSpec"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "required": [
+                "profile"
+              ]
+            }
+          },
+          "then": {
+            "properties": {
+              "channels": {
+                "description": "Receiver channels (at least one).",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Channel"
+                }
+              },
+              "clock": {
+                "description": "The receiver's sampling oscillator, shared by all its channels (default: ideal).",
+                "$ref": "#/$defs/ReceiverClockSpec"
+              },
+              "lo": {
+                "description": "The receiver's common LO error and its coupling (default: coupled to the\nsampling oscillator).",
+                "$ref": "#/$defs/ReceiverLoSpec"
+              },
+              "mount": {
+                "description": "The mount the receiver antenna sits on (default: the platform origin).",
+                "$ref": "#/$defs/Ident"
+              },
+              "name": {
+                "description": "Unique entity name.",
+                "$ref": "#/$defs/Ident"
+              },
+              "platform": {
+                "description": "The platform carrying the receiver antenna.",
+                "$ref": "#/$defs/Ident"
+              },
+              "timestamp": {
+                "description": "The receiver's timestamp clock (default: ideal, reports truth time).",
+                "$ref": "#/$defs/TimestampSpec"
+              }
+            },
+            "required": [
+              "name",
+              "platform",
+              "channels"
+            ]
+          }
+        }
+      ],
+      "required": [
+        "name",
+        "platform"
+      ]
     },
     "BodyVector": {
       "description": "A vector in a platform's body frame (x forward, y right, z down).",
@@ -967,6 +1483,11 @@
       },
       "additionalProperties": false
     },
+    "LibraryName": {
+      "description": "A library item name: a plain identifier, found on the [library] paths as <kind dir>/<name>.toml (contracts §20).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+    },
     "LibraryRef": {
       "description": "A library item name, resolved on the library search path: ASCII letters, digits, '_', '-', '.' and '/'.",
       "type": "string",
@@ -1298,6 +1819,1157 @@
       },
       "additionalProperties": false
     },
+    "PartialAdcSpec": {
+      "description": "The virtual ADC (receiver chain stage 7).",
+      "type": "object",
+      "properties": {
+        "bits": {
+          "description": "Resolution, 2 to 16 bits (default 16).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "enabled": {
+          "description": "Quantize and clip (default true). Off, the channel writes unquantized cf32.",
+          "type": "boolean"
+        },
+        "full_scale": {
+          "description": "Full scale: the power of a CW tone whose components just reach the clip level\n(default 0 dBm).",
+          "$ref": "#/$defs/Power"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialAgcSpec": {
+      "description": "Automatic gain control (receiver chain stage 6, off unless given).",
+      "type": "object",
+      "properties": {
+        "attack": {
+          "description": "Power-tracker coefficient, 0 < attack ≤ 1 (default 0.01).",
+          "type": "number",
+          "format": "double"
+        },
+        "max_gain": {
+          "description": "Largest AGC gain (default 40 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "min_gain": {
+          "description": "Smallest AGC gain (default −40 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "step": {
+          "description": "Gain step, 0 < step ≤ 1 (default 0.01).",
+          "type": "number",
+          "format": "double"
+        },
+        "target": {
+          "description": "Target RMS level relative to the ADC full scale (default −12 dB).",
+          "$ref": "#/$defs/Gain"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialAirframeSpec": {
+      "description": "Airframe blockage primitives (contracts §15.5): inline, or a TOML file with the same\nfields (`fuselage`, `plates`, `shadow_loss`).",
+      "type": "object",
+      "properties": {
+        "fuselage": {
+          "description": "The fuselage cylinder.",
+          "$ref": "#/$defs/PartialFuselageSpec"
+        },
+        "path": {
+          "description": "A TOML file with the airframe, relative to the scenario file. Excludes the inline\nfields.",
+          "type": "string"
+        },
+        "plates": {
+          "description": "Flat convex plates (wings, tail).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartialPlateSpec"
+          }
+        },
+        "shadow_loss": {
+          "description": "Loss of a blocked ray (default 20 dB).",
+          "$ref": "#/$defs/Gain"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialAntennaSpec": {
+      "description": "An antenna definition (contracts §15.3). Which fields apply depends on `kind`;\n`sim lint` rejects the others. Physical sizes are in length units: the pattern is\nbuilt at each link's carrier.",
+      "type": "object",
+      "properties": {
+        "beamwidth": {
+          "description": "SSR azimuth 3 dB beamwidth (ssr: required).",
+          "$ref": "#/$defs/Angle"
+        },
+        "channel": {
+          "description": "SSR channel (ssr; default `sum`).",
+          "$ref": "#/$defs/SsrChannelSpec"
+        },
+        "control_fill": {
+          "description": "SSR control-pattern level toward boresight relative to its peak (ssr; default\n−15 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "diameter": {
+          "description": "Dish diameter (dish: required).",
+          "$ref": "#/$defs/Distance"
+        },
+        "efficiency": {
+          "description": "Dish aperture efficiency, 0 < η ≤ 1 (dish; default 0.6).",
+          "type": "number",
+          "format": "double"
+        },
+        "element": {
+          "description": "Array element antenna (array: required; not itself an array).",
+          "$ref": "#/$defs/LibraryRef"
+        },
+        "elements": {
+          "description": "Array element positions and weights (array: at least one).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartialArrayElementSpec"
+          }
+        },
+        "elevation_cutoff": {
+          "description": "SSR lower elevation cutoff (ssr; default −5°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "elevation_peak": {
+          "description": "SSR elevation of the beam peak (ssr; default 3°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "exponent": {
+          "description": "Patch power-pattern exponent q in cos^q θ (patch; default 2).",
+          "type": "number",
+          "format": "double"
+        },
+        "ground_radius": {
+          "description": "Ground-plane radius (monopole, blade; default: infinite ground plane).",
+          "$ref": "#/$defs/Distance"
+        },
+        "height": {
+          "description": "Monopole height (monopole: required).",
+          "$ref": "#/$defs/Distance"
+        },
+        "kind": {
+          "description": "The antenna model.",
+          "$ref": "#/$defs/AntennaKind"
+        },
+        "name": {
+          "description": "Name, referenced by mounts and arrays (not `isotropic`, which is built in).",
+          "$ref": "#/$defs/Ident"
+        },
+        "path": {
+          "description": "Pattern file in the `iqsim-pattern v1` format, relative to the scenario file\n(grid: required).",
+          "type": "string"
+        },
+        "polarization": {
+          "description": "Polarization (dish, patch; default `vertical`).",
+          "$ref": "#/$defs/PolarizationSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "PartialArrayElementSpec": {
+      "description": "One array element: position in the antenna frame and complex weight.",
+      "type": "object",
+      "properties": {
+        "gain": {
+          "description": "Weight magnitude (default 0 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "phase": {
+          "description": "Weight phase (default 0°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "x": {
+          "description": "Position along antenna x (default 0).",
+          "$ref": "#/$defs/Distance"
+        },
+        "y": {
+          "description": "Position along antenna y (default 0).",
+          "$ref": "#/$defs/Distance"
+        },
+        "z": {
+          "description": "Position along antenna z (default 0).",
+          "$ref": "#/$defs/Distance"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialAttitudeSpec": {
+      "description": "A fixed attitude relative to local north-east-down.",
+      "type": "object",
+      "properties": {
+        "heading": {
+          "description": "Heading (yaw) from true north (default 0°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "pitch": {
+          "description": "Pitch, nose up positive (default 0°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "roll": {
+          "description": "Roll, right wing down positive (default 0°).",
+          "$ref": "#/$defs/Angle"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialBodyVector": {
+      "description": "A vector in a platform's body frame (x forward, y right, z down).",
+      "type": "object",
+      "properties": {
+        "x": {
+          "description": "Forward (default 0).",
+          "$ref": "#/$defs/Distance"
+        },
+        "y": {
+          "description": "Right (default 0).",
+          "$ref": "#/$defs/Distance"
+        },
+        "z": {
+          "description": "Down (default 0).",
+          "$ref": "#/$defs/Distance"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialChannel": {
+      "description": "One tuned channel of a virtual receiver.",
+      "type": "object",
+      "properties": {
+        "adc": {
+          "description": "The virtual ADC (defaults when absent: 0 dBm full scale, 16 bits, on).",
+          "$ref": "#/$defs/PartialAdcSpec"
+        },
+        "agc": {
+          "description": "Automatic gain control (off when absent).",
+          "$ref": "#/$defs/PartialAgcSpec"
+        },
+        "bandwidth": {
+          "description": "Passband width of the receiver response H_rx (below its stopband).",
+          "$ref": "#/$defs/Frequency"
+        },
+        "center_frequency": {
+          "description": "Tuned centre frequency.",
+          "$ref": "#/$defs/Frequency"
+        },
+        "clock": {
+          "description": "Sampling clock model.",
+          "$ref": "#/$defs/PartialClockModelSpec"
+        },
+        "decimation": {
+          "description": "Digital decimation (off when absent).",
+          "$ref": "#/$defs/PartialDecimationSpec"
+        },
+        "front_end": {
+          "description": "Front-end gain and noise figure (off when absent: 0 dB gain, 0 dB noise figure).",
+          "$ref": "#/$defs/PartialFrontEndSpec"
+        },
+        "iq": {
+          "description": "IQ imbalance and DC offset (off when absent).",
+          "$ref": "#/$defs/PartialIqSpec"
+        },
+        "lo": {
+          "description": "Local-oscillator model.",
+          "$ref": "#/$defs/PartialLoModelSpec"
+        },
+        "name": {
+          "description": "Name, unique within the receiver.",
+          "$ref": "#/$defs/Ident"
+        },
+        "response": {
+          "description": "H_rx details beyond the bandwidth.",
+          "$ref": "#/$defs/PartialResponseDetail"
+        },
+        "sample_rate": {
+          "description": "Complex sample rate.",
+          "$ref": "#/$defs/SampleRate"
+        },
+        "sinks": {
+          "description": "Sinks this channel streams to.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ident"
+          }
+        },
+        "thermal_noise": {
+          "description": "Thermal noise kTBF (default true).",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "PartialClockModelSpec": {
+      "description": "A sampling-clock model.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "The clock model.",
+          "$ref": "#/$defs/ClockModel"
+        },
+        "offset": {
+          "description": "Sampling-instant offset for `fixed_offset`: every sample is acquired this much\nlater than nominal.",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialDecimationSpec": {
+      "description": "Digital decimation (receiver chain stage 5).",
+      "type": "object",
+      "properties": {
+        "attenuation": {
+          "description": "Stopband attenuation (default 80 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "bandwidth": {
+          "description": "Passband full width (default 0.8 × the output rate).",
+          "$ref": "#/$defs/Frequency"
+        },
+        "factor": {
+          "description": "Decimation factor, at least 2.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "stopband": {
+          "description": "Stopband full width (default the output rate).",
+          "$ref": "#/$defs/Frequency"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialEmitter": {
+      "description": "An RF emitter on a platform.",
+      "type": "object",
+      "properties": {
+        "behavior": {
+          "description": "Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with\n[`Self::periodic`]), `responder` (with [`Self::responder`]),\n`ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`\n(with [`Self::mode_ac_transponder`]).",
+          "$ref": "#/$defs/LibraryRef"
+        },
+        "frequency": {
+          "description": "Carrier frequency.",
+          "$ref": "#/$defs/Frequency"
+        },
+        "iq_file": {
+          "description": "The recording an `iq_file` waveform plays (required exactly when\n`waveform = \"iq_file\"`).",
+          "$ref": "#/$defs/PartialIqFileSpec"
+        },
+        "mode_ac_transponder": {
+          "description": "A Mode A/C transponder's settings (required exactly when\n`behavior = \"mode_ac_transponder\"`).",
+          "$ref": "#/$defs/PartialModeAcTransponderSpec"
+        },
+        "mount": {
+          "description": "The mount the emitter radiates from (default: the platform origin).",
+          "$ref": "#/$defs/Ident"
+        },
+        "name": {
+          "description": "Unique entity name.",
+          "$ref": "#/$defs/Ident"
+        },
+        "periodic": {
+          "description": "Schedule of a `periodic` emitter (required exactly when\n`behavior = \"periodic\"`).",
+          "$ref": "#/$defs/PartialPeriodicSpec"
+        },
+        "platform": {
+          "description": "The platform carrying the emitter.",
+          "$ref": "#/$defs/Ident"
+        },
+        "power": {
+          "description": "Transmit power at the antenna input.",
+          "$ref": "#/$defs/Power"
+        },
+        "pulse": {
+          "description": "The pulse a `pulse` waveform transmits per emission (required exactly when\n`waveform = \"pulse\"`).",
+          "$ref": "#/$defs/PartialPulseSpec"
+        },
+        "responder": {
+          "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
+          "$ref": "#/$defs/PartialResponderSpec"
+        },
+        "ssr_interrogator": {
+          "description": "An SSR interrogator's settings (only with `behavior = \"ssr_interrogator\"`;\nevery field has a default except `prf`, so the table is required).",
+          "$ref": "#/$defs/PartialSsrInterrogatorSpec"
+        },
+        "waveform": {
+          "description": "Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+          "$ref": "#/$defs/LibraryRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "PartialFrontEndSpec": {
+      "description": "Front-end gain and noise figure (receiver chain stage 1).",
+      "type": "object",
+      "properties": {
+        "gain": {
+          "description": "Power gain from the receiver input to the ADC input.",
+          "$ref": "#/$defs/Gain"
+        },
+        "noise_figure": {
+          "description": "Noise figure (default 0 dB).",
+          "$ref": "#/$defs/Gain"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialFuselageSpec": {
+      "description": "A solid cylinder between two axis points in the body frame.",
+      "type": "object",
+      "properties": {
+        "back": {
+          "description": "Back axis point (tail).",
+          "$ref": "#/$defs/PartialBodyVector"
+        },
+        "front": {
+          "description": "Front axis point (nose).",
+          "$ref": "#/$defs/PartialBodyVector"
+        },
+        "radius": {
+          "description": "Radius.",
+          "$ref": "#/$defs/Distance"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialGpsdoSpec": {
+      "description": "A GPSDO discipline of a receiver oscillator.",
+      "type": "object",
+      "properties": {
+        "pps_noise": {
+          "description": "RMS PPS measurement noise per update (default 20 ns).",
+          "$ref": "#/$defs/Duration"
+        },
+        "time_constant": {
+          "description": "Loop time constant (at least 20 update intervals; default 100 s).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialIdentSpec": {
+      "description": "One SPI activation.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "Truth time the pilot presses IDENT (not negative).",
+          "$ref": "#/$defs/Duration"
+        },
+        "duration": {
+          "description": "How long SPI is sent (default 18 s; 15 to 30 s per Annex 10).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialIqFileSpec": {
+      "description": "An IQ-file emitter: a SigMF ci16_le or cf32_le recording played on the emitter's\ncarrier (contracts §5.6). The emitter `frequency` is the RF frequency of the file's\n0 Hz, and its native rate is the recording's `core:sample_rate`.",
+      "type": "object",
+      "properties": {
+        "end": {
+          "description": "What happens after the last sample.",
+          "$ref": "#/$defs/EndPolicySpec"
+        },
+        "normalization": {
+          "description": "How sample values map to the emitter `power`.",
+          "$ref": "#/$defs/NormalizationSpec"
+        },
+        "path": {
+          "description": "The recording: its `.sigmf-meta` or `.sigmf-data` file, or the common stem,\nrelative to the scenario file unless absolute.",
+          "type": "string"
+        },
+        "response": {
+          "description": "The source reconstruction response (defaults: bandwidth 0.8 × and stopband 1 ×\nthe native rate, 80 dB).",
+          "$ref": "#/$defs/PartialSourceResponseSpec"
+        },
+        "sample_rate": {
+          "description": "The native rate, if stated: it must equal the recording's `core:sample_rate`.",
+          "$ref": "#/$defs/SampleRate"
+        },
+        "start": {
+          "description": "Truth time at which sample 0 is emitted (default 0 s, not negative).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialIqSpec": {
+      "description": "IQ imbalance and DC offset (receiver chain stage 4).",
+      "type": "object",
+      "properties": {
+        "dc_i": {
+          "description": "DC offset on I as a fraction of the ADC full scale (default 0).",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "dc_q": {
+          "description": "DC offset on Q as a fraction of the ADC full scale (default 0).",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "gain_imbalance": {
+          "description": "Q-branch gain relative to I (default 0 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "phase_skew": {
+          "description": "Quadrature skew (default 0°, below 45°).",
+          "$ref": "#/$defs/Angle"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialLimitsSpec": {
+      "description": "Performance limits (contracts §13.4 has the defaults).",
+      "type": "object",
+      "properties": {
+        "accel": {
+          "description": "Largest acceleration in speed changes (default 1 m/s²).",
+          "$ref": "#/$defs/Acceleration"
+        },
+        "bank": {
+          "description": "Bank angle of route turns (default 25°, below 80°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "climb_rate": {
+          "description": "Route climb and descent rate (default 1500 ft/min).",
+          "$ref": "#/$defs/Speed"
+        },
+        "jerk": {
+          "description": "Jerk in speed changes (default 0.5 m/s³).",
+          "$ref": "#/$defs/Jerk"
+        },
+        "roll_rate": {
+          "description": "Roll rate (default 10 deg/s).",
+          "$ref": "#/$defs/AngularRate"
+        },
+        "vertical_accel": {
+          "description": "Largest vertical acceleration (default 0.5 m/s²).",
+          "$ref": "#/$defs/Acceleration"
+        },
+        "vertical_jerk": {
+          "description": "Vertical jerk (default 0.25 m/s³).",
+          "$ref": "#/$defs/Jerk"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialLoModelSpec": {
+      "description": "A local-oscillator model.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "The LO model.",
+          "$ref": "#/$defs/LoModel"
+        },
+        "offset": {
+          "description": "LO frequency error for `fixed_offset` (LO minus nominal).",
+          "$ref": "#/$defs/Frequency"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialManeuverSpec": {
+      "description": "One maneuver primitive.\n\n- `straight`: `duration`.\n- `turn`: `rate` or `bank`; then `duration`, `heading` or `by`; `direction` is\n  required with `duration` and `by` (with `heading` the default is the shortest\n  way).\n- `climb`: `vertical_rate` or `angle` (negative descends); then `altitude` or\n  `duration`.\n- `speed`: `speed`.",
+      "type": "object",
+      "properties": {
+        "altitude": {
+          "description": "Level off at this altitude.",
+          "$ref": "#/$defs/Altitude"
+        },
+        "angle": {
+          "description": "Climb or descent flight-path angle.",
+          "$ref": "#/$defs/Angle"
+        },
+        "bank": {
+          "description": "Turn bank angle.",
+          "$ref": "#/$defs/Angle"
+        },
+        "by": {
+          "description": "Turn by this angle relative to a straight path.",
+          "$ref": "#/$defs/Angle"
+        },
+        "direction": {
+          "description": "Turn direction.",
+          "$ref": "#/$defs/DirectionSpec"
+        },
+        "duration": {
+          "description": "Total duration (straight; turn and climb by duration).",
+          "$ref": "#/$defs/Duration"
+        },
+        "heading": {
+          "description": "Turn to this track angle.",
+          "$ref": "#/$defs/Angle"
+        },
+        "kind": {
+          "description": "The primitive.",
+          "$ref": "#/$defs/ManeuverKind"
+        },
+        "rate": {
+          "description": "Turn rate.",
+          "$ref": "#/$defs/AngularRate"
+        },
+        "speed": {
+          "description": "Target speed.",
+          "$ref": "#/$defs/Speed"
+        },
+        "vertical_rate": {
+          "description": "Climb or descent rate.",
+          "$ref": "#/$defs/Speed"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialModeAcTransponderSpec": {
+      "description": "A Mode A/C transponder (contracts §17.4). It receives with, and replies from, the\nemitter's mount. The emitter `frequency` is the nominal reply carrier.",
+      "type": "object",
+      "properties": {
+        "altitude_reporting": {
+          "description": "Whether Mode C replies carry the pressure altitude (default true; otherwise\nframing pulses only).",
+          "type": "boolean"
+        },
+        "carrier_spread": {
+          "description": "Spread of this unit's carrier offset: the reply carrier is `frequency` plus a\nuniform draw in ±spread from the unit's Philox stream, at resolution (default\n1 MHz; `\"0 Hz\"` pins it). The carrier must stay within 1090 ± 3 MHz.",
+          "$ref": "#/$defs/Frequency"
+        },
+        "dead_time": {
+          "description": "Dead time after the end of each reply (default 100 µs; 0 to 125 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "fall": {
+          "description": "Pulse fall time (default 100 ns; 0 to 1 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "ident": {
+          "description": "SPI (ident) activations: Mode A replies inside one carry the SPI pulse.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartialIdentSpec"
+          }
+        },
+        "interrogators": {
+          "description": "The interrogators it answers. Omitted: every `ssr_interrogator` emitter; an\nempty list: none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ident"
+          }
+        },
+        "mtl": {
+          "description": "Minimum triggering level at the antenna (default −74 dBm).",
+          "$ref": "#/$defs/Power"
+        },
+        "reply_delay": {
+          "description": "P3 → F1 reply delay (default 3 µs; 2.5 to 3.5 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "reply_jitter": {
+          "description": "Peak reply jitter: uniform in ±jitter per reply (default 50 ns; 0 to 50 ns, so\nthe total stays within 0.1 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "rise": {
+          "description": "Pulse rise time (default 75 ns; 0 to 1 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "squawk": {
+          "description": "Mode A identity code: four octal digits, e.g. `\"7000\"`.",
+          "type": "string"
+        },
+        "suppression": {
+          "description": "Suppression after a suppressing P1–P2 pair (default 35 µs; 25 to 45 µs).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialMount": {
+      "description": "An antenna mount on a platform (contracts §15.4): an antenna, its phase centre's\nlever arm and its orientation in the body frame.",
+      "type": "object",
+      "properties": {
+        "antenna": {
+          "description": "The antenna: the built-in `isotropic` or the name of an `[[antennas]]` entry.",
+          "$ref": "#/$defs/LibraryRef"
+        },
+        "lever_arm": {
+          "description": "Phase centre offset from the platform origin, body frame (x forward, y right,\nz down; default 0).",
+          "$ref": "#/$defs/PartialBodyVector"
+        },
+        "name": {
+          "description": "Name, unique within the platform.",
+          "$ref": "#/$defs/Ident"
+        },
+        "orientation": {
+          "description": "Antenna frame relative to the body (3-2-1 yaw, pitch, roll; default identity).",
+          "$ref": "#/$defs/PartialOrientationSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "PartialOrientationSpec": {
+      "description": "An antenna frame's orientation relative to the body: `q_body_ant =\nq_z(yaw) ⊗ q_y(pitch) ⊗ q_x(roll)` (contracts §12.4).",
+      "type": "object",
+      "properties": {
+        "pitch": {
+          "description": "Rotation about the new y (default 0°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "roll": {
+          "description": "Rotation about the new x (default 0°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "yaw": {
+          "description": "Rotation about body z (default 0°).",
+          "$ref": "#/$defs/Angle"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialPeriodicSpec": {
+      "description": "A periodic emitter's schedule: an emission at `start` and every `interval` after.",
+      "type": "object",
+      "properties": {
+        "interval": {
+          "description": "Emission interval (positive).",
+          "$ref": "#/$defs/Duration"
+        },
+        "start": {
+          "description": "Truth time of the first emission (default 0 s; not negative).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialPlateSpec": {
+      "description": "A flat convex polygon of zero thickness, body frame.",
+      "type": "object",
+      "properties": {
+        "corners": {
+          "description": "Corners in order (at least 3, coplanar, convex).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartialBodyVector"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialPlatform": {
+      "description": "A platform: a body with a position, trajectory and antenna mounts.",
+      "type": "object",
+      "properties": {
+        "airframe": {
+          "description": "Airframe blockage primitives (default: none, nothing is blocked).",
+          "$ref": "#/$defs/PartialAirframeSpec"
+        },
+        "mounts": {
+          "description": "Antenna mounts on the platform body.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartialMount"
+          }
+        },
+        "name": {
+          "description": "Unique entity name.",
+          "$ref": "#/$defs/Ident"
+        },
+        "position": {
+          "description": "Initial position (required, except for `track` trajectories, which start at\ntheir first point).",
+          "$ref": "#/$defs/Position"
+        },
+        "trajectory": {
+          "description": "Motion model (default `static`).",
+          "$ref": "#/$defs/PartialTrajectory"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "PartialPulseSpec": {
+      "description": "One rectangular pulse with linear edges: it rises over `rise` from the emission\ntime, starts to fall at `width` and has fallen by `width + fall`.",
+      "type": "object",
+      "properties": {
+        "fall": {
+          "description": "Fall time (default 50 ns; 0 to 1 ms).",
+          "$ref": "#/$defs/Duration"
+        },
+        "rise": {
+          "description": "Rise time (default 50 ns; 0 to `width` and at most 1 ms).",
+          "$ref": "#/$defs/Duration"
+        },
+        "width": {
+          "description": "Rise start to fall start (positive).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialReceiver": {
+      "description": "A virtual receiver: an antenna on a platform feeding one or more channels.",
+      "type": "object",
+      "properties": {
+        "channels": {
+          "description": "Receiver channels (at least one).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartialChannel"
+          }
+        },
+        "clock": {
+          "description": "The receiver's sampling oscillator, shared by all its channels (default: ideal).",
+          "$ref": "#/$defs/PartialReceiverClockSpec"
+        },
+        "lo": {
+          "description": "The receiver's common LO error and its coupling (default: coupled to the\nsampling oscillator).",
+          "$ref": "#/$defs/PartialReceiverLoSpec"
+        },
+        "mount": {
+          "description": "The mount the receiver antenna sits on (default: the platform origin).",
+          "$ref": "#/$defs/Ident"
+        },
+        "name": {
+          "description": "Unique entity name.",
+          "$ref": "#/$defs/Ident"
+        },
+        "platform": {
+          "description": "The platform carrying the receiver antenna.",
+          "$ref": "#/$defs/Ident"
+        },
+        "timestamp": {
+          "description": "The receiver's timestamp clock (default: ideal, reports truth time).",
+          "$ref": "#/$defs/PartialTimestampSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "PartialReceiverClockSpec": {
+      "description": "A receiver's sampling oscillator (contracts §3.1). Every channel samples on its own\nnominal grid of this oscillator's time, so channels at different rates share one\nerror process.",
+      "type": "object",
+      "properties": {
+        "aging_ppb_per_day": {
+          "description": "Linear frequency drift (aging), ppb per day.",
+          "type": "number",
+          "format": "double"
+        },
+        "frequency_error_ppm": {
+          "description": "Fractional frequency error at truth time 0, ppm (positive = fast: samples come\nearly). |error| plus drift over the run must stay below 1953 ppm.",
+          "type": "number",
+          "format": "double"
+        },
+        "gpsdo": {
+          "description": "Optional GPSDO discipline.",
+          "$ref": "#/$defs/PartialGpsdoSpec"
+        },
+        "offset": {
+          "description": "Truth time at which the oscillator's time is 0 (default 0 s): every sample is\nacquired this much later than nominal.",
+          "$ref": "#/$defs/Duration"
+        },
+        "random_walk_per_sqrt_s": {
+          "description": "Random-walk FM: the free-running frequency changes by this times √h (h the\nupdate interval in seconds, unit Gaussian from Philox) at each update.",
+          "type": "number",
+          "format": "double"
+        },
+        "update_interval": {
+          "description": "Update interval of the random processes (default 100 ms, 1 µs to 1 s). The\nfrequency is held constant over each interval.",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialReceiverLoSpec": {
+      "description": "A receiver's common LO error (contracts §3.3).",
+      "type": "object",
+      "properties": {
+        "coupling": {
+          "description": "How the LO relates to the sampling oscillator.",
+          "$ref": "#/$defs/LoCoupling"
+        },
+        "frequency_error_ppm": {
+          "description": "Its own fractional frequency error, ppm (`independent` only): every channel's\nLO is off by its centre frequency times this.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialResponderSpec": {
+      "description": "A responder's trigger: it answers each emission of `source` that reaches its antenna\n(the emitter's mount) with at least `sensitivity`, `delay` after the arrival.",
+      "type": "object",
+      "properties": {
+        "delay": {
+          "description": "Arrival to reply (not negative).",
+          "$ref": "#/$defs/Duration"
+        },
+        "sensitivity": {
+          "description": "Smallest received power that triggers a reply.",
+          "$ref": "#/$defs/Power"
+        },
+        "source": {
+          "description": "The pulsed emitter it answers (not itself).",
+          "$ref": "#/$defs/Ident"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialResponseDetail": {
+      "description": "Details of a pre-sampling tap response (H_rx or B_out), beyond its bandwidth.\n\nThe response is a linear-phase lowpass with passband edge `bandwidth / 2` and\nstopband edge `stopband / 2` around the centre (contracts §5.1).",
+      "type": "object",
+      "properties": {
+        "attenuation": {
+          "description": "Minimum stopband attenuation (default 80 dB, 20 to 200 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "group_delay": {
+          "description": "Group delay (default 0, at most 1 ms).",
+          "$ref": "#/$defs/Duration"
+        },
+        "stopband": {
+          "description": "Full width at which the stopband begins (default: the complex sample rate).\nIt must exceed the bandwidth and be at most the sample rate.",
+          "$ref": "#/$defs/Frequency"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialSourceResponseSpec": {
+      "description": "The source reconstruction response of an IQ-file emitter (full widths).",
+      "type": "object",
+      "properties": {
+        "attenuation": {
+          "description": "Stopband attenuation (default 80 dB, 20 to 200 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "bandwidth": {
+          "description": "Passband full width (default 0.8 × the native rate).",
+          "$ref": "#/$defs/Frequency"
+        },
+        "stopband": {
+          "description": "Stopband full width (default the native rate, at most the native rate).",
+          "$ref": "#/$defs/Frequency"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialSsrInterrogatorSpec": {
+      "description": "An SSR Mode A/C interrogator (contracts §17.3). The emitter's `mount` carries the\nsum pattern (P1, P3); the control pattern (P2) is `control_antenna` on the same\nmount. Both turn together with the scan.",
+      "type": "object",
+      "properties": {
+        "control_antenna": {
+          "description": "The antenna radiating P2 (an `[[antennas]]` entry, usually `kind = \"ssr\"` with\n`channel = \"control\"`), installed like the emitter's mount.",
+          "$ref": "#/$defs/LibraryRef"
+        },
+        "control_power": {
+          "description": "P2 power at the control antenna input relative to the P1/P3 power (default\n0 dB; `\"off\"` is not available: use a very low value).",
+          "$ref": "#/$defs/Gain"
+        },
+        "fall": {
+          "description": "Pulse fall time (default 100 ns; 0 to 1 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "interlace": {
+          "description": "Modes in turn (default `[\"A\", \"C\"]`).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InterrogationModeSpec"
+          }
+        },
+        "jitter": {
+          "description": "Peak PRI jitter: each interval gets a uniform offset in ±jitter from the\ninterrogator's Philox stream (default 0).",
+          "$ref": "#/$defs/Duration"
+        },
+        "prf": {
+          "description": "Nominal pulse repetition frequency (positive; the PRI is 1/PRF rounded to 1 ps).",
+          "$ref": "#/$defs/Frequency"
+        },
+        "rise": {
+          "description": "Pulse rise time (default 75 ns; 0 to 1 µs).",
+          "$ref": "#/$defs/Duration"
+        },
+        "scan_period": {
+          "description": "One antenna revolution (default 4.8 s, 12.5 rpm; positive).",
+          "$ref": "#/$defs/Duration"
+        },
+        "stagger": {
+          "description": "Offsets added to the PRI in turn, interrogation by interrogation (default none).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Duration"
+          }
+        },
+        "start": {
+          "description": "Truth time of the first interrogation (default 0 s; not negative).",
+          "$ref": "#/$defs/Duration"
+        },
+        "start_azimuth": {
+          "description": "Scan rotation at truth time 0, clockwise from the mount's orientation seen from\nabove (default 0°). With a north-looking mount on a level site it is the\nboresight's true azimuth.",
+          "$ref": "#/$defs/Angle"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialTimestampSpec": {
+      "description": "A receiver's timestamp clock (contracts §3.2).",
+      "type": "object",
+      "properties": {
+        "frequency_error_ppm": {
+          "description": "Its own fractional frequency error, ppm (`independent` only).",
+          "type": "number",
+          "format": "double"
+        },
+        "model": {
+          "description": "The timestamp model.",
+          "$ref": "#/$defs/TimestampModel"
+        },
+        "offset": {
+          "description": "Constant offset added to every reported time (default 0 s).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialTrackPointSpec": {
+      "description": "A recorded track position.",
+      "type": "object",
+      "properties": {
+        "alt": {
+          "description": "Altitude.",
+          "$ref": "#/$defs/Altitude"
+        },
+        "lat": {
+          "description": "Latitude.",
+          "$ref": "#/$defs/Latitude"
+        },
+        "lon": {
+          "description": "Longitude.",
+          "$ref": "#/$defs/Longitude"
+        },
+        "time": {
+          "description": "Truth time of the fix.",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialTrajectory": {
+      "description": "A platform motion model (contracts §13). Which fields apply depends on `kind`;\n`sim lint` rejects the others.",
+      "type": "object",
+      "properties": {
+        "angle_of_attack": {
+          "description": "Angle of attack added to the derived pitch (airborne kinds; default 0°).",
+          "$ref": "#/$defs/Angle"
+        },
+        "attitude": {
+          "description": "Fixed attitude of a static platform (default: nose north, level).",
+          "$ref": "#/$defs/PartialAttitudeSpec"
+        },
+        "heading": {
+          "description": "Initial track angle from true north (maneuvers and ground: required; route:\ndefault towards the first waypoint).",
+          "$ref": "#/$defs/Angle"
+        },
+        "kind": {
+          "description": "The trajectory kind (default `static`).",
+          "$ref": "#/$defs/TrajectoryKind"
+        },
+        "limits": {
+          "description": "Performance limits and route defaults.",
+          "$ref": "#/$defs/PartialLimitsSpec"
+        },
+        "maneuvers": {
+          "description": "Maneuver primitives, flown in order (maneuvers; ground).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartialManeuverSpec"
+          }
+        },
+        "points": {
+          "description": "Recorded positions, in increasing time order (track; at least two).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartialTrackPointSpec"
+          }
+        },
+        "smoothing": {
+          "description": "Track smoothing time constant τ (default 0 s, which interpolates the points).\nMotion faster than 1/τ rad/s is attenuated by 1/(1 + (ωτ)⁴).",
+          "$ref": "#/$defs/Duration"
+        },
+        "speed": {
+          "description": "Initial speed (maneuvers, route, ground: required).",
+          "$ref": "#/$defs/Speed"
+        },
+        "start": {
+          "description": "Truth time of the initial state (maneuvers, route, ground; default 0 s).",
+          "$ref": "#/$defs/Duration"
+        },
+        "waypoints": {
+          "description": "Waypoints, flown over in order (route; ground).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartialWaypointSpec"
+          }
+        },
+        "wind": {
+          "description": "Constant wind, which crabs the derived heading (airborne kinds; default none).",
+          "$ref": "#/$defs/PartialWindSpec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialWaypointSpec": {
+      "description": "A route waypoint.",
+      "type": "object",
+      "properties": {
+        "alt": {
+          "description": "Altitude reached by the waypoint (AGL for ground platforms).",
+          "$ref": "#/$defs/Altitude"
+        },
+        "lat": {
+          "description": "Latitude.",
+          "$ref": "#/$defs/Latitude"
+        },
+        "lon": {
+          "description": "Longitude.",
+          "$ref": "#/$defs/Longitude"
+        },
+        "speed": {
+          "description": "Speed reached by the waypoint (default: unchanged).",
+          "$ref": "#/$defs/Speed"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialWindSpec": {
+      "description": "A constant wind.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "Direction the wind blows from, from true north.",
+          "$ref": "#/$defs/Angle"
+        },
+        "speed": {
+          "description": "Wind speed.",
+          "$ref": "#/$defs/Speed"
+        }
+      },
+      "additionalProperties": false
+    },
     "PeriodicSpec": {
       "description": "A periodic emitter's schedule: an emission at `start` and every `interval` after.",
       "type": "object",
@@ -1359,6 +3031,72 @@
         "trajectory": {
           "description": "Motion model (default `static`).",
           "$ref": "#/$defs/Trajectory"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "PlatformEmitter": {
+      "description": "An emitter listed on a platform (no `platform` key): a template default to override, merged by name, or a new emitter.",
+      "type": "object",
+      "properties": {
+        "behavior": {
+          "description": "Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with\n[`Self::periodic`]), `responder` (with [`Self::responder`]),\n`ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`\n(with [`Self::mode_ac_transponder`]).",
+          "$ref": "#/$defs/LibraryRef"
+        },
+        "frequency": {
+          "description": "Carrier frequency.",
+          "$ref": "#/$defs/Frequency"
+        },
+        "iq_file": {
+          "description": "The recording an `iq_file` waveform plays (required exactly when\n`waveform = \"iq_file\"`).",
+          "$ref": "#/$defs/PartialIqFileSpec"
+        },
+        "mode_ac_transponder": {
+          "description": "A Mode A/C transponder's settings (required exactly when\n`behavior = \"mode_ac_transponder\"`).",
+          "$ref": "#/$defs/PartialModeAcTransponderSpec"
+        },
+        "mount": {
+          "description": "The mount the emitter radiates from (default: the platform origin).",
+          "$ref": "#/$defs/Ident"
+        },
+        "name": {
+          "description": "Unique entity name.",
+          "$ref": "#/$defs/Ident"
+        },
+        "periodic": {
+          "description": "Schedule of a `periodic` emitter (required exactly when\n`behavior = \"periodic\"`).",
+          "$ref": "#/$defs/PartialPeriodicSpec"
+        },
+        "power": {
+          "description": "Transmit power at the antenna input.",
+          "$ref": "#/$defs/Power"
+        },
+        "preset": {
+          "description": "Emitter preset (emitters/<name>.toml, e.g. an interrogator or transponder preset) merged under this table; the table's own fields win.",
+          "allOf": [
+            {
+              "$ref": "#/$defs/LibraryName"
+            }
+          ]
+        },
+        "pulse": {
+          "description": "The pulse a `pulse` waveform transmits per emission (required exactly when\n`waveform = \"pulse\"`).",
+          "$ref": "#/$defs/PartialPulseSpec"
+        },
+        "responder": {
+          "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
+          "$ref": "#/$defs/PartialResponderSpec"
+        },
+        "ssr_interrogator": {
+          "description": "An SSR interrogator's settings (only with `behavior = \"ssr_interrogator\"`;\nevery field has a default except `prf`, so the table is required).",
+          "$ref": "#/$defs/PartialSsrInterrogatorSpec"
+        },
+        "waveform": {
+          "description": "Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+          "$ref": "#/$defs/LibraryRef"
         }
       },
       "additionalProperties": false,
@@ -1948,6 +3686,82 @@
       "required": [
         "control_antenna",
         "prf"
+      ]
+    },
+    "StandalonePlatformEmitter": {
+      "description": "An emitter on a platform without a template: complete unless an emitter preset supplies its fields.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/PlatformEmitter"
+        },
+        {
+          "if": {
+            "not": {
+              "required": [
+                "preset"
+              ]
+            }
+          },
+          "then": {
+            "properties": {
+              "behavior": {
+                "description": "Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with\n[`Self::periodic`]), `responder` (with [`Self::responder`]),\n`ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`\n(with [`Self::mode_ac_transponder`]).",
+                "$ref": "#/$defs/LibraryRef"
+              },
+              "frequency": {
+                "description": "Carrier frequency.",
+                "$ref": "#/$defs/Frequency"
+              },
+              "iq_file": {
+                "description": "The recording an `iq_file` waveform plays (required exactly when\n`waveform = \"iq_file\"`).",
+                "$ref": "#/$defs/IqFileSpec"
+              },
+              "mode_ac_transponder": {
+                "description": "A Mode A/C transponder's settings (required exactly when\n`behavior = \"mode_ac_transponder\"`).",
+                "$ref": "#/$defs/ModeAcTransponderSpec"
+              },
+              "mount": {
+                "description": "The mount the emitter radiates from (default: the platform origin).",
+                "$ref": "#/$defs/Ident"
+              },
+              "name": {
+                "description": "Unique entity name.",
+                "$ref": "#/$defs/Ident"
+              },
+              "periodic": {
+                "description": "Schedule of a `periodic` emitter (required exactly when\n`behavior = \"periodic\"`).",
+                "$ref": "#/$defs/PeriodicSpec"
+              },
+              "power": {
+                "description": "Transmit power at the antenna input.",
+                "$ref": "#/$defs/Power"
+              },
+              "pulse": {
+                "description": "The pulse a `pulse` waveform transmits per emission (required exactly when\n`waveform = \"pulse\"`).",
+                "$ref": "#/$defs/PartialPulseSpec"
+              },
+              "responder": {
+                "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
+                "$ref": "#/$defs/ResponderSpec"
+              },
+              "ssr_interrogator": {
+                "description": "An SSR interrogator's settings (only with `behavior = \"ssr_interrogator\"`;\nevery field has a default except `prf`, so the table is required).",
+                "$ref": "#/$defs/SsrInterrogatorSpec"
+              },
+              "waveform": {
+                "description": "Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+                "$ref": "#/$defs/LibraryRef"
+              }
+            },
+            "required": [
+              "name",
+              "frequency",
+              "power",
+              "behavior",
+              "waveform"
+            ]
+          }
+        }
       ]
     },
     "TimestampModel": {

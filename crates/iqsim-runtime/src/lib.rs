@@ -21,9 +21,12 @@ mod sinks;
 pub mod trajectory;
 
 pub use offline::{
-    GeometryLog, LoadedScenario, PathFitSummary, ReplayReport, RunError, RunOptions,
-    TRUTH_SCHEMA_VERSION, build_identity, load_scenario, replay, run_controlled, run_offline,
-    run_realtime, truth_record,
+    GeometryLog, LIBRARY_ITEM_FORMAT, LoadedScenario, PathFitSummary, ReplayReport, RunError,
+    RunOptions, TRUTH_SCHEMA_VERSION, build_identity, load_scenario, load_scenario_with, replay,
+    replay_with, run_controlled, run_offline, run_realtime, truth_record,
 };
 pub use pipeline::{Pipeline, PipelineResult, PipelineStatus};
-pub use plan::{ResolveError, ResolvedScenario, RunPlan, StreamPlan, resolve};
+pub use plan::{
+    ResolveError, ResolvedLibrary, ResolvedLibraryItem, ResolvedScenario, RunPlan, StreamPlan,
+    resolve,
+};
