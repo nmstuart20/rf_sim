@@ -1,0 +1,57 @@
+# One 10 MS/s ci16 strict framed stream fanned out to three consumers: each copy
+# crosses the NIC, so 3 × 320 Mb/s plus framing, TCP and acknowledgements exceed
+# the 1 GbE budget. The run is offline, so this is a warning: pacing slows it.
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 1
+run_mode = "offline"
+
+[metadata]
+name = "fan_out"
+
+[render]
+duration = "10 ms"
+block = "1 ms"
+
+[[platforms]]
+name = "beacon"
+position = { lat = "38°55'00.0\"N", lon = "77°02'11.5\"W", alt = "10 m AGL" }
+mounts = [{ name = "top", antenna = "isotropic" }]
+
+[[platforms]]
+name = "site"
+position = { mgrs = "18SUJ2337106519", alt = "25 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic" }]
+
+[[emitters]]
+name = "cw"
+platform = "beacon"
+mount = "top"
+frequency = "1090 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "mast"
+
+[[receivers.channels]]
+name = "ch0"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+sinks = ["strict"]
+
+[[sinks]]
+name = "strict"
+kind = "zmq_framed"
+endpoint = "tcp://192.0.2.10:5555"
+consumers = ["geoloc", "monitor", "archive"]
+resources = ["gbe"]
+
+[[resources]]
+name = "gbe"
+kind = "nic"
+capacity = "1 Gb/s"

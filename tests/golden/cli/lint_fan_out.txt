@@ -1,0 +1,9 @@
+$ sim lint crates/iqsim-cli/tests/dry_run/fan_out.toml
+exit: 0
+--- stdout ---
+crates/iqsim-cli/tests/dry_run/fan_out.toml: ok (1 warning)
+--- stderr ---
+crates/iqsim-cli/tests/dry_run/fan_out.toml:55:8: warning: resource "gbe" (nic) is over its offline budget: 1.02 Gb/s needed outbound, 900 Mb/s usable (1.00 Gb/s capacity less 10 % headroom); strict 1.02 Gb/s
+55 | name = "gbe"
+   |        ^^^^^
+  = help: offline pacing slows the run to fit (at least 1.14 × real time); lower the sample rate of the streams on "strict", drop consumers of "strict" (each consumer is another copy on the wire), or raise `capacity` (or lower `headroom`) only if a measurement shows more

@@ -1,0 +1,71 @@
+# Two 20 MS/s ci16 VITA-49 streams on one 1 GbE NIC, paced in real time. Each fits
+# alone (about 0.67 Gb/s with packet overhead), but together they need more than
+# 1.28 Gb/s against 0.9 Gb/s usable: the budget rejects the run.
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 1
+run_mode = "realtime"
+
+[metadata]
+name = "shared_nic"
+
+[render]
+duration = "10 ms"
+block = "1 ms"
+
+[[platforms]]
+name = "beacon"
+position = { lat = "38°55'00.0\"N", lon = "77°02'11.5\"W", alt = "10 m AGL" }
+mounts = [{ name = "top", antenna = "isotropic" }]
+
+[[platforms]]
+name = "site"
+position = { mgrs = "18SUJ2337106519", alt = "25 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic" }]
+
+[[emitters]]
+name = "cw"
+platform = "beacon"
+mount = "top"
+frequency = "1090 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "mast"
+
+[[receivers.channels]]
+name = "ch0"
+center_frequency = "1090 MHz"
+sample_rate = "20 MS/s"
+bandwidth = "16 MHz"
+sinks = ["vrt0"]
+
+[[receivers.channels]]
+name = "ch1"
+center_frequency = "1030 MHz"
+sample_rate = "20 MS/s"
+bandwidth = "16 MHz"
+sinks = ["vrt1"]
+
+[[sinks]]
+name = "vrt0"
+kind = "vita49"
+endpoint = "udp://192.0.2.10:4991"
+mtu = 1500
+resources = ["gbe"]
+
+[[sinks]]
+name = "vrt1"
+kind = "vita49"
+endpoint = "udp://192.0.2.10:4992"
+mtu = 1500
+resources = ["gbe"]
+
+[[resources]]
+name = "gbe"
+kind = "nic"
+capacity = "1 Gb/s"

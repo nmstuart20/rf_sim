@@ -1,0 +1,92 @@
+# Plausibility and attachment advisories: a transponder at 10 W, an antenna no mount
+# uses, an emitter that skips its platform's mount, two overlapping channels, and an
+# emitter at 2.4 GHz that no receiver channel covers.
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 1
+run_mode = "offline"
+
+[metadata]
+name = "advisories"
+
+[library]
+paths = ["../../../../library"]
+
+[render]
+duration = "10 ms"
+block = "1 ms"
+
+[[platforms]]
+name = "beacon"
+position = { lat = "38°55'00.0\"N", lon = "77°02'11.5\"W", alt = "10 m AGL" }
+mounts = [{ name = "top", antenna = "isotropic" }]
+
+[[antennas]]
+name = "spare-dipole"
+kind = "half_wave_dipole"
+
+[[platforms]]
+name = "aircraft"
+position = { lat = "38°56'00.0\"N", lon = "77°02'11.5\"W", alt = "3000 m MSL" }
+mounts = [{ name = "belly", antenna = "isotropic" }]
+
+[[platforms]]
+name = "site"
+position = { mgrs = "18SUJ2337106519", alt = "25 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic" }]
+
+[[emitters]]
+name = "cw"
+platform = "beacon"
+mount = "top"
+frequency = "1090 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "mast"
+
+[[emitters]]
+name = "xpdr"
+platform = "aircraft"
+mount = "belly"
+preset = "mode_ac_transponder"
+power = "10 W"
+
+[emitters.mode_ac_transponder]
+squawk = "1200"
+
+[[emitters]]
+name = "wifi"
+platform = "aircraft"
+frequency = "2437 MHz"
+power = "20 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[receivers.channels]]
+name = "ch0"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+sinks = ["rec"]
+
+[[receivers.channels]]
+name = "ch1"
+center_frequency = "1092 MHz"
+sample_rate = "5 MS/s"
+bandwidth = "4 MHz"
+sinks = ["rec"]
+
+[[sinks]]
+name = "rec"
+kind = "sigmf"
+resources = ["scratch"]
+
+[[resources]]
+name = "scratch"
+kind = "disk"
+capacity = "400 MB/s"

@@ -1,0 +1,20 @@
+$ sim lint examples/reference_modeac.toml
+exit: 0
+--- stdout ---
+examples/reference_modeac.toml: ok (3 warnings)
+--- stderr ---
+examples/reference_modeac.toml:181:8: warning: emitter "ac1_xpdr" is on platform "ac1", which has no mounts: it radiates isotropically at the platform's reference point
+181 | name = "ac1_xpdr"
+    |        ^^^^^^^^^^
+  = help: give platform "ac1" a mount, mounts = [{ name = "<mount>", antenna = "<antenna>", lever_arm = { … } }], and set mount = "<mount>" here, for an antenna pattern and a phase centre
+          if isotropic at the reference point is intended, say so: a mount with antenna = "isotropic" and no lever_arm renders the same and silences this warning
+examples/reference_modeac.toml:191:8: warning: emitter "ac2_xpdr" is on platform "ac2", which has no mounts: it radiates isotropically at the platform's reference point
+191 | name = "ac2_xpdr"
+    |        ^^^^^^^^^^
+  = help: give platform "ac2" a mount, mounts = [{ name = "<mount>", antenna = "<antenna>", lever_arm = { … } }], and set mount = "<mount>" here, for an antenna pattern and a phase centre
+          if isotropic at the reference point is intended, say so: a mount with antenna = "isotropic" and no lever_arm renders the same and silences this warning
+examples/reference_modeac.toml:201:8: warning: emitter "ac3_xpdr" is on platform "ac3", which has no mounts: it radiates isotropically at the platform's reference point
+201 | name = "ac3_xpdr"
+    |        ^^^^^^^^^^
+  = help: give platform "ac3" a mount, mounts = [{ name = "<mount>", antenna = "<antenna>", lever_arm = { … } }], and set mount = "<mount>" here, for an antenna pattern and a phase centre
+          if isotropic at the reference point is intended, say so: a mount with antenna = "isotropic" and no lever_arm renders the same and silences this warning

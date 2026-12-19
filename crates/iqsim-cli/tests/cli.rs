@@ -47,10 +47,9 @@ fn help_and_no_arguments_list_commands() {
                 .unwrap()
                 .to_owned()
         };
-        for command in ["lint", "run", "replay", "new"] {
+        for command in ["lint", "dry-run", "run", "replay", "new"] {
             assert!(!line(command).contains("not yet implemented"));
         }
-        assert!(line("dry-run").contains("not yet implemented"));
         for mode in ["--offline", "--realtime"] {
             let usage = stdout.split_once(&format!("run {mode}")).unwrap().1;
             assert!(usage.lines().nth(1).unwrap().contains("--control ENDPOINT"));
@@ -64,6 +63,11 @@ fn unsupported_commands_and_bad_arguments_exit_two() {
         vec!["lint"],
         vec!["lint", "a.toml", "b.toml"],
         vec!["dry-run"],
+        vec!["dry-run", "a.toml", "b.toml"],
+        vec!["dry-run", "--realtime", "--offline", "a.toml"],
+        vec!["dry-run", "a.toml", "--bin"],
+        vec!["dry-run", "a.toml", "--bin", "0 s"],
+        vec!["lint", "--realtime", "--offline", "a.toml"],
         vec!["run"],
         vec!["run", "x.toml", "--out", "d"],
         vec!["run", "--offline", "x.toml"],
@@ -85,8 +89,8 @@ fn unsupported_commands_and_bad_arguments_exit_two() {
 }
 
 #[test]
-fn minimal_example_lints_clean() {
-    let path = workspace_file("examples/minimal.toml");
+fn clean_example_lints_clean() {
+    let path = workspace_file("examples/antennas.toml");
     let path = path.to_str().unwrap();
     let output = sim(&["lint", path]);
     assert_eq!(
@@ -150,7 +154,12 @@ fn negative_fixtures_report_file_line_column() {
             column,
             "{stderr}"
         );
-        assert!(stderr.trim_end().ends_with("error") || stderr.trim_end().ends_with("errors"));
+        let last = stderr.lines().last().unwrap();
+        let counts = last.strip_prefix(&format!("{path}: ")).unwrap();
+        assert!(
+            counts.contains(" error") && counts.contains(" warning"),
+            "{stderr}"
+        );
     }
 }
 

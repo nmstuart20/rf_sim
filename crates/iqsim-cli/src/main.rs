@@ -1,8 +1,8 @@
 //! Command-line entry point for the simulator.
 //! Per the plan section "Interfaces" (CLI), this binary will expose scenario
 //! linting, capacity dry runs, execution, and verified replay.
-//! `sim lint`, `sim run`, `sim replay` and `sim new` are implemented; `sim dry-run`
-//! is not yet. `sim receive framed|vita` are the reference consumers of the strict
+//! `sim lint`, `sim dry-run`, `sim run`, `sim replay` and `sim new` are implemented.
+//! `sim receive framed|vita` are the reference consumers of the strict
 //! framed ZMQ and VITA-49 sinks, and `sim bridge gnuradio` adapts a framed stream to
 //! GNU Radio's ZMQ PULL Source (`docs/transport.md`).
 //!
@@ -19,8 +19,11 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage: sim <COMMAND>
 
 Commands:
-  lint <FILE>                            Validate a scenario file
-  dry-run                                Check scenario capacity (not yet implemented)
+  lint [--realtime|--offline] <FILE>     Validate a scenario file: errors, warnings and
+                                         the output budget (pacing: the file's run_mode)
+  dry-run [--realtime|--offline] <FILE>  Run behavior and geometry without rendering:
+    [--json] [--bin <SECONDS>]           link visibility and SNR, out-of-band emitters,
+                                         fit splits, render cost and the output budget
   run --offline <FILE> --out <DIR>       Render a scenario as fast as possible into DIR
     [--control ENDPOINT [--telemetry ENDPOINT]]  Wait for a native Start command
   run --realtime <FILE> --out <DIR>      Pace output on the wall clock with hard deadlines
@@ -47,13 +50,53 @@ Options:
   -V, --version    Print version
   --threads <N>    Render threads for run and replay (output does not depend on it)
 
-Exit status: 0 success, 1 lint, run, replay or receive failure, 2 usage error,
+Exit status: 0 success (warnings allowed), 1 lint, dry-run, run, replay or receive
+             failure, 2 usage error,
              3 producer underrun, 4 required delivery timeout or required sink failure.";
 
-/// `sim lint <FILE>`: diagnostics go to stderr as `file:line:col: error: ...`.
-fn lint(path: &OsString) -> ExitCode {
+/// Takes `--realtime` or `--offline` out of `args` (at most one).
+fn take_pacing(args: &mut Vec<OsString>) -> Result<Option<bool>, String> {
+    let mut pacing = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--realtime" || args[i] == "--offline" {
+            if pacing.is_some() {
+                return Err("choose at most one of --realtime and --offline".to_owned());
+            }
+            pacing = Some(args[i] == "--realtime");
+            args.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    Ok(pacing)
+}
+
+/// (errors, warnings) of a diagnostic list.
+fn counts(diagnostics: &[iqsim_scenario::Diagnostic]) -> (usize, usize) {
+    let errors = diagnostics.iter().filter(|d| d.is_error()).count();
+    (errors, diagnostics.len() - errors)
+}
+
+/// "3 warnings".
+fn plural(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// `sim lint [--realtime|--offline] <FILE>`: diagnostics go to stderr as
+/// `file:line:col: error: ...` (or `warning:`) with a `help:` line; errors fail.
+fn lint(mut args: Vec<OsString>) -> ExitCode {
+    let pacing = match take_pacing(&mut args) {
+        Ok(p) => p,
+        Err(e) => return usage_error(&format!("lint: {e}")),
+    };
+    let path = match args.as_slice() {
+        [path] if !path.to_string_lossy().starts_with('-') => path.clone(),
+        [] => return usage_error("lint: missing <FILE>"),
+        _ => return usage_error("lint: takes exactly one <FILE>"),
+    };
     let shown = path.to_string_lossy();
-    let source = match fs::read_to_string(path) {
+    let source = match fs::read_to_string(&path) {
         Ok(source) => source,
         Err(error) => {
             eprintln!("{shown}: error: cannot read the scenario: {error}");
@@ -62,7 +105,7 @@ fn lint(path: &OsString) -> ExitCode {
     };
     // Relative library paths are taken from the scenario file's real directory, as
     // `sim run` does (a symlinked scenario resolves from its target's directory).
-    let real = fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path));
+    let real = fs::canonicalize(&path).unwrap_or_else(|_| std::path::PathBuf::from(&path));
     let base = real
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -74,19 +117,103 @@ fn lint(path: &OsString) -> ExitCode {
         &iqsim_scenario::LibrarySearch::Scenario,
     );
     let diagnostics = match result {
-        Ok(_) => {
-            println!("{shown}: ok");
-            return ExitCode::SUCCESS;
+        Ok(loaded) => {
+            let realtime = pacing.unwrap_or_else(|| iqsim_scenario::is_realtime(&loaded.scenario));
+            let mut all = loaded.warnings;
+            all.extend(iqsim_scenario::advise(
+                &loaded.scenario,
+                source.len(),
+                realtime,
+            ));
+            // In file order: the scenario's spans come first, then each library file.
+            all.sort_by_key(|d| {
+                d.span
+                    .as_ref()
+                    .map_or((usize::MAX, 0), |s| (s.start, s.end))
+            });
+            all
         }
         Err(diagnostics) => diagnostics,
     };
     for diagnostic in &diagnostics {
         eprint!("{}", sources.render(diagnostic));
     }
-    let count = diagnostics.len();
-    let plural = if count == 1 { "" } else { "s" };
-    eprintln!("{shown}: {count} error{plural}");
-    ExitCode::FAILURE
+    let (errors, warnings) = counts(&diagnostics);
+    if errors > 0 {
+        eprintln!(
+            "{shown}: {}, {}",
+            plural(errors, "error"),
+            plural(warnings, "warning")
+        );
+        ExitCode::FAILURE
+    } else if warnings == 0 {
+        println!("{shown}: ok");
+        ExitCode::SUCCESS
+    } else {
+        println!("{shown}: ok ({})", plural(warnings, "warning"));
+        ExitCode::SUCCESS
+    }
+}
+
+/// `sim dry-run [--realtime|--offline] [--json] [--bin <SECONDS>] <FILE>`: the report
+/// goes to stdout (text or JSON); errors in it fail.
+fn dry_run(mut args: Vec<OsString>) -> ExitCode {
+    let pacing = match take_pacing(&mut args) {
+        Ok(p) => p,
+        Err(e) => return usage_error(&format!("dry-run: {e}")),
+    };
+    let parsed = match Args::parse(&args, &["json"]).and_then(|a| {
+        a.check(&["json", "bin"], 1)?;
+        Ok(a)
+    }) {
+        Ok(a) => a,
+        Err(e) => return usage_error(&format!("dry-run: {e}")),
+    };
+    let bin_ps = match parsed.value("bin") {
+        None => None,
+        Some(_) => match parsed.seconds("bin", 0.1) {
+            Ok(d) => Some(i64::try_from(d.as_nanos().saturating_mul(1000)).unwrap_or(i64::MAX)),
+            Err(e) => return usage_error(&format!("dry-run: {e}")),
+        },
+    };
+    let options = iqsim_runtime::DryRunOptions {
+        realtime: pacing,
+        bin_ps,
+    };
+    match iqsim_runtime::dry_run(std::path::Path::new(&parsed.positional[0]), options) {
+        Ok(report) => {
+            if parsed.flag("json") {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report.json()).expect("JSON serializes")
+                );
+            } else {
+                print!("{}", report.text());
+            }
+            if report.has_errors() {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Err(e) => {
+            if parsed.flag("json") {
+                // A failure is still one JSON object on stdout, for tools.
+                let failure = serde_json::json!({
+                    "schema": "iqsim-dry-run/1",
+                    "scenario": parsed.positional[0],
+                    "failed": true,
+                    "error": e.to_string(),
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&failure).expect("JSON serializes")
+                );
+            }
+            eprintln!("sim dry-run: error: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Splits `--threads N` out of `args`.
@@ -157,6 +284,11 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
         return usage_error("run: needs a scenario <FILE> and --out <DIR>");
     };
     let result = if let Some(address) = control {
+        // Refuse a known real-time overload before the endpoint is bound.
+        if run && let Err(e) = iqsim_runtime::check_realtime_budget(file.as_ref()) {
+            eprintln!("sim run: {e}");
+            return ExitCode::FAILURE;
+        }
         let mut service = match iqsim_control::Server::bind(address, telemetry) {
             Ok(s) => s,
             Err(e) => {
@@ -682,9 +814,8 @@ fn main() -> ExitCode {
         [arg] if arg == "--version" || arg == "-V" => {
             println!("sim {}", env!("CARGO_PKG_VERSION"));
         }
-        [command, file] if command == "lint" => return lint(file),
-        [command] if command == "lint" => return usage_error("lint: missing <FILE>"),
-        [command, ..] if command == "lint" => return usage_error("lint: takes exactly one <FILE>"),
+        [command, rest @ ..] if command == "lint" => return lint(rest.to_vec()),
+        [command, rest @ ..] if command == "dry-run" => return dry_run(rest.to_vec()),
         [command, rest @ ..] if command == "run" => return run(rest.to_vec()),
         [command, rest @ ..] if command == "replay" => return replay(rest.to_vec()),
         [command, rest @ ..] if command == "new" => return new(rest),

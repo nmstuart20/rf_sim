@@ -103,6 +103,9 @@ pub enum RunError {
     },
     /// The behavior engine failed.
     Behavior(EngineError),
+    /// The output budget rejects real-time pacing: a shared resource is over its
+    /// usable rate (contracts §8). The text holds the rendered diagnostics.
+    Budget(String),
     /// An output sink failed (a network sink's startup, delivery, acknowledgement or
     /// end-of-stream confirmation; contracts §7).
     Sink {
@@ -134,6 +137,11 @@ impl fmt::Display for RunError {
             ),
             Self::Behavior(e) => write!(f, "behavior failed: {e}"),
             Self::Sink { sink, message } => write!(f, "sink \"{sink}\" failed: {message}"),
+            Self::Budget(text) => write!(
+                f,
+                "the output budget rejects real-time pacing (see `sim dry-run --realtime`):\n{}",
+                text.trim_end()
+            ),
         }
     }
 }
@@ -216,6 +224,52 @@ pub fn load_scenario(path: &Path) -> Result<LoadedScenario, RunError> {
 
 /// [`load_scenario`] with an explicit library search (replay from a bundle).
 pub fn load_scenario_with(path: &Path, search: &LibrarySearch) -> Result<LoadedScenario, RunError> {
+    load_parts(path, search).map(|p| p.loaded)
+}
+
+/// A loaded scenario with the parsed form and the sources its diagnostics point into.
+pub(crate) struct LoadedParts {
+    /// The loaded and resolved scenario.
+    pub loaded: LoadedScenario,
+    /// The expanded, validated scenario.
+    pub scenario: iqsim_scenario::Scenario,
+    /// The scenario file and every library file read.
+    pub sources: iqsim_scenario::Sources,
+    /// Library resolution warnings.
+    pub warnings: Vec<iqsim_scenario::Diagnostic>,
+}
+
+impl LoadedParts {
+    /// Length of the scenario file (spans below it are the scenario's own).
+    pub fn scenario_len(&self) -> usize {
+        self.sources.files()[0].text.len()
+    }
+
+    /// The rendered errors of the output budget under real-time pacing, if any.
+    pub fn realtime_budget_errors(&self) -> Option<String> {
+        let b = iqsim_scenario::budget::budget(&self.scenario, true);
+        let text: String = iqsim_scenario::budget::diagnostics(&b, &self.scenario)
+            .iter()
+            .filter(|d| d.is_error())
+            .map(|d| self.sources.render(d))
+            .collect();
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+/// Checks the output budget of the scenario at `path` for real-time pacing
+/// (contracts §8): `Err(RunError::Budget)` on a known overload. `run_realtime` and
+/// a real-time `run_controlled` do this themselves; callers use it to refuse before
+/// they bind a control endpoint.
+pub fn check_realtime_budget(path: &Path) -> Result<(), RunError> {
+    let parts = load_parts(path, &LibrarySearch::Scenario)?;
+    parts
+        .realtime_budget_errors()
+        .map_or(Ok(()), |text| Err(RunError::Budget(text)))
+}
+
+/// Reads, expands, lints and resolves a scenario file, keeping its parsed form.
+pub(crate) fn load_parts(path: &Path, search: &LibrarySearch) -> Result<LoadedParts, RunError> {
     let bytes = fs::read(path).map_err(|e| io_err(path, e))?;
     let abs = fs::canonicalize(path).map_err(|e| io_err(path, e))?;
     let shown = path.display().to_string();
@@ -244,12 +298,17 @@ pub fn load_scenario_with(path: &Path, search: &LibrarySearch) -> Result<LoadedS
             expanded_sha256: canonical_sha256(expanded),
         });
     }
-    Ok(LoadedScenario {
-        path: abs,
-        bytes,
-        resolved,
-        library: loaded.library,
-        expanded: loaded.expanded,
+    Ok(LoadedParts {
+        loaded: LoadedScenario {
+            path: abs,
+            bytes,
+            resolved,
+            library: loaded.library,
+            expanded: loaded.expanded,
+        },
+        scenario: loaded.scenario,
+        sources,
+        warnings: loaded.warnings,
     })
 }
 
@@ -1062,7 +1121,14 @@ fn record(
 ) -> Result<RunManifest, RunError> {
     let start_ms = unix_ms();
     let started = Instant::now();
-    let loaded = load_scenario(scenario)?;
+    let parts = load_parts(scenario, &LibrarySearch::Scenario)?;
+    // A known real-time overload is refused before anything starts (contracts §8).
+    if mode == "realtime"
+        && let Some(text) = parts.realtime_budget_errors()
+    {
+        return Err(RunError::Budget(text));
+    }
+    let loaded = parts.loaded;
     let plan = RunPlan::new(loaded.resolved.clone())?;
     if out.exists() {
         let mut entries = fs::read_dir(out).map_err(|e| io_err(out, e))?;

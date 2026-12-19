@@ -42,6 +42,9 @@ const HZ: f64 = 1_048_576.0;
 const DB: f64 = 128.0;
 const HEADER: usize = 20;
 const CONTEXT_WORDS: u16 = 15;
+/// Bytes of one context packet of this profile (fifteen words: header, stream id,
+/// timestamp, CIF0 and its six fields). The resource budget counts them (contracts §8).
+pub const CONTEXT_PACKET_BYTES: usize = CONTEXT_WORDS as usize * 4;
 const FLAGS: u32 = (1 << 22) | (2 << 20);
 const CIF: u32 = (1 << 29) | (1 << 27) | (1 << 23) | (1 << 21) | (1 << 15);
 const CHANGE: u32 = 1 << 31;

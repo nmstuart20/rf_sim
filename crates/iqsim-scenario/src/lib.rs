@@ -19,6 +19,8 @@
 
 #![forbid(unsafe_code)]
 
+mod advise;
+pub mod budget;
 mod diagnostic;
 mod epoch;
 mod ident;
@@ -26,7 +28,8 @@ mod library;
 mod model;
 mod validate;
 
-pub use diagnostic::{Diagnostic, SourceFile, Sources, line_col};
+pub use advise::{PLAUSIBILITY, Plausibility, advise, is_realtime};
+pub use diagnostic::{Diagnostic, Severity, SourceFile, Sources, line_col};
 pub use epoch::Epoch;
 pub use ident::{Ident, LibraryRef};
 pub use library::{

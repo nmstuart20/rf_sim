@@ -1289,7 +1289,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             platform: e.platform.as_str().to_owned(),
             position_ecef_m: position_of(e.platform.as_str(), &owner)?,
             carrier_uhz,
-            power_w: e.power.watts(),
+            power_w: e.power.get_ref().watts(),
             mount: e.mount.as_ref().map(|m| m.as_str().to_owned()),
             waveform: waveform.to_owned(),
             source,
@@ -1327,8 +1327,8 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             let rate = c.sample_rate.get_ref().get();
             let resp = response(*c.bandwidth.get_ref(), rate, &c.response)?;
             let front_end = c.front_end.as_ref().map(|f| ResolvedFrontEnd {
-                gain_db: f.gain.db(),
-                noise_figure_db: f.noise_figure.map_or(0.0, |n| n.db()),
+                gain_db: f.gain.get_ref().db(),
+                noise_figure_db: f.noise_figure.as_ref().map_or(0.0, |n| n.get_ref().db()),
             });
             let adc_fs_w = c
                 .adc
@@ -1614,7 +1614,7 @@ fn resolve_interrogator(
     };
     let r = ResolvedInterrogator {
         control_antenna: i.control_antenna.as_str().to_owned(),
-        control_power_w: e.power.watts()
+        control_power_w: e.power.get_ref().watts()
             * i.control_power
                 .as_ref()
                 .map_or(1.0, |g| g.get_ref().power_ratio()),
@@ -1638,9 +1638,12 @@ fn resolve_interrogator(
             ac::INTERROGATION_FALL_PS,
         ),
     };
-    r.config(e.frequency.get_ref().as_micro_hz(), e.power.watts())
-        .check()
-        .map_err(|m| ResolveError(format!("{owner}: ssr_interrogator: {m}")))?;
+    r.config(
+        e.frequency.get_ref().as_micro_hz(),
+        e.power.get_ref().watts(),
+    )
+    .check()
+    .map_err(|m| ResolveError(format!("{owner}: ssr_interrogator: {m}")))?;
     Ok(r)
 }
 
@@ -1753,7 +1756,10 @@ fn resolve_transponder(
         altitude_reporting: x.altitude_reporting.unwrap_or(true),
         mtl_w: x
             .mtl
-            .map_or(1e-3 * libm::pow(10.0, ac::MTL_DBM / 10.0), |p| p.watts()),
+            .as_ref()
+            .map_or(1e-3 * libm::pow(10.0, ac::MTL_DBM / 10.0), |p| {
+                p.get_ref().watts()
+            }),
         reply_delay_ps: ps_or(
             x.reply_delay.as_ref().map(|s| *s.get_ref()),
             ac::REPLY_DELAY_PS,
@@ -1777,9 +1783,13 @@ fn resolve_transponder(
         rise_ps: ps_or(x.rise.as_ref().map(|s| *s.get_ref()), ac::REPLY_RISE_PS),
         fall_ps: ps_or(x.fall.as_ref().map(|s| *s.get_ref()), ac::REPLY_FALL_PS),
     };
-    r.config(nominal + carrier_offset_uhz, e.power.watts(), Vec::new())?
-        .check()
-        .map_err(|m| ResolveError(format!("{owner}: mode_ac_transponder: {m}")))?;
+    r.config(
+        nominal + carrier_offset_uhz,
+        e.power.get_ref().watts(),
+        Vec::new(),
+    )?
+    .check()
+    .map_err(|m| ResolveError(format!("{owner}: mode_ac_transponder: {m}")))?;
     Ok(r)
 }
 

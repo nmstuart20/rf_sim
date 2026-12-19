@@ -165,7 +165,7 @@ The preview never stalls required output. The pipeline hands it blocks through a
 
 ## Shared resources
 
-Every network sink names its NIC (and every sink its resources). Summing traffic per shared resource (contracts §8) belongs to `sim dry-run`, which is not implemented yet. These are the numbers to budget. At the reference load, two 10 MS/s `sc16` channels carry 80 MB/s of payload. The framed headers add 72 bytes per 40 kB block, ACKs add 26 bytes per block, and fan-out multiplies by the number of consumers.
+Every network sink names its NIC (and every sink its resources). `sim lint` and `sim dry-run` sum traffic per shared resource (contracts §8) and print per-sink rates and resource totals. Real-time runs are refused when a resource is over budget. These are the numbers behind that budget. At the reference load, two 10 MS/s `sc16` channels carry 80 MB/s of payload. The framed headers add 72 bytes per 40 kB block, ACKs add 26 bytes per block, and fan-out multiplies by the number of consumers.
 
 ## Operator control
 

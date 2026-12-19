@@ -1,0 +1,24 @@
+$ sim lint crates/iqsim-cli/tests/dry_run/advisories.toml
+exit: 0
+--- stdout ---
+crates/iqsim-cli/tests/dry_run/advisories.toml: ok (4 warnings)
+--- stderr ---
+crates/iqsim-cli/tests/dry_run/advisories.toml:25:8: warning: antenna "spare-dipole" is not attached: no mount, control antenna or array element names it
+25 | name = "spare-dipole"
+   |        ^^^^^^^^^^^^^^
+  = help: mount it on a platform (mounts = [{ name = "<mount>", antenna = "spare-dipole" }]) and point an emitter, receiver or antenna port at that mount, or remove it
+crates/iqsim-cli/tests/dry_run/advisories.toml:57:9: warning: emitter "xpdr": Mode A/C transponder power of 40.0 dBm is implausible (ICAO Annex 10 Vol IV: 18.5 to 27 dBW (70 to 500 W) peak at the antenna end: 48.5 to 57 dBm)
+57 | power = "10 W"
+   |         ^^^^^^
+  = help: set `power` to the transponder's peak output, for example "54 dBm" (250 W); if the value is deliberate (a test case, an unusual system), keep it and ignore this warning
+crates/iqsim-cli/tests/dry_run/advisories.toml:63:8: warning: emitter "wifi" sets no `mount`, so it radiates isotropically at the reference point of platform "aircraft", not through one of its mounts
+63 | name = "wifi"
+   |        ^^^^^^
+  = help: set mount = one of "belly" (the platform's mounts)
+crates/iqsim-cli/tests/dry_run/advisories.toml:78:8: warning: channel "ch1" (1090.000 MHz to 1094.000 MHz) of receiver "rx" overlaps channel "ch0" (1086.000 MHz to 1094.000 MHz) by 4.000 MHz: an emitter in the overlap is rendered and recorded twice
+78 | name = "ch1"
+   |        ^^^^^
+crates/iqsim-cli/tests/dry_run/advisories.toml:71:8: note: channel "ch0" is defined here
+71 | name = "ch0"
+   |        ^^^^^
+  = help: if each channel should see its own band, move a center_frequency by at least 4.000 MHz or narrow a bandwidth; a wideband channel beside narrow ones is fine, and then this warning can be ignored

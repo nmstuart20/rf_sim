@@ -1,0 +1,9 @@
+$ sim lint crates/iqsim-cli/tests/dry_run/shared_nic.toml
+exit: 1
+--- stdout ---
+--- stderr ---
+crates/iqsim-cli/tests/dry_run/shared_nic.toml:69:8: error: resource "gbe" (nic) is over its real-time budget: 1.36 Gb/s needed outbound, 900 Mb/s usable (1.00 Gb/s capacity less 10 % headroom); vrt0 679 Mb/s, vrt1 679 Mb/s
+69 | name = "gbe"
+   |        ^^^^^
+  = help: lower the sample rate of the streams on "vrt0", "vrt1", move one of "vrt0", "vrt1" to a resource of its own, or raise `capacity` (or lower `headroom`) only if a measurement shows more; or run with --offline, where pacing slows the run instead
+crates/iqsim-cli/tests/dry_run/shared_nic.toml: 1 error, 0 warnings

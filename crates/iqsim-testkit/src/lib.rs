@@ -259,6 +259,93 @@ pub fn assert_golden(name: &str, bytes: &[u8]) {
     }
 }
 
+/// Check or bless `<dir>/<name>.txt`, whose content is `text` itself.
+///
+/// Text goldens hold expected human-readable output (lint and dry-run reports), so a
+/// change shows as a reviewable diff rather than a new digest. Names follow the
+/// rules of [`check_golden_in`]. A mismatch reports the first differing line.
+///
+/// # Errors
+///
+/// [`GoldenError::InvalidName`], [`GoldenError::Missing`], [`GoldenError::Io`], or
+/// [`GoldenError::Mismatch`] (whose digests are of the recorded and supplied text).
+pub fn check_text_golden_in(
+    dir: &Path,
+    name: &str,
+    text: &str,
+    mode: Mode,
+) -> Result<Outcome, GoldenError> {
+    validate_name(name)?;
+    let path = dir.join(format!("{name}.txt"));
+    let existing = match fs::read(&path) {
+        Ok(existing) => Some(existing),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(io_error(&path, error)),
+    };
+    if mode == Mode::Bless {
+        if existing.as_deref() == Some(text.as_bytes()) {
+            return Ok(Outcome::Unchanged);
+        }
+        let parent = path.parent().expect("golden path always has a parent");
+        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        fs::write(&path, text).map_err(|error| io_error(&path, error))?;
+        return Ok(Outcome::Written);
+    }
+    let existing = existing.ok_or_else(|| GoldenError::Missing {
+        name: name.to_owned(),
+        path: path.clone(),
+    })?;
+    if existing != text.as_bytes() {
+        return Err(GoldenError::Mismatch {
+            name: name.to_owned(),
+            path,
+            expected: hex::encode(Sha256::digest(&existing)),
+            actual: hex::encode(Sha256::digest(text.as_bytes())),
+            byte_len: text.len(),
+        });
+    }
+    Ok(Outcome::Matched)
+}
+
+/// Assert that `text` equals `<workspace root>/tests/golden/<name>.txt`, or bless it
+/// with `IQSIM_BLESS=1` (as [`assert_golden`]).
+///
+/// # Panics
+///
+/// Panics on any [`check_text_golden_in`] error, printing the first differing line
+/// of a mismatch and the whole supplied text.
+pub fn assert_golden_text(name: &str, text: &str) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("iqsim-testkit must be under <workspace root>/crates");
+    let dir = root.join("tests/golden");
+    let mode = if env::var_os("IQSIM_BLESS").as_deref() == Some(OsStr::new("1")) {
+        Mode::Bless
+    } else {
+        Mode::Compare
+    };
+    match check_text_golden_in(&dir, name, text, mode) {
+        Ok(Outcome::Written) => eprintln!("blessed {name}.txt"),
+        Ok(_) => {}
+        Err(error @ GoldenError::Mismatch { .. }) => {
+            let recorded = fs::read_to_string(dir.join(format!("{name}.txt"))).unwrap_or_default();
+            let line = recorded
+                .lines()
+                .zip(text.lines())
+                .position(|(a, b)| a != b)
+                .unwrap_or_else(|| recorded.lines().count().min(text.lines().count()));
+            panic!(
+                "{error}\nfirst difference at line {}:\n  golden: {:?}\n  actual: {:?}\n--- actual text ---\n{text}",
+                line + 1,
+                recorded.lines().nth(line).unwrap_or("<end>"),
+                text.lines().nth(line).unwrap_or("<end>"),
+            );
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -289,6 +376,38 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).expect("remove test directory");
         }
+    }
+
+    #[test]
+    fn text_goldens_compare_bless_and_report_mismatches() {
+        let dir = TempDir::new();
+        let missing = check_text_golden_in(&dir.0, "out/report", "a\n", Mode::Compare);
+        assert!(matches!(missing, Err(GoldenError::Missing { .. })));
+        assert_eq!(
+            check_text_golden_in(&dir.0, "out/report", "a\nb\n", Mode::Bless).unwrap(),
+            Outcome::Written
+        );
+        assert_eq!(
+            fs::read_to_string(dir.0.join("out/report.txt")).unwrap(),
+            "a\nb\n"
+        );
+        assert_eq!(
+            check_text_golden_in(&dir.0, "out/report", "a\nb\n", Mode::Bless).unwrap(),
+            Outcome::Unchanged
+        );
+        assert_eq!(
+            check_text_golden_in(&dir.0, "out/report", "a\nb\n", Mode::Compare).unwrap(),
+            Outcome::Matched
+        );
+        let changed = check_text_golden_in(&dir.0, "out/report", "a\nc\n", Mode::Compare);
+        assert!(matches!(
+            changed,
+            Err(GoldenError::Mismatch { byte_len: 4, .. })
+        ));
+        assert!(matches!(
+            check_text_golden_in(&dir.0, "../x", "", Mode::Bless),
+            Err(GoldenError::InvalidName { .. })
+        ));
     }
 
     #[test]

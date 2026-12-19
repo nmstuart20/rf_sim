@@ -1,0 +1,9 @@
+$ sim lint crates/iqsim-cli/tests/dry_run/over_budget_sink.toml
+exit: 1
+--- stdout ---
+--- stderr ---
+crates/iqsim-cli/tests/dry_run/over_budget_sink.toml:55:8: error: resource "gbe" (nic) is over its real-time budget: 3.40 Gb/s needed outbound, 900 Mb/s usable (1.00 Gb/s capacity less 10 % headroom); strict 3.40 Gb/s
+55 | name = "gbe"
+   |        ^^^^^
+  = help: lower the sample rate of the streams on "strict", write format = "ci16_le" on "strict" (half the bytes of cf32_le), or raise `capacity` (or lower `headroom`) only if a measurement shows more; or run with --offline, where pacing slows the run instead
+crates/iqsim-cli/tests/dry_run/over_budget_sink.toml: 1 error, 0 warnings

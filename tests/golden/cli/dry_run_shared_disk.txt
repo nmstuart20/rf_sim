@@ -1,0 +1,46 @@
+$ sim dry-run crates/iqsim-cli/tests/dry_run/shared_disk.toml
+exit: 0
+--- stdout ---
+Dry run of crates/iqsim-cli/tests/dry_run/shared_disk.toml ("shared_disk"): 0.01 s, 10 blocks of 1 ms, budget for offline; behavior and geometry only, no IQ rendered
+
+Targets
+  stream  tap               centre        rate       passband    noise floor  NF      full scale  peak
+  rx.ch0  virtual receiver  1090.000 MHz  20.0 MS/s  ±8.000 MHz  -101.5 dBm   0.0 dB  0.0 dBm     -72.7 dBFS
+  rx.ch1  virtual receiver  1030.000 MHz  20.0 MS/s  ±8.000 MHz  -101.5 dBm   0.0 dB  0.0 dBm     -
+
+Links (visible: rendered above ¼ LSB, in 0.01 s bins; power at the target's reference plane; SNR against thermal noise)
+  emitter  target  band  offset       visible   peak power  peak SNR  peak
+  cw       rx.ch0  pass  +0.000 MHz   0–0.01 s  -72.7 dBm   28.8 dB   -72.7 dBFS
+  cw       rx.ch1  stop  +60.000 MHz  never     -           -         -
+
+Emitters in every target's stop band: none
+Terrain coverage: not modeled (terrain arrives with prompt 22: every link is free space, with no terrain or Earth-curvature blockage, diffraction or reflection)
+
+Geometry fits (per target, all links)
+  target  path-blocks  segments  rx_knot  tx_knot  refine  blockage  pattern_region  boundary
+  rx.ch0  10           10        0        0        0       0         0               0
+  rx.ch1  10           10        0        0        0       0         0               0
+
+Render cost (estimate, per second of scenario; pulses counted within their extents)
+  target  paths/block  max  CW         pulse  sampled  total      dense      output
+  rx.ch0  1.00         1    20.0 MS/s  0 S/s  0 S/s    20.0 MS/s  20.0 MS/s  20.0 MS/s
+  rx.ch1  0.00         0    0 S/s      0 S/s  0 S/s    0 S/s      0 S/s      20.0 MS/s
+  all targets: 20.0 MS/s path-samples per second of scenario (20.0 MS/s dense)
+
+Output budget (offline: rates at real-time pacing; an overload only slows the run)
+  sink  kind   transport  streams  copies  payload   overhead  out       in     resources
+  rec0  sigmf  file       1        1       640 Mb/s  0 b/s     640 Mb/s  0 b/s  scratch
+  rec1  sigmf  file       1        1       640 Mb/s  0 b/s     640 Mb/s  0 b/s  scratch
+
+  resource  kind  capacity  headroom  usable    out        in     checked  use    status
+  scratch   disk  800 Mb/s  10 %      720 Mb/s  1.28 Gb/s  0 b/s  sum      178 %  OVER
+  emitter partitions: none (CPU backend, one partition per target)
+
+Diagnostics
+crates/iqsim-cli/tests/dry_run/shared_disk.toml:65:8: warning: resource "scratch" (disk) is over its offline budget: 1.28 Gb/s needed in total, 720 Mb/s usable (800 Mb/s capacity less 10 % headroom); rec0 640 Mb/s, rec1 640 Mb/s
+65 | name = "scratch"
+   |        ^^^^^^^^^
+  = help: offline pacing slows the run to fit (at least 1.78 × real time); lower the sample rate of the streams on "rec0", "rec1", move one of "rec0", "rec1" to a resource of its own, or raise `capacity` (or lower `headroom`) only if a measurement shows more
+
+crates/iqsim-cli/tests/dry_run/shared_disk.toml: 0 errors, 1 warning
+--- stderr ---

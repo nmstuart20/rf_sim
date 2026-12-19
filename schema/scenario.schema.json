@@ -3349,8 +3349,15 @@
       "type": "object",
       "properties": {
         "capacity": {
-          "description": "Usable capacity, e.g. \"1 Gb/s\". Omitted means unknown, reported as unverified.",
+          "description": "Measured sustained capacity, e.g. \"1 Gb/s\" (the budget keeps `headroom` of it\nfree). Omitted means unknown, reported as unverified.\nNICs and PCIe links are budgeted per direction, disks and USB controllers on\nthe sum of both (contracts §8).",
           "$ref": "#/$defs/DataRate"
+        },
+        "headroom": {
+          "description": "Fraction of `capacity` kept free for traffic the budget does not see (0 to\n0.9, default 0.1): the usable rate is `capacity × (1 − headroom)`.",
+          "type": "number",
+          "format": "double",
+          "maximum": 0.9,
+          "minimum": 0.0
         },
         "kind": {
           "description": "Resource type.",

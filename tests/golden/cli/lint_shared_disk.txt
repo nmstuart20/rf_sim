@@ -1,0 +1,9 @@
+$ sim lint crates/iqsim-cli/tests/dry_run/shared_disk.toml
+exit: 0
+--- stdout ---
+crates/iqsim-cli/tests/dry_run/shared_disk.toml: ok (1 warning)
+--- stderr ---
+crates/iqsim-cli/tests/dry_run/shared_disk.toml:65:8: warning: resource "scratch" (disk) is over its offline budget: 1.28 Gb/s needed in total, 720 Mb/s usable (800 Mb/s capacity less 10 % headroom); rec0 640 Mb/s, rec1 640 Mb/s
+65 | name = "scratch"
+   |        ^^^^^^^^^
+  = help: offline pacing slows the run to fit (at least 1.78 × real time); lower the sample rate of the streams on "rec0", "rec1", move one of "rec0", "rec1" to a resource of its own, or raise `capacity` (or lower `headroom`) only if a measurement shows more

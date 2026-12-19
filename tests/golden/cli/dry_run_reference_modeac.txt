@@ -1,0 +1,80 @@
+$ sim dry-run examples/reference_modeac.toml
+exit: 0
+--- stdout ---
+Dry run of examples/reference_modeac.toml ("reference_modeac"): 1.2 s, 1200 blocks of 1 ms, budget for offline; behavior and geometry only, no IQ rendered
+
+Targets
+  stream       tap               centre        rate       passband    noise floor  NF      full scale  peak
+  rx.uplink    virtual receiver  1030.000 MHz  10.0 MS/s  ±4.000 MHz  -99.5 dBm    5.0 dB  -30.0 dBm   +0.5 dBFS
+  rx.downlink  virtual receiver  1090.000 MHz  10.0 MS/s  ±4.000 MHz  -99.5 dBm    5.0 dB  -30.0 dBm   -33.9 dBFS
+
+Links (visible: rendered above ¼ LSB, in 0.1 s bins; power at the target's reference plane; SNR against thermal noise)
+  emitter        target       band  offset       visible                                   peak power  peak SNR  peak
+  ssr_n          rx.uplink    pass  +0.000 MHz   0–1.2 s                                   -33.0 dBm   66.5 dB   -3.0 dBFS
+  ssr_n.control  rx.uplink    pass  +0.000 MHz   0–1.2 s                                   -39.5 dBm   60.0 dB   -9.5 dBFS
+  ssr_e          rx.uplink    pass  +0.000 MHz   0–1.2 s                                   -37.5 dBm   62.0 dB   -7.5 dBFS
+  ssr_e.control  rx.uplink    pass  +0.000 MHz   0–1.2 s                                   -44.0 dBm   55.5 dB   -14.0 dBFS
+  ssr_s          rx.uplink    pass  +0.000 MHz   0–1.2 s                                   -29.5 dBm   70.0 dB   +0.5 dBFS
+  ssr_s.control  rx.uplink    pass  +0.000 MHz   0–1.2 s                                   -36.0 dBm   63.5 dB   -6.0 dBFS
+  ssr_w          rx.uplink    pass  +0.000 MHz   0–1.2 s                                   -34.0 dBm   65.5 dB   -4.0 dBFS
+  ssr_w.control  rx.uplink    pass  +0.000 MHz   0–1.2 s                                   -40.6 dBm   58.9 dB   -10.6 dBFS
+  ac1_xpdr       rx.uplink    stop  +59.424 MHz  0.1–0.2 s, 0.5–0.7 s, 0.9–1 s             edges only  -         -
+  ac2_xpdr       rx.uplink    stop  +60.448 MHz  0.1–0.2 s, 0.3–0.4 s, 0.7–0.8 s, 0.9–1 s  edges only  -         -
+  ac3_xpdr       rx.uplink    stop  +59.618 MHz  0–0.2 s, 0.3–0.5 s, 0.7–0.9 s             edges only  -         -
+  ssr_n          rx.downlink  stop  -60.000 MHz  0–1.2 s                                   edges only  -         -
+  ssr_n.control  rx.downlink  stop  -60.000 MHz  0–1.2 s                                   edges only  -         -
+  ssr_e          rx.downlink  stop  -60.000 MHz  0–1.2 s                                   edges only  -         -
+  ssr_e.control  rx.downlink  stop  -60.000 MHz  0–1.2 s                                   edges only  -         -
+  ssr_s          rx.downlink  stop  -60.000 MHz  0–1.2 s                                   edges only  -         -
+  ssr_s.control  rx.downlink  stop  -60.000 MHz  0–1.2 s                                   edges only  -         -
+  ssr_w          rx.downlink  stop  -60.000 MHz  0–1.2 s                                   edges only  -         -
+  ssr_w.control  rx.downlink  stop  -60.000 MHz  0–1.2 s                                   edges only  -         -
+  ac1_xpdr       rx.downlink  pass  -0.576 MHz   0.1–0.2 s, 0.5–0.7 s, 0.9–1 s             -64.5 dBm   35.0 dB   -34.5 dBFS
+  ac2_xpdr       rx.downlink  pass  +0.448 MHz   0.1–0.2 s, 0.3–0.4 s, 0.7–0.8 s, 0.9–1 s  -69.1 dBm   30.4 dB   -39.1 dBFS
+  ac3_xpdr       rx.downlink  pass  -0.382 MHz   0–0.2 s, 0.3–0.5 s, 0.7–0.9 s             -63.9 dBm   35.6 dB   -33.9 dBFS
+
+Emitters in every target's stop band: none
+Terrain coverage: not modeled (terrain arrives with prompt 22: every link is free space, with no terrain or Earth-curvature blockage, diffraction or reflection)
+
+Geometry fits (per target, all links)
+  target       path-blocks  segments  rx_knot  tx_knot  refine  blockage  pattern_region  boundary
+  rx.uplink    3487         3798      0        0        305     0         6               0
+  rx.downlink  3487         3798      0        0        305     0         6               0
+
+Render cost (estimate, per second of scenario; pulses counted within their extents)
+  target       paths/block  max  CW     pulse     sampled  total     dense      output
+  rx.uplink    2.91         10   0 S/s  658 kS/s  0 S/s    658 kS/s  28.7 MS/s  10.0 MS/s
+  rx.downlink  2.91         10   0 S/s  658 kS/s  0 S/s    658 kS/s  28.7 MS/s  10.0 MS/s
+  all targets: 1.32 MS/s path-samples per second of scenario (57.5 MS/s dense)
+
+Output budget (offline: rates at real-time pacing; an overload only slows the run)
+  sink       kind   transport  streams  copies  payload   overhead  out       in     resources
+  recording  sigmf  file       2        1       640 Mb/s  0 b/s     640 Mb/s  0 b/s  scratch_disk
+
+  resource      kind  capacity   headroom  usable     out       in     checked  use   status
+  scratch_disk  disk  3.20 Gb/s  10 %      2.88 Gb/s  640 Mb/s  0 b/s  sum      22 %  ok
+  emitter partitions: none (CPU backend, one partition per target)
+
+Diagnostics
+examples/reference_modeac.toml:181:8: warning: emitter "ac1_xpdr" is on platform "ac1", which has no mounts: it radiates isotropically at the platform's reference point
+181 | name = "ac1_xpdr"
+    |        ^^^^^^^^^^
+  = help: give platform "ac1" a mount, mounts = [{ name = "<mount>", antenna = "<antenna>", lever_arm = { … } }], and set mount = "<mount>" here, for an antenna pattern and a phase centre
+          if isotropic at the reference point is intended, say so: a mount with antenna = "isotropic" and no lever_arm renders the same and silences this warning
+examples/reference_modeac.toml:191:8: warning: emitter "ac2_xpdr" is on platform "ac2", which has no mounts: it radiates isotropically at the platform's reference point
+191 | name = "ac2_xpdr"
+    |        ^^^^^^^^^^
+  = help: give platform "ac2" a mount, mounts = [{ name = "<mount>", antenna = "<antenna>", lever_arm = { … } }], and set mount = "<mount>" here, for an antenna pattern and a phase centre
+          if isotropic at the reference point is intended, say so: a mount with antenna = "isotropic" and no lever_arm renders the same and silences this warning
+examples/reference_modeac.toml:201:8: warning: emitter "ac3_xpdr" is on platform "ac3", which has no mounts: it radiates isotropically at the platform's reference point
+201 | name = "ac3_xpdr"
+    |        ^^^^^^^^^^
+  = help: give platform "ac3" a mount, mounts = [{ name = "<mount>", antenna = "<antenna>", lever_arm = { … } }], and set mount = "<mount>" here, for an antenna pattern and a phase centre
+          if isotropic at the reference point is intended, say so: a mount with antenna = "isotropic" and no lever_arm renders the same and silences this warning
+examples/reference_modeac.toml:219:8: warning: the signals at rx.uplink can reach +0.5 dBFS at the ADC: the receiver may clip (clips are counted, not fatal)
+219 | name = "uplink"
+    |        ^^^^^^^^
+  = help: lower front_end.gain or raise adc.full_scale by at least 0.5 dB (always-on signals summed with the strongest pulse; phases may keep the actual peak lower)
+
+examples/reference_modeac.toml: 0 errors, 4 warnings
+--- stderr ---

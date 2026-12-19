@@ -850,7 +850,11 @@ fn network_sink_fields_are_checked() {
         ("kind = \"vita49\"", "this sink needs an endpoint"),
         (
             "kind = \"vita49\"\nendpoint = \"tcp://h:1\"",
-            "endpoint must be udp://<ip>:<port>",
+            "endpoint must be udp://<IPv4 address>:<port>",
+        ),
+        (
+            "kind = \"vita49\"\nendpoint = \"udp://[::1]:4991\"",
+            "endpoint must be udp://<IPv4 address>:<port>",
         ),
         (
             "kind = \"zmq_preview\"\nendpoint = \"udp://1.2.3.4:5\"",
@@ -886,7 +890,7 @@ fn network_sink_fields_are_checked() {
         ),
         (
             "kind = \"vita49\"\nendpoint = \"udp://1.2.3.4:5\"\nbind = \"nowhere\"",
-            "bind must be <ip>:<port>",
+            "bind must be <IPv4 address>:<port>",
         ),
         (
             "kind = \"vita49\"\nendpoint = \"udp://1.2.3.4:5\"\ncontext_interval = \"0 s\"",

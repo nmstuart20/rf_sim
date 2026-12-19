@@ -1,0 +1,47 @@
+$ sim dry-run examples/minimal.toml
+exit: 0
+--- stdout ---
+Dry run of examples/minimal.toml ("minimal"): 0.01 s, 10 blocks of 1 ms, budget for offline; behavior and geometry only, no IQ rendered
+
+Targets
+  stream  tap               centre        rate       passband    noise floor  NF      full scale  peak
+  rx.ch0  virtual receiver  1090.000 MHz  10.0 MS/s  ±4.000 MHz  -99.5 dBm    5.0 dB  -60.0 dBm   -12.7 dBFS
+  port    antenna port      1090.000 MHz  10.0 MS/s  ±4.000 MHz  -            -       -40.0 dBm   -32.7 dBFS
+
+Links (visible: rendered above ¼ LSB, in 0.01 s bins; power at the target's reference plane; SNR against thermal noise)
+  emitter  target  band  offset      visible   peak power  peak SNR  peak
+  cw       rx.ch0  pass  +0.000 MHz  0–0.01 s  -72.7 dBm   26.8 dB   -12.7 dBFS
+  cw       port    pass  +0.000 MHz  0–0.01 s  -72.7 dBm   -         -32.7 dBFS
+
+Emitters in every target's stop band: none
+Terrain coverage: not modeled (terrain arrives with prompt 22: every link is free space, with no terrain or Earth-curvature blockage, diffraction or reflection)
+
+Geometry fits (per target, all links)
+  target  path-blocks  segments  rx_knot  tx_knot  refine  blockage  pattern_region  boundary
+  rx.ch0  10           10        0        0        0       0         0               0
+  port    10           10        0        0        0       0         0               0
+
+Render cost (estimate, per second of scenario; pulses counted within their extents)
+  target  paths/block  max  CW         pulse  sampled  total      dense      output
+  rx.ch0  1.00         1    10.0 MS/s  0 S/s  0 S/s    10.0 MS/s  10.0 MS/s  10.0 MS/s
+  port    1.00         1    10.0 MS/s  0 S/s  0 S/s    10.0 MS/s  10.0 MS/s  10.0 MS/s
+  all targets: 20.0 MS/s path-samples per second of scenario (20.0 MS/s dense)
+
+Output budget (offline: rates at real-time pacing; an overload only slows the run)
+  sink            kind   transport  streams  copies  payload   overhead  out       in     resources
+  recording       sigmf  file       1        1       320 Mb/s  0 b/s     320 Mb/s  0 b/s  scratch_disk
+  port_recording  sigmf  file       1        1       320 Mb/s  0 b/s     320 Mb/s  0 b/s  scratch_disk
+
+  resource      kind  capacity   headroom  usable     out       in     checked  use   status
+  scratch_disk  disk  3.20 Gb/s  10 %      2.88 Gb/s  640 Mb/s  0 b/s  sum      22 %  ok
+  emitter partitions: none (CPU backend, one partition per target)
+
+Diagnostics
+examples/minimal.toml:29:8: warning: emitter "cw" is on platform "beacon", which has no mounts: it radiates isotropically at the platform's reference point
+29 | name = "cw"
+   |        ^^^^
+  = help: give platform "beacon" a mount, mounts = [{ name = "<mount>", antenna = "<antenna>", lever_arm = { … } }], and set mount = "<mount>" here, for an antenna pattern and a phase centre
+          if isotropic at the reference point is intended, say so: a mount with antenna = "isotropic" and no lever_arm renders the same and silences this warning
+
+examples/minimal.toml: 0 errors, 1 warning
+--- stderr ---

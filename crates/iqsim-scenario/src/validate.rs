@@ -142,7 +142,12 @@ impl<'a> Names<'a> {
                         name.as_str(),
                         with_article(first_kind)
                     ),
-                ),
+                )
+                .with_help(if scope.is_empty() {
+                    "rename one of them: platforms, emitters, receivers, antenna ports, sinks and resources share one namespace".to_owned()
+                } else {
+                    "rename one of them".to_owned()
+                }),
             );
         } else {
             self.defined.insert(name.as_str(), (kind, name.span()));
@@ -151,6 +156,22 @@ impl<'a> Names<'a> {
 
     fn kind_of(&self, name: &str) -> Option<&'static str> {
         self.defined.get(name).map(|(kind, _)| *kind)
+    }
+
+    /// `help` text for a reference that should name a `kind`: the declared names
+    /// of that kind, or how to declare one.
+    fn candidates(&self, kind: &str) -> String {
+        let names: Vec<String> = self
+            .defined
+            .iter()
+            .filter(|(_, (k, _))| *k == kind)
+            .map(|(n, _)| format!("\"{n}\""))
+            .collect();
+        if names.is_empty() {
+            format!("the scenario declares no {kind}; declare one or remove the reference")
+        } else {
+            format!("name one of the declared {kind}s: {}", names.join(", "))
+        }
     }
 }
 
@@ -171,22 +192,18 @@ impl Validator {
 
     /// Checks that `reference` names an entity of `kind`.
     fn reference(&mut self, names: &Names<'_>, reference: &Ident, kind: &'static str, user: &str) {
-        match names.kind_of(reference.as_str()) {
-            Some(found) if found == kind => {}
-            Some(found) => self.error(
-                reference.span(),
-                format!(
-                    "{user} refers to \"{}\", which is {}, not {}",
-                    reference.as_str(),
-                    with_article(found),
-                    with_article(kind)
-                ),
+        let message = match names.kind_of(reference.as_str()) {
+            Some(found) if found == kind => return,
+            Some(found) => format!(
+                "{user} refers to \"{}\", which is {}, not {}",
+                reference.as_str(),
+                with_article(found),
+                with_article(kind)
             ),
-            None => self.error(
-                reference.span(),
-                format!("{user} refers to unknown {kind} \"{}\"", reference.as_str()),
-            ),
-        }
+            None => format!("{user} refers to unknown {kind} \"{}\"", reference.as_str()),
+        };
+        self.diagnostics
+            .push(Diagnostic::new(reference.span(), message).with_help(names.candidates(kind)));
     }
 
     fn positive(&mut self, value: &Spanned<Frequency>, what: &str) {
@@ -720,12 +737,9 @@ impl Validator {
             );
         }
         if let Some(m) = &x.mtl
-            && !(m.watts().is_finite() && m.watts() > 0.0)
+            && !(m.get_ref().watts().is_finite() && m.get_ref().watts() > 0.0)
         {
-            self.error(
-                e.name.span(),
-                format!("{user}.mtl must be a positive power"),
-            );
+            self.error(m.span(), format!("{user}.mtl must be a positive power"));
         }
         range(
             self,
@@ -1680,6 +1694,22 @@ impl Validator {
         }
         for r in &s.resources {
             names.declare(self, &r.name, "resource", "");
+            if let Some(h) = &r.headroom
+                && !(0.0..=0.9).contains(h.get_ref())
+            {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        h.span(),
+                        format!(
+                            "resource \"{}\": headroom must be a fraction from 0 to 0.9 (0.1 keeps 10 % of the capacity free)",
+                            r.name.as_str()
+                        ),
+                    )
+                    .with_help(
+                        "write it as a fraction, for example headroom = 0.2 for 20 %; at most 0.9, so some capacity stays usable",
+                    ),
+                );
+            }
         }
 
         for p in &s.platforms {
@@ -1712,13 +1742,16 @@ impl Validator {
             if let (Some(mount), Some(platform_mounts)) = (mount, mounts.get(platform.as_str()))
                 && platform_mounts.kind_of(mount.as_str()).is_none()
             {
-                v.error(
-                    mount.span(),
-                    format!(
-                        "{user} refers to mount \"{}\", which platform \"{}\" does not have",
-                        mount.as_str(),
-                        platform.as_str()
-                    ),
+                v.diagnostics.push(
+                    Diagnostic::new(
+                        mount.span(),
+                        format!(
+                            "{user} refers to mount \"{}\", which platform \"{}\" does not have",
+                            mount.as_str(),
+                            platform.as_str()
+                        ),
+                    )
+                    .with_help(platform_mounts.candidates("mount")),
                 );
             }
         };
@@ -1973,9 +2006,11 @@ impl Validator {
             (Some(e), kind) => {
                 let text = e.get_ref().as_str();
                 let ok = match kind {
-                    SinkKind::Vita49 => text
-                        .strip_prefix("udp://")
-                        .is_some_and(|a| a.parse::<std::net::SocketAddr>().is_ok()),
+                    // The VITA-49 sender is IPv4 only (its packet size assumes
+                    // a 20-byte IP header, contracts §7).
+                    SinkKind::Vita49 => text.strip_prefix("udp://").is_some_and(|a| {
+                        a.parse::<std::net::SocketAddr>().is_ok_and(|a| a.is_ipv4())
+                    }),
                     _ => {
                         text.strip_prefix("tcp://").is_some_and(|a| {
                             a.rsplit_once(':')
@@ -1985,7 +2020,7 @@ impl Validator {
                 };
                 if !ok {
                     let want = if kind == SinkKind::Vita49 {
-                        "udp://<ip>:<port>"
+                        "udp://<IPv4 address>:<port>"
                     } else {
                         "tcp://<host>:<port> or ipc://<path>"
                     };
@@ -2051,9 +2086,15 @@ impl Validator {
             );
         }
         if let Some(b) = &k.bind
-            && b.get_ref().parse::<std::net::SocketAddr>().is_err()
+            && !b
+                .get_ref()
+                .parse::<std::net::SocketAddr>()
+                .is_ok_and(|a| a.is_ipv4())
         {
-            self.error(b.span(), format!("{user}: bind must be <ip>:<port>"));
+            self.error(
+                b.span(),
+                format!("{user}: bind must be <IPv4 address>:<port>"),
+            );
         }
         if let Some(c) = &k.context_interval
             && c.get_ref().get().as_ps() <= 0

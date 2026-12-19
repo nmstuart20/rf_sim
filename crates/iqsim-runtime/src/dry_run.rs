@@ -1,0 +1,1095 @@
+//! `sim dry-run` (contracts §21): behavior and geometry over the whole scenario,
+//! with work lists built for every target but no IQ rendered.
+//!
+//! The report covers, per (emitter channel, target) link: whether the emitter's
+//! carrier falls in the target's passband, transition band or stopband; when the
+//! link is *visible* (its path reaches the target above the lossless cull threshold
+//! of ¼ LSB, so it changes output samples), in fixed time bins; the peak received
+//! power, the peak SNR against the virtual receiver's thermal noise k·T₀·F·B_n
+//! (B_n = ∫|H_rx|² df) and the peak relative to the target's full scale. Per target
+//! it adds the geometry fit's segment and split counts and the render cost: the
+//! work list's path-samples per second of scenario, pulses counted only within their
+//! pulse extents (the CPU kernel skips empty chunks), and dense (every segment
+//! sample). Emitters in every target's stop band, terrain coverage (a stub until
+//! prompt 22), the output budget (contracts §8) and every lint diagnostic complete
+//! it.
+//!
+//! The received power of a path is its amplitude polynomial's largest magnitude in
+//! the block (volts at the target's reference plane, antenna gains and blockage
+//! included): the CW tone, the pulse plateau, or a sampled source's reference level
+//! (its `normalization`), times the tap response's magnitude |H(f_off)| at the
+//! carrier's offset (a CW amplitude already holds it; pulses and sampled sources
+//! carry it in their edge tables and kernels). A pulse is thus counted at its
+//! narrowband level, a lower bound on a stopband pulse's edge transients.
+//!
+//! The clip check takes, per block, the sum of the always-on links' peaks (CW and
+//! sampled sources) plus the strongest pulsed link's: short pulses of independent
+//! emitters rarely coincide, so summing them all would warn of clips that almost
+//! never happen, while one link alone over full scale always clips.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use iqsim_core::TapResponse;
+use iqsim_scenario::budget::{self, Budget};
+use iqsim_scenario::{Diagnostic, LibrarySearch, Scenario, Sources};
+use iqsim_worklist::{
+    AmplitudePoly, BlockWorkList, EMISSION_CONTINUOUS, EMISSION_CW, EMISSION_PULSE_TRAIN,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::offline::{RunError, load_parts};
+use crate::pipeline::Pipeline;
+use crate::plan::RunPlan;
+
+/// Boltzmann's constant, J/K.
+const BOLTZMANN: f64 = 1.380_649e-23;
+/// Reference temperature T₀, K.
+const T0_K: f64 = 290.0;
+/// Reference impedance R₀, Ω (contracts §2).
+const R0_OHM: f64 = 50.0;
+/// Default visibility bin, ps (100 ms).
+pub const DEFAULT_BIN_PS: i64 = 100_000_000_000;
+/// Points of the noise-bandwidth integral over the complex sample rate.
+const NOISE_BANDWIDTH_POINTS: u32 = 8192;
+
+/// What `sim dry-run` may change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DryRunOptions {
+    /// Check the budget for real-time (`Some(true)`) or offline pacing; `None`
+    /// takes the scenario's `run_mode`.
+    pub realtime: Option<bool>,
+    /// Visibility bin, ps (default [`DEFAULT_BIN_PS`], rounded up to whole blocks
+    /// and at most the run).
+    pub bin_ps: Option<i64>,
+}
+
+/// Geometry-fit counts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct FitCounts {
+    /// Blocks in which the path was fitted.
+    pub path_blocks: u64,
+    /// Fitted segments.
+    pub segments: u64,
+    /// Splits by reason (`rx_knot`, `tx_knot`, `refine`, `blockage`,
+    /// `pattern_region`, `boundary`).
+    pub splits: BTreeMap<&'static str, u64>,
+}
+
+impl FitCounts {
+    fn add(&mut self, other: &Self) {
+        self.path_blocks += other.path_blocks;
+        self.segments += other.segments;
+        for (k, v) in &other.splits {
+            *self.splits.entry(k).or_default() += v;
+        }
+    }
+}
+
+/// Render cost of one target, per second of scenario.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct RenderCost {
+    /// Mean work-list paths per block.
+    pub paths_per_block_mean: f64,
+    /// Most work-list paths in one block.
+    pub paths_per_block_max: u64,
+    /// CW path-samples per second.
+    pub cw_path_samples_per_s: f64,
+    /// Pulse path-samples per second within pulse extents.
+    pub pulse_path_samples_per_s: f64,
+    /// Sampled-source path-samples per second.
+    pub continuous_path_samples_per_s: f64,
+    /// Every segment sample, per second (no skipping).
+    pub dense_path_samples_per_s: f64,
+    /// Output samples per second through the tap.
+    pub samples_per_s: f64,
+}
+
+impl RenderCost {
+    /// CW + pulse + sampled-source path-samples per second.
+    pub fn path_samples_per_s(&self) -> f64 {
+        self.cw_path_samples_per_s
+            + self.pulse_path_samples_per_s
+            + self.continuous_path_samples_per_s
+    }
+}
+
+/// One render target (receiver channel or antenna port).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TargetReport {
+    /// Stream id.
+    pub stream: String,
+    /// `virtual_receiver` or `antenna_port`.
+    pub tap: String,
+    /// Centre, Hz.
+    pub center_hz: f64,
+    /// Render rate, samples per second.
+    pub rate_sps: f64,
+    /// Passband edge (one side), Hz.
+    pub passband_edge_hz: f64,
+    /// Stopband edge (one side), Hz.
+    pub stopband_edge_hz: f64,
+    /// Power of a full-scale tone at the reference plane, dBm.
+    pub full_scale_dbm: f64,
+    /// Input-referred thermal noise power k·T₀·F·B_n, dBm (virtual receiver with
+    /// thermal noise on).
+    pub noise_floor_dbm: Option<f64>,
+    /// Noise bandwidth ∫|H_rx|² df, Hz.
+    pub noise_bandwidth_hz: Option<f64>,
+    /// Noise figure, dB.
+    pub noise_figure_db: Option<f64>,
+    /// Largest per-block sum of always-on link peaks plus the strongest pulsed link's
+    /// peak, relative to full scale, dB.
+    pub aggregate_peak_dbfs: Option<f64>,
+    /// Fit counts over every link.
+    pub fit: FitCounts,
+    /// Render cost.
+    pub cost: RenderCost,
+}
+
+/// One (emitter channel, target) link.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LinkReport {
+    /// Emitter channel (`name`, or `name.control` for an interrogator's control).
+    pub emitter: String,
+    /// Stream id.
+    pub stream: String,
+    /// `pass`, `transition` or `stop`.
+    pub band: &'static str,
+    /// Carrier minus target centre, Hz.
+    pub offset_hz: f64,
+    /// Seconds of visible bins.
+    pub visible_s: f64,
+    /// Visible intervals [from, to), seconds.
+    pub visible: Vec<[f64; 2]>,
+    /// Peak received power, dBm: `None` when never visible, or when visible
+    /// with a nil narrowband level (only a stop-band pulse's edge transients
+    /// are rendered; "edges only" in the text).
+    pub peak_power_dbm: Option<f64>,
+    /// Peak SNR against the thermal noise, dB.
+    pub peak_snr_db: Option<f64>,
+    /// Peak relative to the target's full scale, dB.
+    pub peak_dbfs: Option<f64>,
+    /// Peak received power per bin, dBm (`null`: not visible).
+    pub bins_dbm: Vec<Option<f64>>,
+    /// Fit counts.
+    pub fit: FitCounts,
+}
+
+/// Terrain coverage.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TerrainReport {
+    /// `not_modeled` until prompt 22.
+    pub status: &'static str,
+    /// What that means.
+    pub note: &'static str,
+}
+
+/// The dry-run report.
+#[derive(Debug)]
+pub struct DryRunReport {
+    /// Scenario path as given.
+    pub scenario: String,
+    /// `metadata.name`.
+    pub name: String,
+    /// Pacing the budget was checked for.
+    pub realtime: bool,
+    /// Render duration, seconds.
+    pub duration_s: f64,
+    /// Block length, seconds.
+    pub block_s: f64,
+    /// Blocks.
+    pub blocks: u64,
+    /// Visibility bin, seconds.
+    pub bin_s: f64,
+    /// Every target.
+    pub targets: Vec<TargetReport>,
+    /// Every link (emitter channels in scene order within each target).
+    pub links: Vec<LinkReport>,
+    /// Emitters whose carrier is in the stop band of every target.
+    pub out_of_band: Vec<String>,
+    /// Terrain coverage.
+    pub terrain: TerrainReport,
+    /// The output budget.
+    pub budget: Budget,
+    /// Every diagnostic: lint, budget and dry-run, in source order.
+    pub diagnostics: Vec<Diagnostic>,
+    /// The files the diagnostics point into.
+    pub sources: Sources,
+}
+
+impl DryRunReport {
+    /// Whether any diagnostic is an error.
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics.iter().any(Diagnostic::is_error)
+    }
+}
+
+/// Largest |a| of a segment, evaluated at nine evenly spaced samples.
+fn segment_peak(a: &AmplitudePoly, len: u64) -> f64 {
+    let last = len.saturating_sub(1);
+    (0..=8_u64)
+        .map(|j| f64::from(a.eval(last * j / 8).abs()))
+        .fold(0.0, f64::max)
+}
+
+fn dbm(watts: f64) -> f64 {
+    10.0 * libm::log10(watts) + 30.0
+}
+
+fn volts_dbm(v: f64) -> f64 {
+    dbm(v * v / R0_OHM)
+}
+
+fn db20(ratio: f64) -> f64 {
+    20.0 * libm::log10(ratio)
+}
+
+/// ∫|H(f)|² df over one complex sample rate, Hz (midpoint rule).
+fn noise_bandwidth(h: &TapResponse, rate_hz: f64) -> f64 {
+    let n = f64::from(NOISE_BANDWIDTH_POINTS);
+    let df = rate_hz / n;
+    (0..NOISE_BANDWIDTH_POINTS)
+        .map(|i| {
+            let f = -rate_hz / 2.0 + (f64::from(i) + 0.5) * df;
+            let m = h.magnitude(f);
+            m * m * df
+        })
+        .sum()
+}
+
+/// Pulse path-samples of one pulse-train segment: each pulse's extent, at most the
+/// segment's length in total.
+fn pulse_samples(wl: &BlockWorkList, index: u32, len: u64) -> u64 {
+    let Some(train) = wl.trains.get(index as usize) else {
+        return 0;
+    };
+    let first = train.first_pulse as usize;
+    let pulses = wl
+        .pulses
+        .get(first..first + train.pulse_count as usize)
+        .unwrap_or(&[]);
+    let mut total = 0_u64;
+    for p in pulses {
+        let (on, off) = wl.tables.pulse_extent(p);
+        let width = u64::try_from(off.saturating_sub(on) >> 32).unwrap_or(0) + 1;
+        total = total.saturating_add(width.min(len));
+    }
+    total.min(len)
+}
+
+/// Seconds as text: to the microsecond (block lengths are whole samples, often
+/// sub-millisecond), trailing zeros trimmed.
+fn secs(x: f64) -> String {
+    let t = format!("{x:.6}");
+    let t = t.trim_end_matches('0').trim_end_matches('.');
+    if t.is_empty() || t == "-0" {
+        "0".to_owned()
+    } else {
+        t.to_owned()
+    }
+}
+
+/// Where a stream is defined: the channel's or antenna port's name.
+fn stream_span(s: &Scenario, id: &str) -> Option<std::ops::Range<usize>> {
+    if let Some((rx, ch)) = id.split_once('.') {
+        s.receivers
+            .iter()
+            .filter(|r| r.name.as_str() == rx)
+            .flat_map(|r| &r.channels)
+            .find(|c| c.name.as_str() == ch)
+            .map(|c| c.name.span())
+    } else {
+        s.antenna_ports
+            .iter()
+            .find(|a| a.name.as_str() == id)
+            .map(|a| a.name.span())
+    }
+}
+
+struct LinkAcc {
+    fit: FitCounts,
+    /// Per bin: the peak, when the link is in the work list at all.
+    bins: Vec<Option<f64>>,
+    peak_v: f64,
+    visible: bool,
+}
+
+struct TargetAcc {
+    paths: u64,
+    paths_max: u64,
+    cw: u64,
+    pulse: u64,
+    continuous: u64,
+    dense: u64,
+    aggregate_v: f64,
+}
+
+/// Runs `sim dry-run` on the scenario at `path`.
+pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunError> {
+    let parts = load_parts(path, &LibrarySearch::Scenario)?;
+    let realtime = options
+        .realtime
+        .unwrap_or_else(|| iqsim_scenario::is_realtime(&parts.scenario));
+    let mut diagnostics = parts.warnings.clone();
+    diagnostics.extend(iqsim_scenario::advise(
+        &parts.scenario,
+        parts.scenario_len(),
+        realtime,
+    ));
+    let budget = budget::budget(&parts.scenario, realtime);
+    let plan = RunPlan::new(parts.loaded.resolved.clone())?;
+    let r = &plan.resolved;
+    let mut pipeline = Pipeline::new_survey(&plan)?;
+    let blocks = pipeline.block_count();
+    let bin_ps = options.bin_ps.unwrap_or(DEFAULT_BIN_PS).max(1);
+    let block_ps = u64::try_from(r.block_ps).unwrap_or(1).max(1);
+    let bin_blocks = u64::try_from(bin_ps)
+        .unwrap_or(1)
+        .div_ceil(block_ps)
+        .clamp(1, blocks.max(1));
+    let nbins = usize::try_from(blocks.div_ceil(bin_blocks)).unwrap_or(0);
+    let nemit = plan.emitters.len();
+    let mut links: Vec<Vec<LinkAcc>> = (0..plan.streams.len())
+        .map(|_| {
+            (0..nemit)
+                .map(|_| LinkAcc {
+                    fit: FitCounts::default(),
+                    bins: vec![None; nbins],
+                    peak_v: 0.0,
+                    visible: false,
+                })
+                .collect()
+        })
+        .collect();
+    let mut targets: Vec<TargetAcc> = (0..plan.streams.len())
+        .map(|_| TargetAcc {
+            paths: 0,
+            paths_max: 0,
+            cw: 0,
+            pulse: 0,
+            continuous: 0,
+            dense: 0,
+            aggregate_v: 0.0,
+        })
+        .collect();
+    // Per target: the tap response, and per link the response magnitude at the
+    // carrier for pulsed and sampled emissions (their edge tables and resampling
+    // kernels hold the response; a CW path amplitude already folds H(f_off) in).
+    // Always-on links (CW, sampled sources) for the clip check.
+    let always: Vec<bool> = plan
+        .emitters
+        .iter()
+        .map(|e| {
+            matches!(
+                e.waveform,
+                crate::scene::StaticWaveform::Cw | crate::scene::StaticWaveform::Continuous(_)
+            )
+        })
+        .collect();
+    let mut responses = Vec::with_capacity(plan.streams.len());
+    let mut gains = Vec::with_capacity(plan.streams.len());
+    for s in &plan.streams {
+        let h = TapResponse::new(
+            s.target.kind,
+            s.target.response,
+            s.target.rate,
+            s.target.center_uhz,
+        )
+        .map_err(crate::scene::SceneError::Response)?;
+        gains.push(
+            plan.emitters
+                .iter()
+                .map(|e| match e.waveform {
+                    crate::scene::StaticWaveform::Cw => 1.0,
+                    _ => h.magnitude((e.carrier_uhz - s.target.center_uhz) as f64 / 1e6),
+                })
+                .collect::<Vec<f64>>(),
+        );
+        responses.push(h);
+    }
+    while let Some(work) = pipeline.survey_step()? {
+        for (i, wl, log) in work {
+            let bin = usize::try_from(wl.block / bin_blocks)
+                .unwrap_or(0)
+                .min(nbins - 1);
+            // Fit counts: every fitted path, rendered or not.
+            for p in &log.paths {
+                if p.fit.segments.is_empty() || p.link >= nemit {
+                    continue;
+                }
+                let l = &mut links[i][p.link];
+                l.fit.path_blocks += 1;
+                l.fit.segments += p.fit.segments.len() as u64;
+                for x in &p.fit.splits {
+                    *l.fit.splits.entry(x.reason.name()).or_default() += 1;
+                }
+            }
+            // Visibility and power: only the segments the work list keeps (active,
+            // not culled), mapped to their emitter through the scene link that
+            // built them (`coord_source`).
+            let mut block_peak: BTreeMap<usize, f64> = BTreeMap::new();
+            for seg in &wl.paths {
+                let Some(p) = log.paths.get(seg.coord_source as usize) else {
+                    continue;
+                };
+                if p.link >= nemit {
+                    continue;
+                }
+                let v = segment_peak(&seg.amplitude, u64::from(seg.len)) * gains[i][p.link];
+                let e = block_peak.entry(p.link).or_insert(0.0);
+                *e = e.max(v);
+            }
+            // Always-on signals (CW, sampled sources) sum; of pulsed links only the
+            // strongest counts, since short pulses of independent emitters rarely meet.
+            let mut always_on = 0.0;
+            let mut pulsed = 0.0_f64;
+            for (&k, &peak) in &block_peak {
+                if always[k] {
+                    always_on += peak;
+                } else {
+                    pulsed = pulsed.max(peak);
+                }
+                let l = &mut links[i][k];
+                l.bins[bin] = Some(l.bins[bin].unwrap_or(0.0).max(peak));
+                l.peak_v = l.peak_v.max(peak);
+                l.visible = true;
+            }
+            let t = &mut targets[i];
+            t.aggregate_v = t.aggregate_v.max(always_on + pulsed);
+            let n = wl.paths.len() as u64;
+            t.paths += n;
+            t.paths_max = t.paths_max.max(n);
+            for seg in &wl.paths {
+                let len = u64::from(seg.len);
+                t.dense += len;
+                match seg.emission.kind {
+                    EMISSION_CW => t.cw += len,
+                    EMISSION_CONTINUOUS => t.continuous += len,
+                    EMISSION_PULSE_TRAIN => t.pulse += pulse_samples(&wl, seg.emission.index, len),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let duration_s = r.duration_ps as f64 / 1e12;
+    let block_s = r.block_ps as f64 / 1e12;
+    let bin_s = (bin_blocks as f64 * block_s).min(duration_s);
+    let scenario = &parts.scenario;
+    let mut target_reports = Vec::new();
+    let mut link_reports = Vec::new();
+    // Emitter channel → in-band targets it never reached.
+    let mut silent: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for (i, s) in plan.streams.iter().enumerate() {
+        let res = &s.resolved;
+        let rate_hz = res.rate_num as f64 / res.rate_den as f64;
+        let v_fs = res.full_scale_volts;
+        let noise = res.chain.filter(|c| c.thermal_noise).map(|c| {
+            let bn = noise_bandwidth(&responses[i], rate_hz);
+            let nf = c.front_end.map_or(0.0, |f| f.noise_figure_db);
+            let watts = BOLTZMANN * T0_K * libm::pow(10.0, nf / 10.0) * bn;
+            (dbm(watts), bn, nf, watts)
+        });
+        let t = &targets[i];
+        let mut fit = FitCounts::default();
+        for (k, l) in links[i].iter().enumerate() {
+            fit.add(&l.fit);
+            let carrier = plan.emitters[k].carrier_uhz;
+            let offset = carrier - res.center_uhz;
+            let band = if offset.unsigned_abs() <= res.response.passband_edge_uhz.unsigned_abs() {
+                "pass"
+            } else if offset.unsigned_abs() < res.response.stopband_edge_uhz.unsigned_abs() {
+                "transition"
+            } else {
+                "stop"
+            };
+            let mut visible: Vec<[f64; 2]> = Vec::new();
+            let mut visible_bins = 0_u64;
+            for (b, v) in l.bins.iter().enumerate() {
+                if v.is_none() {
+                    continue;
+                }
+                visible_bins += 1;
+                let from = (b as u64 * bin_blocks) as f64 * block_s;
+                let to =
+                    (((b as u64 + 1) * bin_blocks).min(blocks) as f64 * block_s).min(duration_s);
+                match visible.last_mut() {
+                    Some([_, end]) if *end == from => *end = to,
+                    _ => visible.push([from, to]),
+                }
+            }
+            let visible_s = visible.iter().map(|[a, b]| b - a).sum();
+            let peak = (l.visible && l.peak_v > 0.0).then_some(l.peak_v);
+            link_reports.push(LinkReport {
+                emitter: plan.channel_name(k),
+                stream: res.id.clone(),
+                band,
+                offset_hz: offset as f64 / 1e6,
+                visible_s,
+                visible,
+                peak_power_dbm: peak.map(volts_dbm),
+                peak_snr_db: peak
+                    .zip(noise)
+                    .map(|(v, (_, _, _, n))| 10.0 * libm::log10(v * v / R0_OHM / n)),
+                peak_dbfs: peak.map(|v| db20(v / v_fs)),
+                bins_dbm: l
+                    .bins
+                    .iter()
+                    .map(|v| v.filter(|&v| v > 0.0).map(volts_dbm))
+                    .collect(),
+                fit: l.fit.clone(),
+            });
+            // An in-band link that never shows is worth a word (control channels too).
+            if band != "stop" && !l.visible && visible_bins == 0 {
+                silent.entry(k).or_default().push(res.id.clone());
+            }
+        }
+        let aggregate_peak_dbfs = (t.aggregate_v > 0.0).then(|| db20(t.aggregate_v / v_fs));
+        if let Some(over) = aggregate_peak_dbfs.filter(|&x| x > 0.0)
+            && let Some(span) = stream_span(scenario, &res.id)
+        {
+            let d = if res.tap == "antenna_port" {
+                Diagnostic::warning(
+                    span,
+                    format!(
+                        "the signals at antenna port {} can reach {over:+.1} dBFS: the run fails if a sample exceeds the port's full scale",
+                        res.id
+                    ),
+                )
+                .with_help(format!(
+                    "raise the antenna port's full_scale by at least {:.1} dB (always-on signals summed with the strongest pulse; phases may keep the actual peak lower)",
+                    over
+                ))
+            } else {
+                Diagnostic::warning(
+                    span,
+                    format!(
+                        "the signals at {} can reach {over:+.1} dBFS at the ADC: the receiver may clip (clips are counted, not fatal)",
+                        res.id
+                    ),
+                )
+                .with_help(format!(
+                    "lower front_end.gain or raise adc.full_scale by at least {over:.1} dB (always-on signals summed with the strongest pulse; phases may keep the actual peak lower)"
+                ))
+            };
+            diagnostics.push(d);
+        }
+        let per_s = |x: u64| x as f64 / duration_s;
+        target_reports.push(TargetReport {
+            stream: res.id.clone(),
+            tap: res.tap.clone(),
+            center_hz: res.center_uhz as f64 / 1e6,
+            rate_sps: rate_hz,
+            passband_edge_hz: res.response.passband_edge_uhz as f64 / 1e6,
+            stopband_edge_hz: res.response.stopband_edge_uhz as f64 / 1e6,
+            full_scale_dbm: volts_dbm(v_fs),
+            noise_floor_dbm: noise.map(|n| n.0),
+            noise_bandwidth_hz: noise.map(|n| n.1),
+            noise_figure_db: noise.map(|n| n.2),
+            aggregate_peak_dbfs,
+            fit,
+            cost: RenderCost {
+                paths_per_block_mean: if blocks > 0 {
+                    t.paths as f64 / blocks as f64
+                } else {
+                    0.0
+                },
+                paths_per_block_max: t.paths_max,
+                cw_path_samples_per_s: per_s(t.cw),
+                pulse_path_samples_per_s: per_s(t.pulse),
+                continuous_path_samples_per_s: per_s(t.continuous),
+                dense_path_samples_per_s: per_s(t.dense),
+                samples_per_s: per_s(res.sample_count),
+            },
+        });
+    }
+    for (k, streams) in &silent {
+        let (e, ch) = plan.channels[*k];
+        let name = &r.emitters[e].name;
+        let Some(se) = scenario
+            .emitters
+            .iter()
+            .find(|x| x.name.as_str() == name.as_str())
+        else {
+            continue;
+        };
+        let what = if ch == 0 {
+            format!("emitter \"{name}\"")
+        } else {
+            format!("emitter channel \"{}\"", plan.channel_name(*k))
+        };
+        let responder = se.mode_ac_transponder.is_some()
+            && !scenario
+                .emitters
+                .iter()
+                .any(|x| x.ssr_interrogator.is_some());
+        let help = if responder {
+            "it is a transponder and no interrogator in the scenario triggers it: add an SSR interrogator ([emitters.ssr_interrogator]) in range, or remove it".to_owned()
+        } else {
+            "if it should be heard there, check its power, start time and behavior (a responder transmits only when triggered), the range, and both antennas' patterns and pointing".to_owned()
+        };
+        diagnostics.push(
+            Diagnostic::warning(
+                se.name.span(),
+                format!(
+                    "{what} is in the band of {} but never reaches {} above ¼ LSB during the run",
+                    streams.join(", "),
+                    if streams.len() == 1 { "it" } else { "them" }
+                ),
+            )
+            .with_help(help),
+        );
+    }
+    // Emitters (primary channel) in no target's passband or transition band.
+    let mut out_of_band = Vec::new();
+    for (e, emitter) in r.emitters.iter().enumerate() {
+        let Some(k) = plan.channels.iter().position(|&(x, ch)| x == e && ch == 0) else {
+            continue;
+        };
+        let heard = link_reports
+            .iter()
+            .filter(|l| l.emitter == plan.channel_name(k))
+            .any(|l| l.band != "stop");
+        if heard || plan.streams.is_empty() {
+            continue;
+        }
+        out_of_band.push(emitter.name.clone());
+        if let Some(se) = scenario
+            .emitters
+            .iter()
+            .find(|x| x.name.as_str() == emitter.name)
+        {
+            let nearest = plan
+                .streams
+                .iter()
+                .map(|s| {
+                    let off = (plan.emitters[k].carrier_uhz - s.resolved.center_uhz).unsigned_abs();
+                    (
+                        off.saturating_sub(s.resolved.response.passband_edge_uhz.unsigned_abs()),
+                        s,
+                    )
+                })
+                .min_by_key(|(d, _)| *d);
+            let mut help = "move `frequency` into a target's passband, or add a channel or antenna port centred near it".to_owned();
+            if let Some((d, s)) = nearest {
+                let _ = write!(
+                    help,
+                    "\nnearest: {} at {:.3} MHz, passband ±{:.3} MHz, {:.3} MHz beyond its edge",
+                    s.resolved.id,
+                    s.resolved.center_uhz as f64 / 1e12,
+                    s.resolved.response.passband_edge_uhz as f64 / 1e12,
+                    d as f64 / 1e12
+                );
+            }
+            diagnostics.push(
+                Diagnostic::warning(
+                    se.frequency.span(),
+                    format!(
+                        "emitter \"{}\" at {:.3} MHz is in the stop band of every receiver channel and antenna port: it reaches them only at least {:.0} dB down",
+                        emitter.name,
+                        emitter.carrier_uhz as f64 / 1e12,
+                        plan.streams
+                            .iter()
+                            .map(|s| s.resolved.response.stopband_atten_mdb)
+                            .min()
+                            .unwrap_or(0) as f64
+                            / 1000.0
+                    ),
+                )
+                .with_help(help),
+            );
+        }
+    }
+    diagnostics.sort_by_key(|d| {
+        d.span
+            .as_ref()
+            .map_or((usize::MAX, 0), |s| (s.start, s.end))
+    });
+    Ok(DryRunReport {
+        scenario: path.display().to_string(),
+        name: r.name.clone(),
+        realtime,
+        duration_s,
+        block_s,
+        blocks,
+        bin_s,
+        targets: target_reports,
+        links: link_reports,
+        out_of_band,
+        terrain: TerrainReport {
+            status: "not_modeled",
+            note: "terrain arrives with prompt 22: every link is free space, with no terrain or Earth-curvature blockage, diffraction or reflection",
+        },
+        budget,
+        diagnostics,
+        sources: parts.sources,
+    })
+}
+
+/// A column-aligned table, every line indented by two.
+fn table(rows: &[Vec<String>]) -> String {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let widths: Vec<usize> = (0..columns)
+        .map(|c| {
+            rows.iter()
+                .filter_map(|r| r.get(c))
+                .map(|x| x.chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut out = String::new();
+    for r in rows {
+        let mut line = String::from("  ");
+        for (c, cell) in r.iter().enumerate() {
+            line.push_str(cell);
+            if c + 1 < r.len() {
+                line.push_str(&" ".repeat(widths[c] - cell.chars().count() + 2));
+            }
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+/// Samples per second with an SI prefix: `10 MS/s`, `1.23 GS/s`.
+fn format_sps(x: f64) -> String {
+    budget::format_bps(x).replace("b/s", "S/s")
+}
+
+fn opt(x: Option<f64>, f: impl Fn(f64) -> String) -> String {
+    x.map_or("-".to_owned(), f)
+}
+
+impl DryRunReport {
+    /// The terminal summary.
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        let mode = if self.realtime {
+            "real time"
+        } else {
+            "offline"
+        };
+        let _ = writeln!(
+            out,
+            "Dry run of {} (\"{}\"): {} s, {} blocks of {} ms, budget for {mode}; behavior and geometry only, no IQ rendered\n",
+            self.scenario,
+            self.name,
+            secs(self.duration_s),
+            self.blocks,
+            secs(self.block_s * 1e3)
+        );
+        out.push_str("Targets\n");
+        let mut rows = vec![
+            [
+                "stream",
+                "tap",
+                "centre",
+                "rate",
+                "passband",
+                "noise floor",
+                "NF",
+                "full scale",
+                "peak",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        ];
+        for t in &self.targets {
+            rows.push(vec![
+                t.stream.clone(),
+                t.tap.replace('_', " "),
+                format!("{:.3} MHz", t.center_hz / 1e6),
+                format_sps(t.rate_sps),
+                format!("±{:.3} MHz", t.passband_edge_hz / 1e6),
+                opt(t.noise_floor_dbm, |x| format!("{x:.1} dBm")),
+                opt(t.noise_figure_db, |x| format!("{x:.1} dB")),
+                format!("{:.1} dBm", t.full_scale_dbm),
+                opt(t.aggregate_peak_dbfs, |x| format!("{x:+.1} dBFS")),
+            ]);
+        }
+        out.push_str(&table(&rows));
+        let _ = writeln!(
+            out,
+            "\nLinks (visible: rendered above ¼ LSB, in {} s bins; power at the target's reference plane; SNR against thermal noise)",
+            secs(self.bin_s)
+        );
+        let mut rows = vec![
+            [
+                "emitter",
+                "target",
+                "band",
+                "offset",
+                "visible",
+                "peak power",
+                "peak SNR",
+                "peak",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        ];
+        for l in &self.links {
+            let visible = if l.visible.is_empty() {
+                "never".to_owned()
+            } else {
+                l.visible
+                    .iter()
+                    .map(|[a, b]| format!("{}–{} s", secs(*a), secs(*b)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            rows.push(vec![
+                l.emitter.clone(),
+                l.stream.clone(),
+                l.band.to_owned(),
+                format!("{:+.3} MHz", l.offset_hz / 1e6),
+                visible,
+                // Rendered, but the carrier's narrowband level is nil: only the
+                // pulse edges' stop-band transients reach the target.
+                match l.peak_power_dbm {
+                    None if !l.visible.is_empty() => "edges only".to_owned(),
+                    p => opt(p, |x| format!("{x:.1} dBm")),
+                },
+                opt(l.peak_snr_db, |x| format!("{x:.1} dB")),
+                opt(l.peak_dbfs, |x| format!("{x:+.1} dBFS")),
+            ]);
+        }
+        out.push_str(&table(&rows));
+        let _ = writeln!(
+            out,
+            "\nEmitters in every target's stop band: {}",
+            if self.out_of_band.is_empty() {
+                "none".to_owned()
+            } else {
+                self.out_of_band.join(", ")
+            }
+        );
+        let _ = writeln!(out, "Terrain coverage: not modeled ({})", self.terrain.note);
+        out.push_str("\nGeometry fits (per target, all links)\n");
+        let reasons = [
+            "rx_knot",
+            "tx_knot",
+            "refine",
+            "blockage",
+            "pattern_region",
+            "boundary",
+        ];
+        let mut rows = vec![
+            ["target", "path-blocks", "segments"]
+                .iter()
+                .chain(reasons.iter())
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<_>>(),
+        ];
+        for t in &self.targets {
+            let mut row = vec![
+                t.stream.clone(),
+                t.fit.path_blocks.to_string(),
+                t.fit.segments.to_string(),
+            ];
+            row.extend(
+                reasons
+                    .iter()
+                    .map(|r| t.fit.splits.get(r).copied().unwrap_or(0).to_string()),
+            );
+            rows.push(row);
+        }
+        out.push_str(&table(&rows));
+        out.push_str("\nRender cost (estimate, per second of scenario; pulses counted within their extents)\n");
+        let mut rows = vec![
+            [
+                "target",
+                "paths/block",
+                "max",
+                "CW",
+                "pulse",
+                "sampled",
+                "total",
+                "dense",
+                "output",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        ];
+        let mut total = 0.0;
+        let mut dense = 0.0;
+        for t in &self.targets {
+            let c = &t.cost;
+            total += c.path_samples_per_s();
+            dense += c.dense_path_samples_per_s;
+            rows.push(vec![
+                t.stream.clone(),
+                format!("{:.2}", c.paths_per_block_mean),
+                c.paths_per_block_max.to_string(),
+                format_sps(c.cw_path_samples_per_s),
+                format_sps(c.pulse_path_samples_per_s),
+                format_sps(c.continuous_path_samples_per_s),
+                format_sps(c.path_samples_per_s()),
+                format_sps(c.dense_path_samples_per_s),
+                format_sps(c.samples_per_s),
+            ]);
+        }
+        out.push_str(&table(&rows));
+        let _ = writeln!(
+            out,
+            "  all targets: {} path-samples per second of scenario ({} dense)\n",
+            format_sps(total),
+            format_sps(dense)
+        );
+        out.push_str(&self.budget.summary());
+        out.push_str(&self.diagnostics_text());
+        out
+    }
+
+    /// The rendered diagnostics and the count line.
+    pub fn diagnostics_text(&self) -> String {
+        let mut out = String::new();
+        if !self.diagnostics.is_empty() {
+            out.push_str("\nDiagnostics\n");
+            for d in &self.diagnostics {
+                out.push_str(&self.sources.render(d));
+            }
+        }
+        let errors = self.diagnostics.iter().filter(|d| d.is_error()).count();
+        let warnings = self.diagnostics.len() - errors;
+        let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+        let _ = writeln!(
+            out,
+            "\n{}: {}, {}",
+            self.scenario,
+            plural(errors, "error"),
+            plural(warnings, "warning")
+        );
+        out
+    }
+
+    /// The report as JSON.
+    pub fn json(&self) -> Value {
+        let b = &self.budget;
+        let sinks: Vec<Value> = b
+            .sinks
+            .iter()
+            .map(|k| {
+                json!({
+                    "name": k.name,
+                    "kind": budget::sink_kind_name(k.kind),
+                    "transport": k.transport.name(),
+                    "streams": k.streams.iter().map(|s| json!({
+                        "stream": s.stream,
+                        "rate_sps": s.rate.0 as f64 / s.rate.1 as f64,
+                        "payload_bps": s.payload_bps,
+                    })).collect::<Vec<_>>(),
+                    "copies": k.copies,
+                    "payload_bps": k.payload_bps,
+                    "overhead_bps": k.overhead_bps(),
+                    "out_bps": k.out_bps,
+                    "in_bps": k.in_bps,
+                    "resources": k.resources,
+                    "notes": k.notes,
+                })
+            })
+            .collect();
+        let resources: Vec<Value> = b
+            .resources
+            .iter()
+            .map(|r| {
+                let (status, use_fraction) = match r.status {
+                    budget::ResourceStatus::Unused => ("unused", None),
+                    budget::ResourceStatus::Unverified => ("unverified", None),
+                    budget::ResourceStatus::Ok(x) => ("ok", Some(x)),
+                    budget::ResourceStatus::Over(x) => ("over", Some(x)),
+                };
+                json!({
+                    "name": r.name,
+                    "capacity_bps": r.capacity_bps,
+                    "headroom": r.headroom,
+                    "usable_bps": r.usable_bps,
+                    "per_direction": r.duplex,
+                    "out_bps": r.out_bps,
+                    "in_bps": r.in_bps,
+                    "needed_bps": r.needed_bps(),
+                    "use": use_fraction,
+                    "status": status,
+                    "contributions": r.contributions.iter().map(|(n, o, i)| json!({
+                        "name": n, "out_bps": o, "in_bps": i,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let diagnostics: Vec<Value> = self
+            .diagnostics
+            .iter()
+            .map(|d| {
+                let location = self
+                    .sources
+                    .location(d)
+                    .map(|(f, l, c)| json!({ "file": f, "line": l, "column": c }));
+                json!({
+                    "severity": d.severity.label(),
+                    "message": d.message,
+                    "location": location,
+                    "help": d.help,
+                    "rendered": self.sources.render(d),
+                })
+            })
+            .collect();
+        json!({
+            "schema": "iqsim-dry-run/1",
+            "scenario": self.scenario,
+            "name": self.name,
+            "pacing": if self.realtime { "realtime" } else { "offline" },
+            "duration_s": self.duration_s,
+            "block_s": self.block_s,
+            "blocks": self.blocks,
+            "bin_s": self.bin_s,
+            "targets": self.targets,
+            "links": self.links,
+            "out_of_band": self.out_of_band,
+            "terrain": self.terrain,
+            "budget": {
+                "sinks": sinks,
+                "resources": resources,
+                "partitions": b.partitions.iter().map(|p| json!({
+                    "resource": p.resource, "stream": p.stream,
+                    "partitions": p.partitions, "bps": p.bps(),
+                })).collect::<Vec<_>>(),
+            },
+            "diagnostics": diagnostics,
+            "errors": self.diagnostics.iter().filter(|d| d.is_error()).count(),
+            "warnings": self.diagnostics.iter().filter(|d| !d.is_error()).count(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seconds_trim_trailing_zeros() {
+        assert_eq!(secs(1.2), "1.2");
+        assert_eq!(secs(0.0), "0");
+        assert_eq!(secs(0.0101), "0.0101");
+        assert_eq!(secs(0.0001), "0.0001");
+        assert_eq!(secs(0.000_000_4), "0");
+        assert_eq!(secs(3.0), "3");
+    }
+
+    #[test]
+    fn noise_bandwidth_of_a_wide_response_is_near_its_width() {
+        let rate = iqsim_core::SampleRate::from_hz(10_000_000).unwrap();
+        let spec = iqsim_core::ResponseSpec {
+            passband_edge_uhz: 4_000_000_000_000,
+            stopband_edge_uhz: 5_000_000_000_000,
+            stopband_atten_mdb: 80_000,
+            group_delay_ps: 0,
+        };
+        let h = TapResponse::new(iqsim_core::TapKind::VirtualReceiver, spec, rate, 0).unwrap();
+        let bn = noise_bandwidth(&h, 10e6);
+        // Between the passband (8 MHz) and the stopband (10 MHz) widths.
+        assert!((8.0e6..10.0e6).contains(&bn), "{bn}");
+    }
+}

@@ -1,0 +1,42 @@
+$ sim dry-run crates/iqsim-cli/tests/dry_run/fan_out.toml
+exit: 0
+--- stdout ---
+Dry run of crates/iqsim-cli/tests/dry_run/fan_out.toml ("fan_out"): 0.01 s, 10 blocks of 1 ms, budget for offline; behavior and geometry only, no IQ rendered
+
+Targets
+  stream  tap               centre        rate       passband    noise floor  NF      full scale  peak
+  rx.ch0  virtual receiver  1090.000 MHz  10.0 MS/s  ±4.000 MHz  -104.5 dBm   0.0 dB  0.0 dBm     -72.7 dBFS
+
+Links (visible: rendered above ¼ LSB, in 0.01 s bins; power at the target's reference plane; SNR against thermal noise)
+  emitter  target  band  offset      visible   peak power  peak SNR  peak
+  cw       rx.ch0  pass  +0.000 MHz  0–0.01 s  -72.7 dBm   31.8 dB   -72.7 dBFS
+
+Emitters in every target's stop band: none
+Terrain coverage: not modeled (terrain arrives with prompt 22: every link is free space, with no terrain or Earth-curvature blockage, diffraction or reflection)
+
+Geometry fits (per target, all links)
+  target  path-blocks  segments  rx_knot  tx_knot  refine  blockage  pattern_region  boundary
+  rx.ch0  10           10        0        0        0       0         0               0
+
+Render cost (estimate, per second of scenario; pulses counted within their extents)
+  target  paths/block  max  CW         pulse  sampled  total      dense      output
+  rx.ch0  1.00         1    10.0 MS/s  0 S/s  0 S/s    10.0 MS/s  10.0 MS/s  10.0 MS/s
+  all targets: 10.0 MS/s path-samples per second of scenario (10.0 MS/s dense)
+
+Output budget (offline: rates at real-time pacing; an overload only slows the run)
+  sink    kind        transport  streams  copies  payload   overhead   out        in         resources
+  strict  zmq_framed  tcp        1        3       320 Mb/s  95.5 Mb/s  1.02 Gb/s  33.1 Mb/s  gbe
+  note: strict: fan-out: 3 consumers, one copy each
+
+  resource  kind  capacity   headroom  usable    out        in         checked        use    status
+  gbe       nic   1.00 Gb/s  10 %      900 Mb/s  1.02 Gb/s  33.1 Mb/s  per direction  114 %  OVER
+  emitter partitions: none (CPU backend, one partition per target)
+
+Diagnostics
+crates/iqsim-cli/tests/dry_run/fan_out.toml:55:8: warning: resource "gbe" (nic) is over its offline budget: 1.02 Gb/s needed outbound, 900 Mb/s usable (1.00 Gb/s capacity less 10 % headroom); strict 1.02 Gb/s
+55 | name = "gbe"
+   |        ^^^^^
+  = help: offline pacing slows the run to fit (at least 1.14 × real time); lower the sample rate of the streams on "strict", drop consumers of "strict" (each consumer is another copy on the wire), or raise `capacity` (or lower `headroom`) only if a measurement shows more
+
+crates/iqsim-cli/tests/dry_run/fan_out.toml: 0 errors, 1 warning
+--- stderr ---

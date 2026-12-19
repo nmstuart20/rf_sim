@@ -178,7 +178,19 @@ fn edge_shapes(e: &ResolvedEmitter) -> Option<[i64; 2]> {
 impl<'p> Pipeline<'p> {
     /// Builds the engine, the link model and every stream's state.
     pub fn new(plan: &'p RunPlan) -> Result<Self, RunError> {
+        Self::new_with(plan, false)
+    }
+
+    /// A pipeline that builds work lists for every stream, with or without sinks,
+    /// for [`Pipeline::survey_step`] (`sim dry-run`). Behavior and horizons are the
+    /// same as [`Pipeline::new`]'s: streams without sinks take part in those anyway.
+    pub(crate) fn new_survey(plan: &'p RunPlan) -> Result<Self, RunError> {
+        Self::new_with(plan, true)
+    }
+
+    fn new_with(plan: &'p RunPlan, every_stream: bool) -> Result<Self, RunError> {
         let r = &plan.resolved;
+        let rendered = |s: &StreamPlan| every_stream || !s.resolved.sinks.is_empty();
         let behavior = |m: String| RunError::Resolve(crate::plan::ResolveError(m));
         // Each stream's filter support: how long before an arrival its output responds
         // (lead) and how long after the emission's end (lag).
@@ -205,20 +217,27 @@ impl<'p> Pipeline<'p> {
         for (s, (lead, _)) in plan.streams.iter().zip(&supports) {
             let chain = s
                 .chain
-                .filter(|_| !s.resolved.sinks.is_empty())
+                .filter(|_| rendered(s))
                 .map(ReceiverChannelState::new)
                 .transpose()?;
-            let noise_ps = chain.as_ref().and_then(|c| c.noise_taps()).map_or(0, |t| {
-                let rate = s.rate();
-                let ps = ((t.len() - 1) as u128 * u128::from(rate.den()) * 1_000_000_000_000)
-                    .div_ceil(u128::from(rate.num()));
-                i64::try_from(ps).unwrap_or(i64::MAX)
-            });
+            // Only streams with sinks run their receiver chain in a real run, so
+            // only they add noise lookahead: a survey's extra chains must not
+            // change latency admission or horizons.
+            let noise_ps = chain
+                .as_ref()
+                .filter(|_| !s.resolved.sinks.is_empty())
+                .and_then(|c| c.noise_taps())
+                .map_or(0, |t| {
+                    let rate = s.rate();
+                    let ps = ((t.len() - 1) as u128 * u128::from(rate.den()) * 1_000_000_000_000)
+                        .div_ceil(u128::from(rate.num()));
+                    i64::try_from(ps).unwrap_or(i64::MAX)
+                });
             // A perturbed clock's skew varies over the run; charge its extremes.
             let (skew_lo, skew_hi) = s.skew_ps;
             earliest = earliest.min(skew_lo);
             lookahead_ps = lookahead_ps.max(skew_hi.saturating_add(lead.as_ps().max(noise_ps)));
-            owners.push((!s.resolved.sinks.is_empty()).then(|| Owner {
+            owners.push(rendered(s).then(|| Owner {
                 chain,
                 summaries: vec![PathFitSummary::default(); s.scene.emitters.len()],
             }));
@@ -506,6 +525,23 @@ impl<'p> Pipeline<'p> {
         let output = finalize(&mut self.owners, b, reduced)?;
         self.progress.lock().unwrap().rendered = b + 1;
         Ok(Some(output))
+    }
+
+    /// Runs behavior and builds the next block's work lists for every rendered stream
+    /// without rendering them (`sim dry-run`): (stream index, work list, fit log), or
+    /// `None` when the run is complete.
+    pub(crate) fn survey_step(&mut self) -> Result<Option<Work>, RunError> {
+        let b = self.next_block;
+        if b >= self.nblocks {
+            return Ok(None);
+        }
+        let job = self.reserve_block()?;
+        Ok(Some(build(&self.renderers, b, job)?))
+    }
+
+    /// The number of blocks of the run.
+    pub(crate) fn block_count(&self) -> u64 {
+        self.nblocks
     }
 
     // One atomic reservation for the union of dependencies. Only immutable

@@ -1,0 +1,13 @@
+$ sim lint crates/iqsim-cli/tests/dry_run/unknown_capacity.toml
+exit: 0
+--- stdout ---
+crates/iqsim-cli/tests/dry_run/unknown_capacity.toml: ok (2 warnings)
+--- stderr ---
+crates/iqsim-cli/tests/dry_run/unknown_capacity.toml:53:8: warning: sink "rec1" names no resources, so its 320 Mb/s is not checked against any NIC, disk, USB or PCIe capacity (unverified)
+53 | name = "rec1"
+   |        ^^^^^^
+  = help: add resources = ["<name>"] naming the NIC or disk its traffic crosses, and declare that [[resources]] entry with its measured capacity
+crates/iqsim-cli/tests/dry_run/unknown_capacity.toml:57:8: warning: resource "scratch" (disk) has no capacity, so the 320 Mb/s through it is unverified (rec0 320 Mb/s)
+57 | name = "scratch"
+   |        ^^^^^^^^^
+  = help: measure sustained writes on the output volume (for example `fio --name=w --rw=write --bs=1M --direct=1 --size=8G`) and set capacity = "<rate> MB/s"

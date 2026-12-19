@@ -1,0 +1,73 @@
+$ sim dry-run crates/iqsim-cli/tests/dry_run/advisories.toml
+exit: 0
+--- stdout ---
+Dry run of crates/iqsim-cli/tests/dry_run/advisories.toml ("advisories"): 0.01 s, 10 blocks of 1 ms, budget for offline; behavior and geometry only, no IQ rendered
+
+Targets
+  stream  tap               centre        rate       passband    noise floor  NF      full scale  peak
+  rx.ch0  virtual receiver  1090.000 MHz  10.0 MS/s  ±4.000 MHz  -104.5 dBm   0.0 dB  0.0 dBm     -72.7 dBFS
+  rx.ch1  virtual receiver  1092.000 MHz  5.00 MS/s  ±2.000 MHz  -107.5 dBm   0.0 dB  0.0 dBm     -72.7 dBFS
+
+Links (visible: rendered above ¼ LSB, in 0.01 s bins; power at the target's reference plane; SNR against thermal noise)
+  emitter  target  band  offset         visible   peak power  peak SNR  peak
+  cw       rx.ch0  pass  +0.000 MHz     0–0.01 s  -72.7 dBm   31.8 dB   -72.7 dBFS
+  xpdr     rx.ch0  pass  +0.476 MHz     never     -           -         -
+  wifi     rx.ch0  stop  +1347.000 MHz  never     -           -         -
+  cw       rx.ch1  pass  -2.000 MHz     0–0.01 s  -72.7 dBm   34.8 dB   -72.7 dBFS
+  xpdr     rx.ch1  pass  -1.524 MHz     never     -           -         -
+  wifi     rx.ch1  stop  +1345.000 MHz  never     -           -         -
+
+Emitters in every target's stop band: wifi
+Terrain coverage: not modeled (terrain arrives with prompt 22: every link is free space, with no terrain or Earth-curvature blockage, diffraction or reflection)
+
+Geometry fits (per target, all links)
+  target  path-blocks  segments  rx_knot  tx_knot  refine  blockage  pattern_region  boundary
+  rx.ch0  20           20        0        0        0       0         0               0
+  rx.ch1  20           20        0        0        0       0         0               0
+
+Render cost (estimate, per second of scenario; pulses counted within their extents)
+  target  paths/block  max  CW         pulse  sampled  total      dense      output
+  rx.ch0  1.00         1    10.0 MS/s  0 S/s  0 S/s    10.0 MS/s  10.0 MS/s  10.0 MS/s
+  rx.ch1  1.00         1    5.00 MS/s  0 S/s  0 S/s    5.00 MS/s  5.00 MS/s  5.00 MS/s
+  all targets: 15.0 MS/s path-samples per second of scenario (15.0 MS/s dense)
+
+Output budget (offline: rates at real-time pacing; an overload only slows the run)
+  sink  kind   transport  streams  copies  payload   overhead  out       in     resources
+  rec   sigmf  file       2        1       480 Mb/s  0 b/s     480 Mb/s  0 b/s  scratch
+
+  resource  kind  capacity   headroom  usable     out       in     checked  use   status
+  scratch   disk  3.20 Gb/s  10 %      2.88 Gb/s  480 Mb/s  0 b/s  sum      17 %  ok
+  emitter partitions: none (CPU backend, one partition per target)
+
+Diagnostics
+crates/iqsim-cli/tests/dry_run/advisories.toml:25:8: warning: antenna "spare-dipole" is not attached: no mount, control antenna or array element names it
+25 | name = "spare-dipole"
+   |        ^^^^^^^^^^^^^^
+  = help: mount it on a platform (mounts = [{ name = "<mount>", antenna = "spare-dipole" }]) and point an emitter, receiver or antenna port at that mount, or remove it
+crates/iqsim-cli/tests/dry_run/advisories.toml:53:8: warning: emitter "xpdr" is in the band of rx.ch0, rx.ch1 but never reaches them above ¼ LSB during the run
+53 | name = "xpdr"
+   |        ^^^^^^
+  = help: it is a transponder and no interrogator in the scenario triggers it: add an SSR interrogator ([emitters.ssr_interrogator]) in range, or remove it
+crates/iqsim-cli/tests/dry_run/advisories.toml:57:9: warning: emitter "xpdr": Mode A/C transponder power of 40.0 dBm is implausible (ICAO Annex 10 Vol IV: 18.5 to 27 dBW (70 to 500 W) peak at the antenna end: 48.5 to 57 dBm)
+57 | power = "10 W"
+   |         ^^^^^^
+  = help: set `power` to the transponder's peak output, for example "54 dBm" (250 W); if the value is deliberate (a test case, an unusual system), keep it and ignore this warning
+crates/iqsim-cli/tests/dry_run/advisories.toml:63:8: warning: emitter "wifi" sets no `mount`, so it radiates isotropically at the reference point of platform "aircraft", not through one of its mounts
+63 | name = "wifi"
+   |        ^^^^^^
+  = help: set mount = one of "belly" (the platform's mounts)
+crates/iqsim-cli/tests/dry_run/advisories.toml:65:13: warning: emitter "wifi" at 2437.000 MHz is in the stop band of every receiver channel and antenna port: it reaches them only at least 80 dB down
+65 | frequency = "2437 MHz"
+   |             ^^^^^^^^^^
+  = help: move `frequency` into a target's passband, or add a channel or antenna port centred near it
+          nearest: rx.ch0 at 1090.000 MHz, passband ±4.000 MHz, 1343.000 MHz beyond its edge
+crates/iqsim-cli/tests/dry_run/advisories.toml:78:8: warning: channel "ch1" (1090.000 MHz to 1094.000 MHz) of receiver "rx" overlaps channel "ch0" (1086.000 MHz to 1094.000 MHz) by 4.000 MHz: an emitter in the overlap is rendered and recorded twice
+78 | name = "ch1"
+   |        ^^^^^
+crates/iqsim-cli/tests/dry_run/advisories.toml:71:8: note: channel "ch0" is defined here
+71 | name = "ch0"
+   |        ^^^^^
+  = help: if each channel should see its own band, move a center_frequency by at least 4.000 MHz or narrow a bandwidth; a wideband channel beside narrow ones is fine, and then this warning can be ignored
+
+crates/iqsim-cli/tests/dry_run/advisories.toml: 0 errors, 6 warnings
+--- stderr ---

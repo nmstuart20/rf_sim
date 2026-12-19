@@ -98,7 +98,10 @@ endpoint = "tcp://127.0.0.1:5601"
 queue_blocks = 8
 resources = ["lan"]
 
+# Every endpoint above is loopback, which carries far more than a physical NIC; the
+# three sinks need about 1.2 Gb/s together (see `sim dry-run examples/streaming.toml`),
+# so a 1 GbE link between hosts would be over budget.
 [[resources]]
 name = "lan"
 kind = "nic"
-capacity = "1 Gb/s"
+capacity = "10 Gb/s"

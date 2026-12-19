@@ -1,0 +1,46 @@
+$ sim dry-run crates/iqsim-cli/tests/dry_run/shared_nic.toml
+exit: 1
+--- stdout ---
+Dry run of crates/iqsim-cli/tests/dry_run/shared_nic.toml ("shared_nic"): 0.01 s, 10 blocks of 1 ms, budget for real time; behavior and geometry only, no IQ rendered
+
+Targets
+  stream  tap               centre        rate       passband    noise floor  NF      full scale  peak
+  rx.ch0  virtual receiver  1090.000 MHz  20.0 MS/s  ±8.000 MHz  -101.5 dBm   0.0 dB  0.0 dBm     -72.7 dBFS
+  rx.ch1  virtual receiver  1030.000 MHz  20.0 MS/s  ±8.000 MHz  -101.5 dBm   0.0 dB  0.0 dBm     -
+
+Links (visible: rendered above ¼ LSB, in 0.01 s bins; power at the target's reference plane; SNR against thermal noise)
+  emitter  target  band  offset       visible   peak power  peak SNR  peak
+  cw       rx.ch0  pass  +0.000 MHz   0–0.01 s  -72.7 dBm   28.8 dB   -72.7 dBFS
+  cw       rx.ch1  stop  +60.000 MHz  never     -           -         -
+
+Emitters in every target's stop band: none
+Terrain coverage: not modeled (terrain arrives with prompt 22: every link is free space, with no terrain or Earth-curvature blockage, diffraction or reflection)
+
+Geometry fits (per target, all links)
+  target  path-blocks  segments  rx_knot  tx_knot  refine  blockage  pattern_region  boundary
+  rx.ch0  10           10        0        0        0       0         0               0
+  rx.ch1  10           10        0        0        0       0         0               0
+
+Render cost (estimate, per second of scenario; pulses counted within their extents)
+  target  paths/block  max  CW         pulse  sampled  total      dense      output
+  rx.ch0  1.00         1    20.0 MS/s  0 S/s  0 S/s    20.0 MS/s  20.0 MS/s  20.0 MS/s
+  rx.ch1  0.00         0    0 S/s      0 S/s  0 S/s    0 S/s      0 S/s      20.0 MS/s
+  all targets: 20.0 MS/s path-samples per second of scenario (20.0 MS/s dense)
+
+Output budget (real-time pacing: an overload is an error)
+  sink  kind    transport  streams  copies  payload   overhead   out       in     resources
+  vrt0  vita49  udp        1        1       640 Mb/s  38.5 Mb/s  679 Mb/s  0 b/s  gbe
+  vrt1  vita49  udp        1        1       640 Mb/s  38.5 Mb/s  679 Mb/s  0 b/s  gbe
+
+  resource  kind  capacity   headroom  usable    out        in     checked        use    status
+  gbe       nic   1.00 Gb/s  10 %      900 Mb/s  1.36 Gb/s  0 b/s  per direction  151 %  OVER
+  emitter partitions: none (CPU backend, one partition per target)
+
+Diagnostics
+crates/iqsim-cli/tests/dry_run/shared_nic.toml:69:8: error: resource "gbe" (nic) is over its real-time budget: 1.36 Gb/s needed outbound, 900 Mb/s usable (1.00 Gb/s capacity less 10 % headroom); vrt0 679 Mb/s, vrt1 679 Mb/s
+69 | name = "gbe"
+   |        ^^^^^
+  = help: lower the sample rate of the streams on "vrt0", "vrt1", move one of "vrt0", "vrt1" to a resource of its own, or raise `capacity` (or lower `headroom`) only if a measurement shows more; or run with --offline, where pacing slows the run instead
+
+crates/iqsim-cli/tests/dry_run/shared_nic.toml: 1 error, 0 warnings
+--- stderr ---

@@ -171,11 +171,13 @@ enum Stored {
     Missing,
     /// Found but unreadable or not UTF-8.
     Failed { path: PathBuf, message: String },
-    /// Found and added to the sources at `start`.
+    /// Found and added to the sources at `start`; later roots holding the same item
+    /// (shadowed) are listed.
     Found {
         path: PathBuf,
         bytes: Vec<u8>,
         source: usize,
+        shadowed: Vec<PathBuf>,
     },
 }
 
@@ -187,10 +189,23 @@ struct Store {
 impl Store {
     fn load(&mut self, kind: LibraryKind, name: &str, roots: &[PathBuf], sources: &mut Sources) {
         let mut stored = Stored::Missing;
-        for root in roots {
-            let path = root.join(kind.dir()).join(format!("{name}.toml"));
+        let file = |root: &PathBuf| root.join(kind.dir()).join(format!("{name}.toml"));
+        for (i, root) in roots.iter().enumerate() {
+            let path = file(root);
             if !path.is_file() {
                 continue;
+            }
+            // The same file reached through another root (a root listed twice, or
+            // one nested in another) shadows nothing.
+            let real = |p: &PathBuf| fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+            let mut seen = vec![real(&path)];
+            let mut shadowed = Vec::new();
+            for other in roots[i + 1..].iter().map(file).filter(|p| p.is_file()) {
+                let r = real(&other);
+                if !seen.contains(&r) {
+                    seen.push(r);
+                    shadowed.push(other);
+                }
             }
             stored = match fs::read(&path) {
                 Err(e) => Stored::Failed {
@@ -209,6 +224,7 @@ impl Store {
                             path,
                             bytes,
                             source,
+                            shadowed,
                         }
                     }
                 },
@@ -939,6 +955,9 @@ pub struct Loaded {
     pub library: Vec<LibraryFile>,
     /// The expanded scenario tree as JSON, when a library item was used.
     pub expanded: Option<serde_json::Value>,
+    /// Warnings about the library resolution: an item found in an earlier root that
+    /// shadows the same item in a later one (contracts §20.2).
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// What [`load`] produced: the files it read (for rendering diagnostics) and the
@@ -1013,7 +1032,12 @@ pub fn load(source: &str, name: &str, base: &Path, search: &LibrarySearch) -> Lo
             }
         };
         match outcome {
-            Ok(result) => return Load { sources, result },
+            Ok(mut result) => {
+                if let Ok(loaded) = &mut result {
+                    loaded.warnings = shadow_warnings(&loaded.library, &store, &sources);
+                }
+                return Load { sources, result };
+            }
             Err(requested) => {
                 for (kind, item) in requested {
                     store.load(kind, &item, &roots, &mut sources);
@@ -1065,7 +1089,41 @@ fn finish(
         scenario,
         library,
         expanded,
+        warnings: Vec::new(),
     })
+}
+
+/// One warning per used item that shadows the same item in a later root, at the
+/// start of the winning file.
+fn shadow_warnings(library: &[LibraryFile], store: &Store, sources: &Sources) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for f in library {
+        let Some(Stored::Found {
+            source, shadowed, ..
+        }) = store.files.get(&(f.kind, f.name.clone()))
+        else {
+            continue;
+        };
+        if shadowed.is_empty() {
+            continue;
+        }
+        let start = sources.files()[*source].start;
+        let others: Vec<String> = shadowed.iter().map(|p| p.display().to_string()).collect();
+        out.push(
+            Diagnostic::warning(
+                start..start,
+                format!(
+                    "library item {} is taken from this root and shadows {} in a later [library] paths root",
+                    f.logical_name(),
+                    others.join(", ")
+                ),
+            )
+            .with_help(
+                "the first root on [library] paths wins (contracts §20.2); if the later copy is the one meant, reorder `paths` or rename one of the items",
+            ),
+        );
+    }
+    out
 }
 
 // ---- scenario templates (`sim new`) ----

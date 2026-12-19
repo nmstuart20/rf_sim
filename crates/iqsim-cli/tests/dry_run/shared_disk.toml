@@ -1,0 +1,67 @@
+# Two 20 MS/s ci16 SigMF recordings (640 Mb/s each) on a disk that sustains
+# 100 MB/s (720 Mb/s usable with 10 % headroom): each fits alone, together they do
+# not. Offline, so the budget warns and the run would be paced by the disk.
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 1
+run_mode = "offline"
+
+[metadata]
+name = "shared_disk"
+
+[render]
+duration = "10 ms"
+block = "1 ms"
+
+[[platforms]]
+name = "beacon"
+position = { lat = "38°55'00.0\"N", lon = "77°02'11.5\"W", alt = "10 m AGL" }
+mounts = [{ name = "top", antenna = "isotropic" }]
+
+[[platforms]]
+name = "site"
+position = { mgrs = "18SUJ2337106519", alt = "25 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic" }]
+
+[[emitters]]
+name = "cw"
+platform = "beacon"
+mount = "top"
+frequency = "1090 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "mast"
+
+[[receivers.channels]]
+name = "ch0"
+center_frequency = "1090 MHz"
+sample_rate = "20 MS/s"
+bandwidth = "16 MHz"
+sinks = ["rec0"]
+
+[[receivers.channels]]
+name = "ch1"
+center_frequency = "1030 MHz"
+sample_rate = "20 MS/s"
+bandwidth = "16 MHz"
+sinks = ["rec1"]
+
+[[sinks]]
+name = "rec0"
+kind = "sigmf"
+resources = ["scratch"]
+
+[[sinks]]
+name = "rec1"
+kind = "sigmf"
+resources = ["scratch"]
+
+[[resources]]
+name = "scratch"
+kind = "disk"
+capacity = "100 MB/s"

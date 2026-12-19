@@ -3,7 +3,32 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
+/// How serious a [`Diagnostic`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Severity {
+    /// The scenario cannot be used as written: `sim lint` and `sim dry-run` fail.
+    #[default]
+    Error,
+    /// Allowed, but probably not what was meant (or not verifiable): reported, and
+    /// the command still succeeds.
+    Warning,
+}
+
+impl Severity {
+    /// `error` or `warning`, as rendered.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+        }
+    }
+}
+
 /// One problem found in a scenario, located by byte range in its source.
+///
+/// Every diagnostic says what is wrong (`message`), where (`span`, rendered as
+/// `file:line:col`) and, where the remedy is not plain from the message itself, how
+/// to fix it (`help`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     /// Byte range of the offending text, if known.
@@ -12,15 +37,29 @@ pub struct Diagnostic {
     pub message: String,
     /// A related location, such as where a duplicate name was first defined.
     pub note: Option<(Range<usize>, String)>,
+    /// Error or warning.
+    pub severity: Severity,
+    /// How to fix it, rendered as a `= help:` line.
+    pub help: Option<String>,
 }
 
 impl Diagnostic {
-    /// A diagnostic at `span`.
+    /// An error at `span`.
     pub fn new(span: Range<usize>, message: impl Into<String>) -> Self {
         Self {
             span: Some(span),
             message: message.into(),
             note: None,
+            severity: Severity::Error,
+            help: None,
+        }
+    }
+
+    /// A warning at `span`.
+    pub fn warning(span: Range<usize>, message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Warning,
+            ..Self::new(span, message)
         }
     }
 
@@ -30,12 +69,25 @@ impl Diagnostic {
         self
     }
 
+    /// Adds how to fix it.
+    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+
+    /// Whether this is an error (not a warning).
+    pub fn is_error(&self) -> bool {
+        self.severity == Severity::Error
+    }
+
     /// The diagnostic for a TOML parse or type error.
     pub fn from_toml(error: &toml::de::Error) -> Self {
         Self {
             span: error.span(),
             message: error.message().trim_end().to_owned(),
             note: None,
+            severity: Severity::Error,
+            help: None,
         }
     }
 
@@ -44,8 +96,8 @@ impl Diagnostic {
         self.span.as_ref().map(|s| line_col(source, s.start))
     }
 
-    /// Renders `path:line:col: error: message`, the source line and a caret under
-    /// the span, then the note in the same form.
+    /// Renders `path:line:col: error: message` (or `warning:`), the source line and
+    /// a caret under the span, then the note in the same form and the help line.
     pub fn render(&self, path: &str, source: &str) -> String {
         let mut out = String::new();
         render_one(
@@ -53,13 +105,25 @@ impl Diagnostic {
             path,
             source,
             self.span.as_ref(),
-            "error",
+            self.severity.label(),
             &self.message,
         );
         if let Some((span, note)) = &self.note {
             render_one(&mut out, path, source, Some(span), "note", note);
         }
+        render_help(&mut out, self.help.as_deref());
         out
+    }
+}
+
+/// `  = help: …`, continuation lines indented under the text.
+fn render_help(out: &mut String, help: Option<&str>) {
+    if let Some(help) = help {
+        let mut lines = help.lines();
+        let _ = writeln!(out, "  = help: {}", lines.next().unwrap_or(""));
+        for l in lines {
+            let _ = writeln!(out, "          {l}");
+        }
     }
 }
 
@@ -167,20 +231,22 @@ impl Sources {
             let f = self.file_at(span.start);
             (f, span.start - f.start..span.end.saturating_sub(f.start))
         };
+        let level = d.severity.label();
         match &d.span {
             Some(span) => {
                 let (f, s) = local(span);
-                render_one(&mut out, &f.name, &f.text, Some(&s), "error", &d.message);
+                render_one(&mut out, &f.name, &f.text, Some(&s), level, &d.message);
             }
             None => {
                 let f = &self.files[0];
-                render_one(&mut out, &f.name, &f.text, None, "error", &d.message);
+                render_one(&mut out, &f.name, &f.text, None, level, &d.message);
             }
         }
         if let Some((span, note)) = &d.note {
             let (f, s) = local(span);
             render_one(&mut out, &f.name, &f.text, Some(&s), "note", note);
         }
+        render_help(&mut out, d.help.as_deref());
         out
     }
 }
@@ -237,10 +303,14 @@ mod tests {
         );
         let none = Diagnostic {
             span: None,
-            message: "m".into(),
-            note: None,
+            ..Diagnostic::new(0..0, "m")
         };
         assert_eq!(sources.render(&none), "s.toml: error: m\n");
+        let w = Diagnostic::warning(0..1, "odd").with_help("change a\nor b");
+        assert_eq!(
+            sources.render(&w),
+            "s.toml:1:1: warning: odd\n1 | a = 1\n  | ^\n  = help: change a\n          or b\n"
+        );
     }
 
     #[test]
@@ -256,8 +326,7 @@ mod tests {
         );
         let d = Diagnostic {
             span: None,
-            message: "m".into(),
-            note: None,
+            ..Diagnostic::new(0..0, "m")
         };
         assert_eq!(d.render("s.toml", src), "s.toml: error: m\n");
     }

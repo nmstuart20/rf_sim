@@ -10,6 +10,7 @@
 
 pub mod antenna;
 pub mod clocks;
+pub mod dry_run;
 pub mod exports;
 pub mod geometry;
 pub mod link;
@@ -20,10 +21,12 @@ pub mod scene;
 mod sinks;
 pub mod trajectory;
 
+pub use dry_run::{DryRunOptions, DryRunReport, dry_run};
 pub use offline::{
     GeometryLog, LIBRARY_ITEM_FORMAT, LoadedScenario, PathFitSummary, ReplayReport, RunError,
-    RunOptions, TRUTH_SCHEMA_VERSION, build_identity, load_scenario, load_scenario_with, replay,
-    replay_with, run_controlled, run_offline, run_realtime, truth_record,
+    RunOptions, TRUTH_SCHEMA_VERSION, build_identity, check_realtime_budget, load_scenario,
+    load_scenario_with, replay, replay_with, run_controlled, run_offline, run_realtime,
+    truth_record,
 };
 pub use pipeline::{Pipeline, PipelineResult, PipelineStatus};
 pub use plan::{

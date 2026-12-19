@@ -24,7 +24,7 @@ fn minimal_example_is_clean() {
         s.emitters[0].frequency.get_ref().as_micro_hz(),
         1_090_000_000_000_000
     );
-    assert!((s.emitters[0].power.watts() - 1.0).abs() < 1e-15);
+    assert!((s.emitters[0].power.get_ref().watts() - 1.0).abs() < 1e-15);
     let channel = &s.receivers[0].channels[0];
     assert_eq!(channel.sample_rate.get_ref().get().num(), 10_000_000);
     assert_eq!(s.sinks[0].kind, SinkKind::Sigmf);

@@ -14,7 +14,8 @@ cargo test            # tests only
 ```sh
 cargo install --path crates/iqsim-cli       # puts `sim` on PATH
 
-sim lint examples/minimal.toml
+sim lint examples/minimal.toml                # errors, warnings and the output budget
+sim dry-run examples/reference_modeac.toml    # link visibility and SNR, fit splits, render cost, budget (no IQ)
 sim run --offline examples/minimal.toml --out out/minimal
 sim replay out/minimal/run/manifest.json    # re-render and verify bit-identical output
 ```

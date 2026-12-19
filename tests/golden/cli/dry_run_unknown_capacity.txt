@@ -1,0 +1,47 @@
+$ sim dry-run crates/iqsim-cli/tests/dry_run/unknown_capacity.toml
+exit: 0
+--- stdout ---
+Dry run of crates/iqsim-cli/tests/dry_run/unknown_capacity.toml ("unknown_capacity"): 0.01 s, 10 blocks of 1 ms, budget for offline; behavior and geometry only, no IQ rendered
+
+Targets
+  stream  tap               centre        rate       passband    noise floor  NF      full scale  peak
+  rx.ch0  virtual receiver  1090.000 MHz  10.0 MS/s  ±4.000 MHz  -104.5 dBm   0.0 dB  0.0 dBm     -72.7 dBFS
+
+Links (visible: rendered above ¼ LSB, in 0.01 s bins; power at the target's reference plane; SNR against thermal noise)
+  emitter  target  band  offset      visible   peak power  peak SNR  peak
+  cw       rx.ch0  pass  +0.000 MHz  0–0.01 s  -72.7 dBm   31.8 dB   -72.7 dBFS
+
+Emitters in every target's stop band: none
+Terrain coverage: not modeled (terrain arrives with prompt 22: every link is free space, with no terrain or Earth-curvature blockage, diffraction or reflection)
+
+Geometry fits (per target, all links)
+  target  path-blocks  segments  rx_knot  tx_knot  refine  blockage  pattern_region  boundary
+  rx.ch0  10           10        0        0        0       0         0               0
+
+Render cost (estimate, per second of scenario; pulses counted within their extents)
+  target  paths/block  max  CW         pulse  sampled  total      dense      output
+  rx.ch0  1.00         1    10.0 MS/s  0 S/s  0 S/s    10.0 MS/s  10.0 MS/s  10.0 MS/s
+  all targets: 10.0 MS/s path-samples per second of scenario (10.0 MS/s dense)
+
+Output budget (offline: rates at real-time pacing; an overload only slows the run)
+  sink  kind   transport  streams  copies  payload   overhead  out       in     resources
+  rec0  sigmf  file       1        1       320 Mb/s  0 b/s     320 Mb/s  0 b/s  scratch
+  rec1  sigmf  file       1        1       320 Mb/s  0 b/s     320 Mb/s  0 b/s  (none: unverified)
+
+  resource   kind  capacity  headroom  usable  out       in     checked  use  status
+  scratch    disk  unknown   10 %      -       320 Mb/s  0 b/s  sum      -    UNVERIFIED
+  radio_bus  usb   unknown   10 %      -       0 b/s     0 b/s  sum      -    unused
+  emitter partitions: none (CPU backend, one partition per target)
+
+Diagnostics
+crates/iqsim-cli/tests/dry_run/unknown_capacity.toml:53:8: warning: sink "rec1" names no resources, so its 320 Mb/s is not checked against any NIC, disk, USB or PCIe capacity (unverified)
+53 | name = "rec1"
+   |        ^^^^^^
+  = help: add resources = ["<name>"] naming the NIC or disk its traffic crosses, and declare that [[resources]] entry with its measured capacity
+crates/iqsim-cli/tests/dry_run/unknown_capacity.toml:57:8: warning: resource "scratch" (disk) has no capacity, so the 320 Mb/s through it is unverified (rec0 320 Mb/s)
+57 | name = "scratch"
+   |        ^^^^^^^^^
+  = help: measure sustained writes on the output volume (for example `fio --name=w --rw=write --bs=1M --direct=1 --size=8G`) and set capacity = "<rate> MB/s"
+
+crates/iqsim-cli/tests/dry_run/unknown_capacity.toml: 0 errors, 2 warnings
+--- stderr ---

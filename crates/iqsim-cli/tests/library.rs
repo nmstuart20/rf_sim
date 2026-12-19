@@ -188,7 +188,7 @@ fn lint_reports_errors_in_library_files() {
         "{stderr}"
     );
     assert!(
-        stderr.ends_with(&format!("{}: 1 error\n", scenario.display())),
+        stderr.ends_with(&format!("{}: 1 error, 0 warnings\n", scenario.display())),
         "{stderr}"
     );
     fs::remove_dir_all(&dir).unwrap();

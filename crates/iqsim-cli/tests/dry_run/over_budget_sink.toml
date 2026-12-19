@@ -1,0 +1,57 @@
+# One 50 MS/s cf32 strict framed stream (3.2 Gb/s of samples alone) on a 1 GbE NIC,
+# paced in real time: a single sink over its resource's budget.
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 1
+run_mode = "realtime"
+
+[metadata]
+name = "over_budget_sink"
+
+[render]
+duration = "10 ms"
+block = "1 ms"
+
+[[platforms]]
+name = "beacon"
+position = { lat = "38°55'00.0\"N", lon = "77°02'11.5\"W", alt = "10 m AGL" }
+mounts = [{ name = "top", antenna = "isotropic" }]
+
+[[platforms]]
+name = "site"
+position = { mgrs = "18SUJ2337106519", alt = "25 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic" }]
+
+[[emitters]]
+name = "cw"
+platform = "beacon"
+mount = "top"
+frequency = "1090 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "mast"
+
+[[receivers.channels]]
+name = "ch0"
+center_frequency = "1090 MHz"
+sample_rate = "50 MS/s"
+bandwidth = "40 MHz"
+sinks = ["strict"]
+
+[[sinks]]
+name = "strict"
+kind = "zmq_framed"
+format = "cf32_le"
+endpoint = "tcp://192.0.2.10:5555"
+consumers = ["geoloc"]
+resources = ["gbe"]
+
+[[resources]]
+name = "gbe"
+kind = "nic"
+capacity = "1 Gb/s"

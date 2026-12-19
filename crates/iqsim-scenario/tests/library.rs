@@ -251,6 +251,37 @@ fn first_root_wins_and_declared_names_are_never_looked_up() {
     assert_eq!(swapped.library[0].path, b.join("antennas/blade.toml"));
     assert_eq!(radius(&swapped), 2.0);
 
+    // Shadowing is a warning at the winning file, naming the shadowed one.
+    let load_ab = run(&dir, &scenario(&[&a, &b], body));
+    let sources = load_ab.sources.clone();
+    let loaded = ok(load_ab);
+    assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+    let w = &loaded.warnings[0];
+    assert!(!w.is_error());
+    assert!(w.message.contains("shadows"), "{}", w.message);
+    assert!(
+        w.message
+            .contains(&b.join("antennas/blade.toml").display().to_string())
+    );
+    assert!(w.help.is_some());
+    let rendered = sources.render(w);
+    assert!(
+        rendered.starts_with(&format!(
+            "{}:1:1: warning: ",
+            a.join("antennas/blade.toml").display()
+        )),
+        "{rendered}"
+    );
+    // Only one root holds the item: no warning.
+    assert!(ok(run(&dir, &scenario(&[&a], body))).warnings.is_empty());
+    // The same root twice (here once as `<a>/.`) shadows nothing.
+    let again = a.join(".");
+    assert!(
+        ok(run(&dir, &scenario(&[&a, &again], body)))
+            .warnings
+            .is_empty()
+    );
+
     // Declared in the scenario: the library is not consulted.
     let declared = format!("{body}\n[[antennas]]\nname = \"blade\"\nkind = \"half_wave_dipole\"\n");
     let own = ok(run(&dir, &scenario(&[&a, &b], &declared)));

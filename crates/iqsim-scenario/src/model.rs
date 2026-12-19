@@ -179,9 +179,11 @@ pub struct ResponseDetail {
 #[serde(deny_unknown_fields)]
 pub struct FrontEndSpec {
     /// Power gain from the receiver input to the ADC input.
-    pub gain: Gain,
+    #[schemars(with = "Gain")]
+    pub gain: Spanned<Gain>,
     /// Noise figure (default 0 dB).
-    pub noise_figure: Option<Gain>,
+    #[schemars(with = "Option<Gain>")]
+    pub noise_figure: Option<Spanned<Gain>>,
 }
 
 /// IQ imbalance and DC offset (receiver chain stage 4).
@@ -715,7 +717,8 @@ pub struct Emitter {
     #[schemars(with = "Frequency")]
     pub frequency: Spanned<Frequency>,
     /// Transmit power at the antenna input.
-    pub power: Power,
+    #[schemars(with = "Power")]
+    pub power: Spanned<Power>,
     /// Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with
     /// [`Self::periodic`]), `responder` (with [`Self::responder`]),
     /// `ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`
@@ -816,7 +819,8 @@ pub struct ModeAcTransponderSpec {
     /// framing pulses only).
     pub altitude_reporting: Option<bool>,
     /// Minimum triggering level at the antenna (default −74 dBm).
-    pub mtl: Option<Power>,
+    #[schemars(with = "Option<Power>")]
+    pub mtl: Option<Spanned<Power>>,
     /// P3 → F1 reply delay (default 3 µs; 2.5 to 3.5 µs).
     #[schemars(with = "Option<Duration>")]
     pub reply_delay: Option<Spanned<Duration>>,
@@ -1285,9 +1289,19 @@ pub struct Resource {
     pub name: Ident,
     /// Resource type.
     pub kind: ResourceKind,
-    /// Usable capacity, e.g. "1 Gb/s". Omitted means unknown, reported as unverified.
+    /// Measured sustained capacity, e.g. "1 Gb/s" (the budget keeps `headroom` of it
+    /// free). Omitted means unknown, reported as unverified.
+    /// NICs and PCIe links are budgeted per direction, disks and USB controllers on
+    /// the sum of both (contracts §8).
     pub capacity: Option<DataRate>,
+    /// Fraction of `capacity` kept free for traffic the budget does not see (0 to
+    /// 0.9, default 0.1): the usable rate is `capacity × (1 − headroom)`.
+    #[schemars(with = "Option<f64>", range(min = 0.0, max = 0.9))]
+    pub headroom: Option<Spanned<f64>>,
 }
+
+/// Headroom kept free on a resource when `headroom` is omitted (contracts §8).
+pub const DEFAULT_RESOURCE_HEADROOM: f64 = 0.1;
 
 /// Shared resource types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
