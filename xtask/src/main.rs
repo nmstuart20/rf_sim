@@ -1,8 +1,16 @@
-//! Standard-library-only workspace maintenance commands.
+//! Workspace maintenance commands.
 //! Implements offline CI, architectural dependency checks, golden blessing,
-//! and the future GPU-test entry point from the plan's "Validation strategy".
+//! the future GPU-test entry point from the plan's "Validation strategy", and the
+//! air-gapped packaging from "Requirements" (Easy installation): `package`,
+//! `vendor` and `container-test` ([`package`]).
+//!
+//! Dependencies: `serde_json` (reads `cargo metadata`), `sha2` and `hex` (artifact
+//! checksums), all already vendored for the simulator itself.
 
 #![forbid(unsafe_code)]
+
+mod package;
+mod tar;
 
 use std::env;
 use std::error::Error;
@@ -18,6 +26,13 @@ Commands:
   bless [TEST ARGS]   Regenerate golden hashes and show changed goldens
   schema              Regenerate scenario and control schemas
   gpu-test            Placeholder for CUDA tests (prompt 20)
+  package [--no-rpm]  Release build, then a tarball, an RPM (Linux with rpmbuild) and
+                      SHA256SUMS in <target>/package (docs/install.md)
+  vendor [DIR]        cargo vendor every locked crate into DIR (default vendor/) for
+                      an air-gapped build (.cargo/vendored.toml)
+  container-test      Build the RPM offline in a RHEL 9-compatible container, install
+    [--base IMAGE]    it in a clean one and run the quickstart (needs podman; skips
+    [--jobs N]        without it)
   help                Print help";
 
 type TaskResult = Result<(), Box<dyn Error>>;
@@ -167,8 +182,22 @@ fn deps() -> TaskResult {
         let output = tree(&["--workspace", "--invert", hardware])?;
         check_hardware_dependents(hardware, &output)?;
     }
+    // The default `sim` needs no CUDA (prompt 19): the backend is behind the `cuda`
+    // feature, which pulls it in.
+    let output = tree(&["-p", "iqsim-cli"])?;
+    reject_dependencies(
+        "iqsim-cli (default features)",
+        &output,
+        &["iqsim-render-cuda"],
+    )?;
+    let output = tree(&["-p", "iqsim-cli", "--features", "cuda"])?;
+    if !package_names(&output).any(|n| n == "iqsim-render-cuda") {
+        return Err(
+            io::Error::other("iqsim-cli --features cuda must pull in iqsim-render-cuda").into(),
+        );
+    }
     println!(
-        "Dependency boundaries passed (normal dependencies, including transitive edges; iqsim-testtools also dev)."
+        "Dependency boundaries passed (normal dependencies, including transitive edges; iqsim-testtools also dev; no CUDA in the default sim)."
     );
     Ok(())
 }
@@ -248,6 +277,9 @@ fn main() -> ExitCode {
         Some("deps") if args.len() == 1 => deps(),
         Some("bless") => bless(&args[1..]),
         Some("schema") if args.len() == 1 => schema(),
+        Some("package") => package::package(&args[1..]),
+        Some("vendor") => package::vendor(&args[1..]),
+        Some("container-test") => package::container_test(&args[1..]),
         Some("gpu-test") if args.len() == 1 => {
             println!("CUDA tests arrive in prompt 20.");
             Ok(())

@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod antenna;
+pub mod bundle;
 pub mod clocks;
 pub mod dry_run;
 pub mod exports;
@@ -21,6 +22,7 @@ pub mod scene;
 mod sinks;
 pub mod trajectory;
 
+pub use bundle::{BundleIndex, BundleReport, replay_bundle, verify_bundle, write_bundle};
 pub use dry_run::{DryRunOptions, DryRunReport, dry_run};
 pub use offline::{
     GeometryLog, LIBRARY_ITEM_FORMAT, LoadedScenario, PathFitSummary, ReplayReport, RunError,

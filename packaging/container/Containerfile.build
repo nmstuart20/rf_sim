@@ -1,0 +1,31 @@
+# Builder image for `cargo xtask container-test` (prompt 19): a RHEL 9-compatible
+# base with the native build prerequisites and the pinned Rust toolchain. Building
+# this image is the only step that needs the network; the iqsim build itself then
+# runs in it with `--network=none` from vendored crates.
+#
+#   podman build -t localhost/iqsim-build-rhel9:<rust> \
+#       --build-arg RUST_VERSION=<channel from rust-toolchain.toml> \
+#       -f packaging/container/Containerfile.build packaging/container
+#
+# On an air-gapped build host, install the same packages from the site mirror and
+# the toolchain from an offline rustup or standalone installer instead (docs/install.md).
+
+ARG BASE=registry.access.redhat.com/ubi9/ubi:latest
+FROM ${BASE}
+ARG RUST_VERSION
+
+# gcc and gcc-c++ compile the vendored libzmq (zeromq-src runs the cc crate: no cmake,
+# no autotools, no libsodium); rpm-build makes the RPM; binutils provides readelf for
+# the package's dynamic-library check; util-linux provides unshare.
+RUN dnf -y install gcc gcc-c++ make binutils rpm-build tar gzip findutils diffutils \
+        util-linux git-core \
+    && dnf clean all
+
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN test -n "$RUST_VERSION" \
+    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh \
+    && sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal \
+        --default-toolchain "$RUST_VERSION" --component rustfmt,clippy \
+    && rm /tmp/rustup-init.sh \
+    && chmod -R a+rX /opt/rustup /opt/cargo \
+    && rustc --version && cargo --version

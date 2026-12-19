@@ -1,0 +1,19 @@
+# Source replacement for a build against an internal crates.io mirror (prompt 19),
+# for sites that run one (Artifactory, Nexus, a sparse-index mirror) instead of
+# carrying `vendor/`.
+#
+# Replace the URL with your mirror's sparse index, then pass this file to cargo:
+#
+#     cargo --config .cargo/internal-registry.toml build --release --locked -p iqsim-cli
+#
+# or append it to `.cargo/config.toml` (or to `$CARGO_HOME/config.toml` for every
+# project on the host). `Cargo.lock` pins every crate by checksum, and `--locked`
+# refuses any change to it, so the mirror must serve exactly the crates.io versions
+# and contents the lock file names. Credentials, if the mirror needs them, belong in
+# `$CARGO_HOME/credentials.toml` or a credential provider, never in this file.
+
+[source.crates-io]
+replace-with = "internal-mirror"
+
+[source.internal-mirror]
+registry = "sparse+https://crates-mirror.example.internal/api/cargo/crates-io/index/"

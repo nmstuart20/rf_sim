@@ -2,6 +2,17 @@
 
 A real-time, deterministic simulator that turns RF scenarios into IQ at simulated receivers and outputs streams to software consumers or SDRs.
 
+## Install
+
+Packaged releases (RPM for RHEL 9, or a relocatable tarball) need no network, no CUDA and no system libzmq: see [docs/install.md](docs/install.md), then [docs/quickstart.md](docs/quickstart.md) for a first lint, dry run, verified replay and a strict real-time stream into GNU Radio.
+
+```sh
+cargo xtask package          # release build, staged-tree checks, tarball, RPM (Linux), SHA256SUMS in target/package
+cargo xtask vendor           # vendor every locked crate for an air-gapped build (.cargo/vendored.toml)
+packaging/verify-offline-build.sh   # prove the vendored build needs no network
+cargo xtask container-test   # build the RPM offline in a RHEL 9-compatible container, install it, run the quickstart (podman)
+```
+
 ## Test
 
 ```sh
@@ -18,6 +29,8 @@ sim lint examples/minimal.toml                # errors, warnings and the output 
 sim dry-run examples/reference_modeac.toml    # link visibility and SNR, fit splits, render cost, budget (no IQ)
 sim run --offline examples/minimal.toml --out out/minimal
 sim replay out/minimal/run/manifest.json    # re-render and verify bit-identical output
+sim bundle out/minimal/run/manifest.json --out minimal-bundle   # the run with every input it permits
+sim replay --bundle minimal-bundle          # replay from the bundle alone (e.g. on an air-gapped machine)
 ```
 
 To pace the reference scenario on the wall clock, use a release build and a fresh output directory.

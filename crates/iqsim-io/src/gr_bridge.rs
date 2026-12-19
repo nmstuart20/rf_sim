@@ -138,6 +138,39 @@ pub fn start_tags(offset: u64, time: UtcTime, stream: &ReceivedStream) -> Vec<Gr
     ]
 }
 
+/// The inproc endpoint of the bridge's PUSH-socket monitor (one per context).
+const BRIDGE_MONITOR_ENDPOINT: &str = "inproc://iqsim-gr-bridge-monitor";
+
+/// Waits until a peer completes the ZMTP handshake on the PUSH socket.
+fn wait_for_peer(
+    monitor: &zmq::Socket,
+    endpoint: &str,
+    timeout: Duration,
+) -> Result<(), FramedError> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(FramedError::Timeout(format!(
+                "no GNU Radio ZMQ PULL Source connected to {endpoint} within {:.0} s; start the flowgraph first",
+                timeout.as_secs_f64()
+            )));
+        }
+        let ms = i64::try_from(left.as_millis()).unwrap_or(i64::MAX).max(1);
+        if monitor.poll(zmq::POLLIN, ms)? == 0 {
+            continue;
+        }
+        let frames = monitor.recv_multipart(0)?;
+        let event = frames
+            .first()
+            .filter(|f| f.len() >= 2)
+            .map(|f| u16::from_le_bytes([f[0], f[1]]));
+        if event == Some(zmq::SocketEvent::HANDSHAKE_SUCCEEDED as u16) {
+            return Ok(());
+        }
+    }
+}
+
 /// Bridge settings.
 pub struct BridgeOptions {
     /// The strict framed consumer.
@@ -153,14 +186,26 @@ pub struct BridgeOptions {
 }
 
 /// Runs the bridge until the framed stream ends (its END_ACK confirms what was
-/// forwarded). Returns the session's streams.
+/// forwarded). Returns the session's streams. The bridge first waits up to
+/// `push_timeout` for a GNU Radio PULL Source to connect to its PUSH socket, and only
+/// then connects to the simulator and sends READY.
 pub fn run_bridge(options: BridgeOptions) -> Result<Vec<ReceivedStream>, FramedError> {
     let ctx = zmq::Context::new();
     let push = ctx.socket(zmq::PUSH)?;
     push.set_linger(i32::try_from(options.push_timeout.as_millis()).unwrap_or(i32::MAX))?;
     push.set_sndtimeo(i32::try_from(options.push_timeout.as_millis()).unwrap_or(i32::MAX))?;
     push.set_sndhwm(4)?;
+    // Announce to the simulator only once GNU Radio is connected: a real-time run
+    // starts pacing at READY, and a PULL Source that connects later would hold the
+    // first blocks past their delivery deadline (prompt 19 review).
+    push.monitor(
+        BRIDGE_MONITOR_ENDPOINT,
+        zmq::SocketEvent::HANDSHAKE_SUCCEEDED as i32,
+    )?;
+    let monitor = ctx.socket(zmq::PAIR)?;
+    monitor.connect(BRIDGE_MONITOR_ENDPOINT)?;
     push.bind(&options.push_endpoint)?;
+    wait_for_peer(&monitor, &options.push_endpoint, options.push_timeout)?;
     let receiver = FramedReceiver::connect(options.framed)?;
     let selected = match &options.stream {
         Some(name) => receiver
@@ -209,6 +254,41 @@ pub fn run_bridge(options: BridgeOptions) -> Result<Vec<ReceivedStream>, FramedE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bridge announces itself to the simulator only after a PULL peer connects:
+    /// with none it fails with a clear error; with one it goes on to the framed
+    /// session (which then times out here, as no simulator runs).
+    #[test]
+    fn the_bridge_waits_for_a_pull_source_before_announcing() {
+        let dir = std::env::temp_dir().join(format!("iqgrb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let push = format!("ipc://{}", dir.join("p.ipc").display());
+        let framed = format!("ipc://{}", dir.join("f.ipc").display());
+        let options = |push: &str| {
+            let mut f = ReceiverOptions::new(framed.clone(), "gnuradio");
+            f.timeout = Duration::from_millis(300);
+            BridgeOptions {
+                framed: f,
+                push_endpoint: push.to_owned(),
+                stream: None,
+                tags: false,
+                push_timeout: Duration::from_millis(300),
+            }
+        };
+        let error = run_bridge(options(&push)).unwrap_err().to_string();
+        assert!(error.contains("no GNU Radio ZMQ PULL Source"), "{error}");
+
+        let ctx = zmq::Context::new();
+        let pull = ctx.socket(zmq::PULL).unwrap();
+        pull.set_linger(0).unwrap();
+        let push2 = format!("ipc://{}", dir.join("p2.ipc").display());
+        pull.connect(&push2).unwrap();
+        let mut o = options(&push2);
+        o.push_timeout = Duration::from_secs(10);
+        let error = run_bridge(o).unwrap_err().to_string();
+        assert!(!error.contains("PULL Source"), "{error}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn pmt_serialization_matches_gnu_radio_bytes() {

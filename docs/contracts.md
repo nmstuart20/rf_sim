@@ -1284,3 +1284,80 @@ The scenario is loaded, linted and resolved exactly as for `sim run`. Then behav
 - **Budget.** The tables and diagnostics of §8.
 
 Golden text for `sim lint` and `sim dry-run` (the reference scenario, `examples/minimal.toml` and the fixtures in `crates/iqsim-cli/tests/dry_run/`) lives in `tests/golden/cli/*.txt` (`iqsim_testkit::assert_golden_text`, blessed like any golden). PCIe partition cases are tested through `budget::budget_with`. Prompt 21 extends them.
+
+## 22. Packaging and replay bundles (prompt 19)
+
+Plan, "Requirements" (Easy installation). Code: `xtask/src/package.rs` (`package`, `vendor`, `container-test`), `xtask/src/tar.rs`, `packaging/`, `iqsim_runtime::bundle`, `sim bundle`, `sim replay --bundle`. Operator guide: `docs/install.md`, `docs/quickstart.md`.
+
+### 22.1 Install tree and artifacts
+
+`cargo xtask package` builds `sim` with `cargo build --release --locked --offline -p iqsim-cli` and stages `<target dir>/package/iqsim-<version>-<target>/`. The tree is an install prefix: `bin/sim`, `share/iqsim/{library,examples,schema,gnuradio,quickstart}`, `share/doc/iqsim/` (README, install, quickstart, transport, contracts, `BUILD-INFO.txt`) and `share/licenses/iqsim/` (`THIRD-PARTY.md`, each linked crate's license files, libzmq's `COPYING*` and its bundled SHA-1's BSD notice; a crate with no license file of its own fails the package unless `LICENSE_FROM` names the crate whose files apply). `sim` finds templates at `<bin>/../share/iqsim/library` (§20.4), and the examples' relative `[library] paths` (`../library`) hold in the tree, so it works unpacked anywhere and under `/usr` from the RPM. Before writing archives, the staged binary must:
+
+- print exactly `sim <version>`;
+- find its templates under the staged library;
+- lint every shipped example;
+- link no library whose name contains `cuda`, `nvidia`, `nvrtc`, `cublas` or `uhd` (`readelf -d` on Linux, `otool -L` on macOS; a missing or failing tool fails the package). On Linux it must link only `libc`, `libm`, `libgcc_s`, `libstdc++`, `libpthread`, `libdl`, `librt`, `libutil` and the dynamic loader.
+
+Artifacts: `iqsim-<version>-<target>.tar.gz` and, on Linux with `rpmbuild`, `iqsim-<version>-1<dist>.<arch>.rpm` built from that tarball by `packaging/rpm/iqsim.spec`, plus `SHA256SUMS`. The tarball is deterministic: ustar entries sorted by path, owned by root:root (0:0), mode 0755 for directories, `bin/*` and `*.sh` and 0644 otherwise, modification time `SOURCE_DATE_EPOCH` or the last commit's time, a PAX `path` record for paths that do not fit ustar, then `gzip -9 -n`. The RPM installs the tree unchanged: no strip, no debuginfo, no build-id links, no post-install processing. So the binary keeps the hash recorded in `BUILD-INFO.txt`, and the build identity that replay checks (§6) is the one that was tested.
+
+### 22.2 Features and native prerequisites
+
+The default build has no CUDA dependency. `iqsim-cli`'s `cuda` feature (off by default) pulls in `iqsim-render-cuda`, and `sim --version` then reads `sim <version> (features: cuda)`. `cargo xtask deps` fails if the default `iqsim-cli` tree contains `iqsim-render-cuda`, or if `--features cuda` does not. The driver is loaded at run time once prompt 20 implements the backend. The run manifest's `build.features` stays empty until then (open question in progress.md).
+
+Build prerequisites: the pinned toolchain, a C and a C++ compiler and `ar` for the vendored libzmq 4.3.4 (`zeromq-src` compiles it with the `cc` crate: no cmake, autotools, pkg-config or libsodium, so no ZMQ CURVE). `rpmbuild` and `gzip` are needed for packaging. Runtime prerequisites: glibc 2.34 or later (RHEL 9), `libstdc++` and `libgcc_s`; libzmq is static.
+
+### 22.3 Vendored and offline builds
+
+- `cargo xtask vendor [DIR]` runs `cargo vendor --locked --versioned-dirs DIR` (default `vendor/`, ignored by git).
+- `.cargo/vendored.toml` replaces crates.io with `vendor/` and sets `net.offline`.
+- `.cargo/internal-registry.toml` replaces it with a sparse-index mirror instead.
+
+Either is passed with `cargo --config <file>`, or appended to `.cargo/config.toml` so that the cargo commands `cargo xtask` spawns use it too. Relative paths resolve from the workspace root.
+
+`packaging/verify-offline-build.sh [--isolation auto|unshare|sandbox-exec|external]` builds `sim` with:
+
+- an empty `CARGO_HOME`, `--locked --offline` and the vendored config;
+- unreachable HTTP(S) proxies;
+- networking removed: `unshare -rn` on Linux, a deny-network `sandbox-exec` profile on macOS, or a caller that already removed it.
+
+Before building, bounded TCP probes to three public addresses must fail inside the same sandbox, and a shell that cannot probe fails the script. With `--isolation external` the caller removes the network; the probes are then only a sanity check. After building, the binary must run `--version` and a lint.
+
+`cargo xtask container-test` (podman; prints a message and exits successfully without it) runs three steps:
+
+1. It builds a builder image from `packaging/container/Containerfile.build`, tagged with the toolchain and a hash of the base image name and Containerfile: the RHEL 9-compatible base (default UBI 9), `gcc`, `gcc-c++`, `binutils`, `rpm-build` and the pinned toolchain. This is the only networked step.
+2. With `--network=none` and the source mounted read-only, it runs `verify-offline-build.sh --isolation external` and then `cargo xtask package` from `vendor/`.
+3. It takes the RPM and tarball from the fresh `SHA256SUMS` (one of each, checksums verified; earlier artifacts are removed first). With `--network=none` on a fresh base container, it runs `rpm -i`, `rpm -V` and `packaging/quickstart-check.sh`, and checks that the unpacked tarball finds its own library.
+
+`packaging/quickstart-check.sh` runs `docs/quickstart.md` step by step. The CLI test `quickstart.rs` runs it against the development binary in CI.
+
+### 22.4 Replay bundles (`iqsim-replay-bundle/1`)
+
+`sim bundle <MANIFEST> --out <DIR>` (`write_bundle`) writes a directory, which must not exist or be empty:
+
+- `bundle.json`;
+- `run/manifest.json` (byte copy) and, if the manifest has an event log, `run/events.jsonl` (its recorded path is relative to the output directory and must be `run/<file>`);
+- `files/<rest>` for the scenario source and every non-library asset, where `<rest>` is the recorded path, lexically normalized, below the **recorded root**: the deepest directory holding all of them;
+- `library/<kind dir>/<name>.toml` for every library item, taken from the run's own `run/library` copy when it matches, otherwise from the recorded path.
+
+Every file is streamed (bounded memory) and checked against the manifest's length and SHA-256 while it is copied. A path recorded twice is copied once, but every distinct recorded path is still read and checked; two different contents at one bundle path are refused. A recorded path whose `..` climbs above the recorded root is refused, because in the bundle it would leave `files/`. The event log must be recorded as exactly `run/events.jsonl`, and a run with an event log beside a manifest that records none is refused, as replay refuses it.
+
+The layout is a function of the manifest and the recorded root alone. The index must be exactly that layout, and the bundle directory must hold exactly the indexed files plus `bundle.json` and the (empty) directories.
+
+`bundle.json` (`BundleIndex`, unknown fields rejected) holds:
+
+- `format`;
+- `manifest_deterministic_sha256`;
+- `recorded_root` (normalized, absolute, UTF-8);
+- `scenario` (bundle path);
+- `files`: role (`manifest`, `event_log`, `scenario`, `asset`, `library_item`), logical name, bundle path, length and SHA-256, sorted by role then path.
+
+`write_bundle` ends by opening the bundle as replay does (everything but rendering). It refuses a run that would not resolve inside the bundle, such as an input named by an absolute path, reached through a symbolic link, or through a directory the bundle does not hold.
+
+`sim replay --bundle <DIR>` (`replay_bundle`) checks, in order:
+
+1. The tree and the index. The bundle may hold only directories and regular files: no symbolic link, no special file. The index lists exactly the files present, each once, as plain relative UTF-8 paths, with the right length and hash. The format is right and the recorded root normalized. Exactly one manifest sits at `run/manifest.json`. Every other entry, the scenario entry included, is exactly the file, role and record that the manifest's layout under the recorded root determines.
+2. The manifest replay as §6, with inputs mapped by text. A recorded path `<recorded root>/<rest>` is read from `<bundle>/files/<rest>`, so `.` and `..` keep their meaning, but `<rest>` may not climb above the root. Library items come only from `<bundle>/library` (`LibrarySearch::Only`). While the scenario resolves, an input guard refuses to open any file that is not one of the bundle's indexed scenario or asset files, after canonicalization. An absolute path, a `..` out of `files/` or an unindexed file therefore fails before it is opened. The scenario resolved inside the bundle is compared under its recorded paths: `ResolvedScenario::map_input_paths` maps the IQ data and metadata, geoid, pattern-grid and airframe paths back. The resolved-scenario hash, warnings and asset list are then checked unchanged, and a bundle path (`<bundle>/files/…`) left anywhere in the mapped scenario is an error.
+3. The manifest's deterministic hash equals the index's.
+4. The re-render, compared output by output with truth and exports (§6). Rendering uses the bundle paths; no path enters a sample, truth or export hash.
+
+Bundle paths are handled as UTF-8 text; a bundle directory whose path is not UTF-8 is refused. A bundle replays only on the build that made the run (§6).

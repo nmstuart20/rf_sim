@@ -39,6 +39,38 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// A check every scenario input file must pass before resolution opens it.
+pub(crate) type InputGuard = std::rc::Rc<dyn Fn(&Path) -> Result<(), String>>;
+
+thread_local! {
+    /// The input guard of the resolution running on this thread, if any.
+    static INPUT_GUARD: std::cell::RefCell<Option<InputGuard>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` (a resolution) with `guard` consulted before every input file is opened
+/// (bundle replay: only the bundle's own files may be read, contracts §22.4).
+pub(crate) fn with_input_guard<T>(guard: InputGuard, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<InputGuard>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            INPUT_GUARD.with(|g| *g.borrow_mut() = previous);
+        }
+    }
+    let _reset = Reset(INPUT_GUARD.with(|g| g.borrow_mut().replace(guard)));
+    f()
+}
+
+/// Asks the current input guard (if any) whether `path` may be opened.
+pub(crate) fn check_input(path: &Path, owner: &str) -> Result<(), ResolveError> {
+    let guard = INPUT_GUARD.with(|g| g.borrow().clone());
+    match guard {
+        None => Ok(()),
+        Some(g) => g(path).map_err(|e| ResolveError(format!("{owner}: {e}"))),
+    }
+}
+
 use iqsim_core::amplitude::{LOSSLESS_CULL_LSB, rms_volts};
 use iqsim_core::{
     ChannelTimebase, MAX_BLOCK_LEN, ResponseSpec, SampleRate, TapKind, TapResponse, TargetScale,
@@ -394,6 +426,8 @@ fn exact_rate(hz: f64, owner: &str) -> Result<SampleRate, ResolveError> {
 
 fn resolve_iq(q: &IqFileSpec, base: &Path, owner: &str) -> Result<ResolvedIqSource, ResolveError> {
     let (meta, data) = recording_paths(base, q.path.get_ref());
+    check_input(&meta, owner)?;
+    check_input(&data, owner)?;
     let canon = |p: &Path| {
         std::fs::canonicalize(p).map_err(|e| ResolveError(format!("{owner}: {}: {e}", p.display())))
     };
@@ -637,6 +671,34 @@ pub struct ResolvedScenario {
     /// serialized: [`Self::world`] identifies it.
     #[serde(skip)]
     pub altitude: AltitudeModel,
+}
+
+impl ResolvedScenario {
+    /// Applies `f` to the path of every external input file the scenario records: IQ
+    /// recordings (data and metadata), the geoid grid, pattern grids and airframe files,
+    /// which are the paths [`crate::offline::asset_registry`] registers. Library items
+    /// keep their paths out of the resolved scenario and are not mapped. A relocated
+    /// replay from a bundle (contracts §22) uses this to compare a scenario resolved
+    /// inside the bundle with the run's record.
+    pub(crate) fn map_input_paths(&mut self, f: &mut dyn FnMut(&str) -> String) {
+        for e in &mut self.emitters {
+            if let Some(src) = &mut e.source {
+                src.data_path = f(&src.data_path);
+                src.meta_path = f(&src.meta_path);
+            }
+        }
+        if let ResolvedGeoid::Grid { path, .. } = &mut self.world.geoid {
+            *path = f(path);
+        }
+        for a in &mut self.antennas {
+            a.model.map_input_paths(f);
+        }
+        for p in &mut self.platforms {
+            if let Some(file) = p.airframe.as_mut().and_then(|a| a.file.as_mut()) {
+                file.path = f(&file.path);
+            }
+        }
+    }
 }
 
 /// The library items a scenario used (contracts §20).
@@ -1848,6 +1910,7 @@ fn resolve_world(
             } else {
                 base.join(rel)
             };
+            check_input(&path, "world.geoid")?;
             let bytes = std::fs::read(&path)
                 .map_err(|e| ResolveError(format!("world.geoid: {}: {e}", path.display())))?;
             let grid = GeoidGrid::from_pgm_bytes(&bytes)

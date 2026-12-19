@@ -55,6 +55,7 @@ fn read_file(base: &Path, rel: &str, owner: &str) -> Result<(Vec<u8>, FileIdenti
     } else {
         base.join(rel)
     };
+    crate::plan::check_input(&path, owner)?;
     let bytes = std::fs::read(&path)
         .map_err(|e| ResolveError(format!("{owner}: {}: {e}", path.display())))?;
     let id = FileIdentity {
@@ -142,6 +143,17 @@ pub enum ResolvedAntennaModel {
         /// The file.
         file: FileIdentity,
     },
+}
+
+impl ResolvedAntennaModel {
+    /// Applies `f` to the path of the pattern grid file, if any (also an array's element).
+    pub(crate) fn map_input_paths(&mut self, f: &mut dyn FnMut(&str) -> String) {
+        match self {
+            Self::Grid { file } => file.path = f(&file.path),
+            Self::Array { element, .. } => element.map_input_paths(f),
+            _ => {}
+        }
+    }
 }
 
 /// A named antenna.

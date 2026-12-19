@@ -1,15 +1,22 @@
 //! Command-line entry point for the simulator.
 //! Per the plan section "Interfaces" (CLI), this binary will expose scenario
 //! linting, capacity dry runs, execution, and verified replay.
-//! `sim lint`, `sim dry-run`, `sim run`, `sim replay` and `sim new` are implemented.
+//! `sim lint`, `sim dry-run`, `sim run`, `sim replay`, `sim bundle` and `sim new` are
+//! implemented. `sim bundle` packs a run with the inputs it permits for replay on an
+//! air-gapped machine (`sim replay --bundle`).
 //! `sim receive framed|vita` are the reference consumers of the strict
 //! framed ZMQ and VITA-49 sinks, and `sim bridge gnuradio` adapts a framed stream to
 //! GNU Radio's ZMQ PULL Source (`docs/transport.md`).
 //!
 //! Dependencies: iqsim-runtime, iqsim-control, iqsim-hil, iqsim-scenario, iqsim-contracts,
-//! iqsim-io (reference consumers), iqsim-core (reported-time formatting).
+//! iqsim-io (reference consumers), iqsim-core (reported-time formatting), and
+//! iqsim-render-cuda with the `cuda` feature (off by default).
 
 #![forbid(unsafe_code)]
+
+// Linked only with the `cuda` feature; the default build has no CUDA dependency.
+#[cfg(feature = "cuda")]
+use iqsim_render_cuda as _;
 
 use std::env;
 use std::ffi::OsString;
@@ -31,6 +38,11 @@ Commands:
   replay <MANIFEST>                      Verify a run's inputs, re-render it and compare
     [--library-bundle <DIR>]             Take library items only from DIR (e.g. the run's
                                          run/library), verified against the manifest
+  replay --bundle <DIR>                  Replay a bundle made by `sim bundle`, reading
+                                         every input from it (no other files)
+  bundle <MANIFEST> --out <DIR>          Copy a run's manifest, event log, scenario and
+                                         every input asset and library item it permits
+                                         into DIR, for replay on another machine
   new --template <NAME> <DIR>            Create DIR/scenario.toml from a scenario template
     [--library <LIBDIR>]...              Look in LIBDIR/scenarios first (then
                                          $IQSIM_LIBRARY_PATH, then the starter library)
@@ -343,12 +355,35 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
     }
 }
 
-/// `sim replay <MANIFEST> [--library-bundle <DIR>]`.
+/// `sim replay <MANIFEST> [--library-bundle <DIR>]` or `sim replay --bundle <DIR>`.
 fn replay(mut args: Vec<OsString>) -> ExitCode {
     let options = match take_threads(&mut args) {
         Ok(o) => o,
         Err(e) => return usage_error(&format!("replay: {e}")),
     };
+    if let Some(i) = args.iter().position(|a| a == "--bundle") {
+        let Some(dir) = args.get(i + 1).cloned() else {
+            return usage_error("replay: --bundle needs a directory");
+        };
+        args.drain(i..i + 2);
+        if !args.is_empty() {
+            return usage_error("replay: --bundle takes no <MANIFEST> or other option");
+        }
+        let shown = dir.to_string_lossy();
+        return match iqsim_runtime::replay_bundle(dir.as_ref(), options) {
+            Ok(r) => {
+                println!(
+                    "{shown}: bundle replay ok, {} outputs match (manifest {})",
+                    r.outputs_matched, r.deterministic_sha256
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("sim replay: error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let mut bundle = None;
     if let Some(i) = args.iter().position(|a| a == "--library-bundle") {
         let Some(dir) = args.get(i + 1).cloned() else {
@@ -377,6 +412,56 @@ fn replay(mut args: Vec<OsString>) -> ExitCode {
         }
     }
 }
+
+/// `sim bundle <MANIFEST> --out <DIR>`.
+fn bundle(mut args: Vec<OsString>) -> ExitCode {
+    let mut out = None;
+    if let Some(i) = args.iter().position(|a| a == "--out") {
+        let Some(dir) = args.get(i + 1).cloned() else {
+            return usage_error("bundle: --out needs a directory");
+        };
+        out = Some(dir);
+        args.drain(i..i + 2);
+    }
+    let Some(out) = out else {
+        return usage_error("bundle: missing --out <DIR>");
+    };
+    let manifest = match args.as_slice() {
+        [m] if !m.to_string_lossy().starts_with('-') => m.clone(),
+        [] => return usage_error("bundle: missing <MANIFEST>"),
+        _ => return usage_error("bundle: takes exactly one <MANIFEST> and --out <DIR>"),
+    };
+    match iqsim_runtime::write_bundle(manifest.as_ref(), out.as_ref()) {
+        Ok(report) => {
+            let count = |role| report.index.files.iter().filter(|f| f.role == role).count();
+            use iqsim_runtime::bundle::BundleRole;
+            println!(
+                "{}: bundle of manifest {}: scenario, {}, {}, {} event log, {} bytes",
+                out.to_string_lossy(),
+                report.index.manifest_deterministic_sha256,
+                plural(count(BundleRole::Asset), "input asset"),
+                plural(count(BundleRole::LibraryItem), "library item"),
+                count(BundleRole::EventLog),
+                report.total_bytes
+            );
+            println!(
+                "replay it with: sim replay --bundle {}",
+                out.to_string_lossy()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("sim bundle: error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Enabled cargo features of this binary, sorted.
+const FEATURES: &[&str] = &[
+    #[cfg(feature = "cuda")]
+    "cuda",
+];
 
 /// Library roots searched for scenario templates: `--library` directories in order,
 /// then `$IQSIM_LIBRARY_PATH` (colon-separated), then the starter library installed
@@ -812,13 +897,22 @@ fn main() -> ExitCode {
         [] => println!("{USAGE}"),
         [arg] if arg == "--help" || arg == "-h" => println!("{USAGE}"),
         [arg] if arg == "--version" || arg == "-V" => {
-            println!("sim {}", env!("CARGO_PKG_VERSION"));
+            if FEATURES.is_empty() {
+                println!("sim {}", env!("CARGO_PKG_VERSION"));
+            } else {
+                println!(
+                    "sim {} (features: {})",
+                    env!("CARGO_PKG_VERSION"),
+                    FEATURES.join(", ")
+                );
+            }
         }
         [command, rest @ ..] if command == "lint" => return lint(rest.to_vec()),
         [command, rest @ ..] if command == "dry-run" => return dry_run(rest.to_vec()),
         [command, rest @ ..] if command == "run" => return run(rest.to_vec()),
         [command, rest @ ..] if command == "replay" => return replay(rest.to_vec()),
         [command, rest @ ..] if command == "new" => return new(rest),
+        [command, rest @ ..] if command == "bundle" => return bundle(rest.to_vec()),
         [command, rest @ ..] if command == "receive" => return receive(rest.to_vec()),
         [command, rest @ ..] if command == "bridge" => return bridge(rest.to_vec()),
         _ => {

@@ -1277,6 +1277,52 @@ pub fn replay_with(
     options: RunOptions,
     library_bundle: Option<&Path>,
 ) -> Result<ReplayReport, RunError> {
+    let prepared = prepare_replay(manifest_path, library_bundle, None)?;
+    render_replay(prepared, options)
+}
+
+/// A run whose every input checked out, ready to re-render.
+pub(crate) struct PreparedReplay {
+    /// The run's manifest.
+    pub(crate) manifest: RunManifest,
+    /// The directory holding the manifest (and the event log, if any).
+    pub(crate) dir: PathBuf,
+    /// The scenario as resolved from the files actually read (inside a bundle, their
+    /// bundle paths).
+    pub(crate) resolved: ResolvedScenario,
+}
+
+/// Every check replay makes before rendering: the manifest, the build, the scenario
+/// source, every asset, the resolved scenario and the asset list. With `relocation`,
+/// recorded input paths are read from their bundle copies and the scenario resolved
+/// there is compared with the record under its recorded paths.
+pub(crate) fn prepare_replay(
+    manifest_path: &Path,
+    library_bundle: Option<&Path>,
+    relocation: Option<&crate::bundle::Relocation>,
+) -> Result<PreparedReplay, RunError> {
+    // The file a recorded input path is read from.
+    let actual = |recorded: &str| -> Result<PathBuf, String> {
+        match relocation {
+            None => Ok(PathBuf::from(recorded)),
+            Some(r) => r.to_actual(recorded),
+        }
+    };
+    let digest = |recorded: &str| -> Result<(u64, [u8; 32]), String> {
+        let path = actual(recorded)?;
+        if let Some(r) = relocation
+            && !path.to_str().is_some_and(|p| r.is_bundled(p))
+        {
+            return Err(format!(
+                "{} is not one of the bundle's files",
+                path.display()
+            ));
+        }
+        let text = path
+            .to_str()
+            .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
+        file_digest(text).map_err(|e| format!("{}: {e}", path.display()))
+    };
     if !manifest_path.exists() && manifest_path.with_file_name("events.jsonl").exists() {
         return Err(RunError::Replay(
             "incomplete controlled run, missing manifest".into(),
@@ -1306,7 +1352,15 @@ pub fn replay_with(
             "event-log replay: missing log identity".into(),
         ));
     }
-    let source = Path::new(&m.scenario.source_path);
+    let source = &actual(&m.scenario.source_path).map_err(RunError::Replay)?;
+    if let Some(r) = relocation
+        && !source.to_str().is_some_and(|p| r.is_bundled(p))
+    {
+        return Err(RunError::Replay(format!(
+            "scenario {} is not one of the bundle's files",
+            source.display()
+        )));
+    }
     let bytes = fs::read(source).map_err(|e| {
         RunError::Replay(format!("scenario {} cannot be read: {e}", source.display()))
     })?;
@@ -1323,7 +1377,7 @@ pub fn replay_with(
     }
     let search = match library_bundle {
         None => {
-            AssetRegistry::verify_digests(&m.assets, file_digest)
+            AssetRegistry::verify_digests(&m.assets, digest)
                 .map_err(|e| RunError::Replay(e.to_string()))?;
             LibrarySearch::Scenario
         }
@@ -1339,7 +1393,7 @@ pub fn replay_with(
                 .iter()
                 .cloned()
                 .partition(|a| a.kind == AssetKind::LibraryItem);
-            AssetRegistry::verify_digests(&other, file_digest)
+            AssetRegistry::verify_digests(&other, digest)
                 .map_err(|e| RunError::Replay(e.to_string()))?;
             for r in &library {
                 // `<kind dir>/<name>` only: a manifest cannot point outside the bundle.
@@ -1382,22 +1436,68 @@ pub fn replay_with(
             LibrarySearch::Only(vec![bundle])
         }
     };
-    let loaded = load_scenario_with(source, &search)?;
-    let resolved = serde_json::to_value(&loaded.resolved).expect("resolved scenario serializes");
+    let loaded = match relocation {
+        None => load_scenario_with(source, &search)?,
+        Some(r) => {
+            // Inside a bundle, resolution may open only the bundle's indexed files:
+            // anything else is refused before it is opened (contracts §22.4).
+            let r = r.clone();
+            let guard: crate::plan::InputGuard = std::rc::Rc::new(move |path: &Path| {
+                match path.to_str() {
+                    Some(text) if r.is_bundled(text) => Ok(()),
+                    _ => Err(format!(
+                        "{} is not one of the bundle's files; reference inputs by plain paths relative to the scenario so they travel with it",
+                        path.display()
+                    )),
+                }
+            });
+            crate::plan::with_input_guard(guard, || load_scenario_with(source, &search))?
+        }
+    };
+    // The scenario under its recorded input paths (the same as `loaded.resolved` unless
+    // it was resolved inside a bundle).
+    let mut recorded = loaded.resolved.clone();
+    if let Some(r) = relocation {
+        // Every input must have been read from the bundle: one named by an absolute
+        // path outside it would come from the replay machine's own files.
+        let mut outside = Vec::new();
+        recorded.map_input_paths(&mut |p| {
+            if !r.is_bundled(p) {
+                outside.push(p.to_owned());
+            }
+            r.to_recorded(p)
+        });
+        if !outside.is_empty() {
+            return Err(RunError::Replay(format!(
+                "inputs outside the bundle: {}. The scenario names them by absolute paths; reference them relative to the scenario so they travel with it",
+                outside.join(", ")
+            )));
+        }
+    }
+    let resolved = serde_json::to_value(&recorded).expect("resolved scenario serializes");
+    if let Some(r) = relocation
+        && serde_json::to_string(&resolved)
+            .expect("resolved scenario serializes")
+            .contains(&format!("{}/", r.actual_root()))
+    {
+        return Err(RunError::Replay(
+            "a path inside the bundle is left in the resolved scenario: this build cannot relocate every input of this run".to_owned(),
+        ));
+    }
     if canonical_sha256(&resolved) != m.scenario.resolved_sha256 {
         return Err(RunError::Replay(
             "the scenario resolves differently in this build".to_owned(),
         ));
     }
-    if m.seed != loaded.resolved.seed
-        || m.block_ps != loaded.resolved.block_ps
-        || m.duration_ps != loaded.resolved.duration_ps
+    if m.seed != recorded.seed
+        || m.block_ps != recorded.block_ps
+        || m.duration_ps != recorded.duration_ps
     {
         return Err(RunError::Replay(
             "seed, block or duration differ from the resolved scenario".to_owned(),
         ));
     }
-    if m.warnings != resolution_warnings(&loaded.resolved) {
+    if m.warnings != resolution_warnings(&recorded) {
         return Err(RunError::Replay(
             "the manifest's warnings differ from the resolved scenario's".to_owned(),
         ));
@@ -1405,7 +1505,7 @@ pub fn replay_with(
     // Every asset the resolved scenario needs, with the same identity and metadata
     // (review fix: an omitted or edited record used to pass, because only the
     // listed files were verified).
-    let assets = asset_registry(&loaded.resolved)?.records();
+    let assets = asset_registry(&recorded)?.records();
     let same = if library_bundle.is_some() {
         without_library_paths(&assets) == without_library_paths(&m.assets)
     } else {
@@ -1416,9 +1516,27 @@ pub fn replay_with(
             "the manifest's asset list differs from what the scenario resolves to".to_owned(),
         ));
     }
+    Ok(PreparedReplay {
+        manifest: m,
+        dir: dir.to_path_buf(),
+        resolved: loaded.resolved,
+    })
+}
 
+/// Re-renders a prepared replay into hashing sinks and compares every output, the
+/// truth record and the exports with the manifest.
+pub(crate) fn render_replay(
+    prepared: PreparedReplay,
+    options: RunOptions,
+) -> Result<ReplayReport, RunError> {
+    let PreparedReplay {
+        manifest: m,
+        dir,
+        resolved,
+    } = prepared;
+    let dir = dir.as_path();
     // Every input checks out: re-render into hashing sinks.
-    let plan = RunPlan::new(loaded.resolved)?;
+    let plan = RunPlan::new(resolved)?;
     let (outputs, run, _) = render_all(
         &plan,
         options,

@@ -209,6 +209,47 @@ fn live_retry_drain_and_verified_replay() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+    // The controlled run bundles with its event log and replays from the bundle alone
+    // (prompt 19); an edited log inside the bundle is rejected.
+    let bundle = dir.join("bundle");
+    let sim = |args: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_sim"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let made = sim(&[
+        "bundle".as_ref(),
+        file.as_os_str(),
+        "--out".as_ref(),
+        bundle.as_os_str(),
+    ]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    assert!(String::from_utf8_lossy(&made.stdout).contains("1 event log"));
+    assert_eq!(
+        fs::read(bundle.join("run/events.jsonl")).unwrap(),
+        bytes.as_bytes()
+    );
+    let from_bundle = || sim(&["replay".as_ref(), "--bundle".as_ref(), bundle.as_os_str()]);
+    let result = from_bundle();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("bundle replay ok"));
+    fs::write(
+        bundle.join("run/events.jsonl"),
+        bytes.replace("\"ingress\":2", "\"ingress\":9"),
+    )
+    .unwrap();
+    let result = from_bundle();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("run/events.jsonl"));
     let input = fs::read(&scenario).unwrap();
     fs::write(&scenario, b"changed").unwrap();
     assert!(String::from_utf8_lossy(&replay().stderr).contains("changed since the run"));

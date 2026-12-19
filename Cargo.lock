@@ -362,6 +362,7 @@ dependencies = [
  "iqsim-core",
  "iqsim-hil",
  "iqsim-io",
+ "iqsim-render-cuda",
  "iqsim-runtime",
  "iqsim-scenario",
  "iqsim-testkit",
@@ -1221,6 +1222,11 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 [[package]]
 name = "xtask"
 version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "zerocopy"

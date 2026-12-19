@@ -1,0 +1,23 @@
+# Source replacement for an air-gapped build from vendored crates (prompt 19).
+#
+# Make the vendor directory on a connected machine with `cargo xtask vendor`
+# (`cargo vendor --locked --versioned-dirs vendor`), carry the source tree with
+# `vendor/` to the build host, then either pass this file to each cargo command:
+#
+#     cargo --config .cargo/vendored.toml build --release --locked --offline -p iqsim-cli
+#
+# or append it to `.cargo/config.toml` so every cargo command (and `cargo xtask`)
+# uses it. Relative paths in a config file under `.cargo/` are taken from the
+# workspace root, so `directory = "vendor"` is `<workspace>/vendor` either way.
+# `packaging/verify-offline-build.sh` checks the build with networking disabled.
+#
+# For an internal registry mirror instead, use `.cargo/internal-registry.toml`.
+
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+
+[net]
+offline = true

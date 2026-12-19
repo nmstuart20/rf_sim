@@ -1,0 +1,84 @@
+# A strict real-time stream into GNU Radio, plus a best-effort raw preview (prompt 19,
+# docs/quickstart.md steps 6 and 7).
+#
+# One CW beacon 250 kHz above the 1090 MHz channel centre, seen by a 2 MS/s receiver.
+# The channel goes to a strict framed ZMQ sink, whose single consumer is the GNU Radio
+# bridge, and to a raw ZMQ PUB preview for a stock GNU Radio ZMQ SUB Source.
+#
+# Strict (every sample, or the run fails):
+#   sim bridge gnuradio tcp://127.0.0.1:5555 --consumer gnuradio \
+#       --push tcp://127.0.0.1:5600 --tags &
+#   python3 share/iqsim/gnuradio/iqsim_rx.py strict tcp://127.0.0.1:5600 &   # or GRC
+#   sim run --realtime examples/gnuradio.toml --out /tmp/gnuradio
+# Preview (best effort, may drop): a ZMQ SUB Source on tcp://127.0.0.1:5601
+#   python3 share/iqsim/gnuradio/iqsim_rx.py preview tcp://127.0.0.1:5601
+#
+# The bridge waits for the flowgraph's PULL Source before it announces itself; the
+# run waits up to 60 s for the bridge, then paces 10 s of IQ on the wall clock.
+
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 1
+run_mode = "realtime"
+
+[metadata]
+name = "gnuradio"
+description = "Strict framed ZMQ into GNU Radio through the bridge, and a raw preview."
+
+[render]
+duration = "10 s"
+block = "10 ms"
+
+[[platforms]]
+name = "tower"
+position = { lat = 38.95, lon = -77.05, alt = "10 m AGL" }
+mounts = [{ name = "top", antenna = "isotropic" }]
+
+[[platforms]]
+name = "site"
+position = { lat = 38.90, lon = -77.03, alt = "25 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic" }]
+
+[[emitters]]
+name = "beacon"
+platform = "tower"
+mount = "top"
+frequency = "1090.25 MHz"
+power = "1 W"
+behavior = "always_on"
+waveform = "cw"
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "mast"
+
+[[receivers.channels]]
+name = "ch0"
+center_frequency = "1090 MHz"
+sample_rate = "2 MS/s"
+bandwidth = "1.6 MHz"
+front_end = { gain = "30 dB", noise_figure = "5 dB" }
+adc = { full_scale = "-30 dBm", bits = 16 }
+sinks = ["strict", "look"]
+
+[[sinks]]
+name = "strict"
+kind = "zmq_framed"
+endpoint = "tcp://127.0.0.1:5555"
+consumers = ["gnuradio"]
+startup_timeout = "60 s"
+resources = ["loopback"]
+
+[[sinks]]
+name = "look"
+kind = "zmq_preview"
+endpoint = "tcp://127.0.0.1:5601"
+queue_blocks = 8
+resources = ["loopback"]
+
+# Both endpoints are loopback: 2 MS/s of ci16 is 64 Mb/s per stream.
+[[resources]]
+name = "loopback"
+kind = "nic"
+capacity = "10 Gb/s"
