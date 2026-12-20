@@ -1203,6 +1203,14 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             .and_then(|t| t.checked_add(clock_margin))
             .and_then(|t| t.checked_add(1_000_000_000))
             .and_then(|t| t.checked_add(behavior_margin))
+            // Held propagation queries the far endpoint of the final survey interval.
+            .and_then(|t| {
+                t.checked_add(if propagation.is_some() {
+                    crate::geometry::TERRAIN_UPDATE_PS
+                } else {
+                    0
+                })
+            })
             .ok_or_else(|| ResolveError("the run end overflows truth time".to_owned()))?,
     );
     let mut platforms = Vec::new();

@@ -152,6 +152,10 @@ fn ceil_ps(s: f64) -> TruthDuration {
     TruthDuration::from_ps(libm::ceil(s * 1e12) as i64)
 }
 
+// The listener selects the first sample at or after reception on its 1 GS/s
+// truth grid. The survey at the far end of that sample's interval is inclusive.
+const LISTENER_STEP_PS: i64 = 1_000;
+
 /// The emission every pulse of `e` repeats.
 fn emission_spec(e: &ResolvedEmitter) -> Option<EmissionSpec> {
     let p = e.pulse?;
@@ -245,6 +249,13 @@ impl<'p> Pipeline<'p> {
         }
         let overflow = || behavior("pipeline latency overflows truth time".into());
         let lookahead_ps = lookahead_ps.checked_sub(earliest).ok_or_else(overflow)?;
+        let lookahead_ps = if r.propagation.is_some() {
+            lookahead_ps
+                .checked_add(crate::geometry::TERRAIN_UPDATE_PS + LISTENER_STEP_PS)
+                .ok_or_else(overflow)?
+        } else {
+            lookahead_ps
+        };
         let minimum = r.block_ps.checked_add(lookahead_ps).ok_or_else(overflow)?;
         let budget_ps = match r.latency_budget_ps {
             Some(ps) => ps,
@@ -565,6 +576,23 @@ impl<'p> Pipeline<'p> {
         self.nblocks
     }
 
+    // Geometry interpolates through the right survey endpoint. A later maneuver
+    // must leave that endpoint immutable, even for a block between survey ticks.
+    fn dependency_end(&self, until: TruthTime) -> Result<TruthTime, RunError> {
+        if self.plan.resolved.propagation.is_none() {
+            return Ok(until);
+        }
+        let step = crate::geometry::TERRAIN_UPDATE_PS;
+        let end = until
+            .as_ps()
+            .checked_add(LISTENER_STEP_PS - 1)
+            .map(|t| t.div_euclid(step))
+            .and_then(|k| (k + 1).checked_mul(step))
+            .and_then(|t| t.checked_add(1))
+            .ok_or(SceneError::Time(iqsim_core::TimeError::TimeOverflow))?;
+        Ok(TruthTime::from_ps(end))
+    }
+
     // One atomic reservation for the union of dependencies. Only immutable
     // inputs and the reserved emission snapshots leave the commit actor.
     fn reserve_block(&mut self) -> Result<Job<'p>, RunError> {
@@ -591,6 +619,7 @@ impl<'p> Pipeline<'p> {
             }
             spans.push(span);
         }
+        self.boundary.reserve(self.dependency_end(until)?);
         self.engine
             .advance(&mut self.boundary, render_at, until, &self.links)
             .map_err(RunError::Behavior)?;

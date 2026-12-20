@@ -206,7 +206,7 @@ impl Pipeline<'_> {
                     );
                 }
             }
-            if horizon >= at {
+            if self.dependency_end(TruthTime::from_ps(horizon))?.as_ps() >= at {
                 hi = mid
             } else {
                 lo = mid + 1

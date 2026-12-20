@@ -1485,9 +1485,10 @@ impl<'c> SceneBuilder<'c> {
                 .into_iter()
                 .chain(fits[i].reflected.as_ref().map(|r| (true, r)));
             for (is_reflected, ray) in rays {
-                // `stop`: the exact retarded coordinate of the last kept sample (review
-                // fix: the fitted one can fall short by up to the fit residual).
-                if let Some(last) = ray.segments.iter().rev().find(|seg| seg.first < keep) {
+                // Retarded time is monotone inside a segment, but can jump at a
+                // reflector switch. Check each kept reflected segment for Stop.
+                let kept = ray.segments.iter().rev().filter(|seg| seg.first < keep);
+                for last in kept.take_while(|_| c.spec.timeline.policy == EndPolicy::Stop) {
                     let end = keep.min(last.first + last.len);
                     let n = n0.checked_add(end - 1)?;
                     let model = self.model(link, None);
@@ -1503,37 +1504,7 @@ impl<'c> SceneBuilder<'c> {
                             ContinuousError::Source("propagation cache lock poisoned".to_owned())
                         })?;
                         (|| -> Result<i128, FitError> {
-                            let t = model.receive_instant(self.clock, n)?;
-                            let piece =
-                                track.piece_at(&mut surveys, &model, &prop, self.clock, n)?;
-                            let sol = prop
-                                .held_reflection(
-                                    model.geometry,
-                                    model.antennas,
-                                    model.carrier_uhz,
-                                    BoundarySide::Receive,
-                                    t,
-                                    &piece.held,
-                                )?
-                                .ok_or_else(|| {
-                                    FitError::Geo(iqsim_geo::GeoError::LightTime(
-                                        "held reflection absent".into(),
-                                    ))
-                                })?;
-                            let direct = prop.held_direct(
-                                model.geometry,
-                                model.antennas,
-                                BoundarySide::Receive,
-                                t,
-                                &piece.held,
-                            )?;
-                            let exact = model.exact_rays(
-                                t,
-                                crate::geometry::LinkPaths {
-                                    direct,
-                                    reflected: Some(sol),
-                                },
-                            )?;
+                            let exact = track.exact(&mut surveys, &model, &prop, self.clock, n)?;
                             exact.reflected.and_then(|r| r.coord).ok_or_else(|| {
                                 FitError::Geo(iqsim_geo::GeoError::LightTime(
                                     "reflected continuous source has no coordinate".into(),
@@ -1556,6 +1527,9 @@ impl<'c> SceneBuilder<'c> {
                     };
                     if c.spec.timeline.exhausted(w) {
                         return Err(SceneError::SourceExhausted { index: i, block: b });
+                    }
+                    if !is_reflected {
+                        break; // Direct emission time is monotone across all segments.
                     }
                 }
                 for (si, seg) in ray.segments.iter().enumerate() {
@@ -1735,7 +1709,7 @@ mod tests {
                 passband_edge_uhz: half * 3 / 5,
                 stopband_edge_uhz: half * 4 / 5,
                 stopband_atten_mdb: 80_000,
-                group_delay_ps: 0,
+                group_delay_ps: 3_000_000,
             },
             full_scale_volts: 1.0,
             cull_threshold_lsb: iqsim_core::amplitude::LOSSLESS_CULL_LSB,
@@ -1767,7 +1741,7 @@ mod tests {
         let stop_emit = TruthTime::from_ps(10_000_000);
         builder.set_epoch(0, 0, TruthTime::MIN, stop_emit);
 
-        // Block 1 covers 25..50 µs: both rays start on, direct turns off at ~39.8 µs,
+        // Block 1 covers 25..50 µs: both rays start on, the 3 µs group delay moves direct turn-off to ~42.9 µs,
         // reflected stays on for the entire block.
         let (w1, log1) = builder.build_block_logged(1).unwrap();
         let d_segs = &log1.paths[0].fit.segments;
@@ -1779,13 +1753,13 @@ mod tests {
             .as_slice();
         assert_eq!(d_segs.len(), 1, "direct keeps only pre-disable segment");
         assert_eq!(d_segs[0].first, 0);
-        assert!(d_segs[0].len < 250, "direct cut inside block 1: {d_segs:?}");
+        assert_eq!(d_segs[0].len, 179); // ceil((39.87 + 3 − 25) µs × 10 MHz)
         assert_eq!(r_segs.len(), 1, "reflected stays on across block 1");
         assert_eq!(r_segs[0].first, 0);
         assert_eq!(r_segs[0].len, 250);
         assert_eq!(w1.paths.len(), 2);
 
-        // Block 2 covers 50..75 µs: direct is completely silent, reflected runs until ~52.2 µs.
+        // Block 2 covers 50..75 µs: direct is completely silent, the delayed reflection runs until ~55.2 µs.
         let (w2, log2) = builder.build_block_logged(2).unwrap();
         assert!(log2.paths[0].fit.segments.is_empty());
         let r_segs2 = log2.paths[0]
@@ -1796,7 +1770,7 @@ mod tests {
             .as_slice();
         assert_eq!(r_segs2.len(), 1);
         assert_eq!(r_segs2[0].first, 0);
-        assert!(r_segs2[0].len > 0 && r_segs2[0].len < 250);
+        assert_eq!(r_segs2[0].len, 53); // Echo turn-off just after 55.2 µs.
         assert_eq!(w2.paths.len(), 1);
         assert_eq!(w2.paths[0].coord_source, 0);
 

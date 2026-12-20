@@ -725,3 +725,20 @@ fn reflection_doubles_partition_load_and_upload_reservation() {
     assert_eq!(c_direct.upload_bytes, c_free.upload_bytes);
     assert!(c_refl.upload_bytes > c_free.upload_bytes);
 }
+
+#[test]
+fn short_moving_run_covers_and_reserves_the_next_terrain_survey() {
+    let base = include_str!("../../../examples/moving.toml");
+    let scenario = format!("{base}\n[propagation.reflection]").replace("20 ms", "1 ms");
+    let mut settings = iqsim_scenario::parse(&scenario).unwrap();
+    // Keep only the initial 5 ms straight leg; the first survey needs 10 ms.
+    settings.platforms[1].trajectory.maneuvers.truncate(1);
+    let plan = RunPlan::new(resolve(&settings, std::path::Path::new(".")).unwrap()).unwrap();
+    let mut pipeline = iqsim_runtime::Pipeline::new(&plan).unwrap();
+    assert!(pipeline.step(&CpuBackend::new(1)).unwrap().is_some());
+    assert_eq!(
+        pipeline.status().commit_boundary.as_ps(),
+        TERRAIN_UPDATE_PS + 1
+    );
+    assert!(pipeline.status().behavior_processed.as_ps() < TERRAIN_UPDATE_PS);
+}

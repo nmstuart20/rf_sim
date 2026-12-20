@@ -1231,7 +1231,8 @@ pub fn fit_path(
             light_time::solve_emit(&*geo.rx, &*geo.tx, e)?.rx.instant,
         ))
     };
-    let cuts = knot_cuts(model, clock, n0, len, emit, &map)?;
+    let index = |t| Ok(clock.index_at_or_after(t)?.get());
+    let cuts = knot_cuts(model, n0, len, span, emit, &map, &index)?;
     let v_ref = model.eval(clock, n0)?.v_ref;
     let eval = |n: SampleIndex| model.eval(clock, n);
     let (segments, splits) = fit_ranges(model, &eval, v_ref, n0, &[(0, len)], cuts)?;
@@ -1258,18 +1259,18 @@ fn acquisition_span(
 /// this path (`None`: the path is absent then).
 fn knot_cuts(
     model: &PathModel<'_>,
-    clock: &dyn ClockMap,
     n0: SampleIndex,
     len: u64,
+    (t_lo, t_hi): (AcqInstant, AcqInstant),
     emit: (AcqInstant, AcqInstant),
     map: &dyn Fn(AcqInstant) -> Result<Option<AcqInstant>, FitError>,
+    index: &dyn Fn(AcqInstant) -> Result<u64, FitError>,
 ) -> Result<Vec<(u64, SplitReason)>, FitError> {
     let mut cuts: Vec<(u64, SplitReason)> = Vec::new();
     let local = |t: AcqInstant| -> Result<Option<u64>, FitError> {
-        let idx = clock.index_at_or_after(t)?.get();
+        let idx = index(t)?;
         Ok(idx.checked_sub(n0.get()).filter(|&k| k > 0 && k < len))
     };
-    let (t_lo, t_hi) = acquisition_span(clock, n0, len)?;
     let geo = model.geometry;
     let hi_ps =
         |t: AcqInstant| TruthTime::from_ps(t.ps().as_ps().saturating_add(i64::from(t.frac() > 0)));
@@ -1393,14 +1394,16 @@ pub fn fit_paths(
     let local = |n: u64| n.checked_sub(n0.get()).filter(|&k| k > 0 && k < len);
 
     // Direct ray: knots as in free space, plus its topology and slope changes.
-    let span = acquisition_span(clock, n0, len)?;
+    let receive = |j| model.receive_instant(clock, n0.checked_add(j)?);
+    let index = |t| track::first_at_or_after(model, clock, t);
+    let span = (receive(0)?, receive(len - 1)?);
     let emit = (geo.at(span.0)?.tx.instant, geo.at(span.1)?.tx.instant);
     let map = |e: AcqInstant| -> Result<Option<AcqInstant>, FitError> {
         Ok(Some(
             light_time::solve_emit(&*geo.rx, &*geo.tx, e)?.rx.instant,
         ))
     };
-    let mut cuts = knot_cuts(model, clock, n0, len, emit, &map)?;
+    let mut cuts = knot_cuts(model, n0, len, span, emit, &map, &index)?;
     for w in pieces.windows(2) {
         let reason = if w[0].obstructed != w[1].obstructed {
             Some(SplitReason::LosCrossing)
@@ -1460,51 +1463,49 @@ pub fn fit_paths(
     let reflected_at = |side: BoundarySide, t: AcqInstant, piece: &Piece| {
         propagation.held_reflection(geo, model.antennas, model.carrier_uhz, side, t, &piece.held)
     };
-    if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
-        let at = |j: u64| -> Result<AcqInstant, FitError> {
-            let n = n0.checked_add(j)?;
-            let t = model.receive_instant(clock, n)?;
-            reflected_at(BoundarySide::Receive, t, piece_at(n.get())?)?
+    // Within one continuous reflector solution the retarded clock is monotone.
+    // Across a disappearance or a switch it can jump, even crossing the same
+    // emission boundary twice. Map each stretch independently, using the same
+    // inverse light-time samples as the epoch filter.
+    let present = pieces.chunk_by(|a, b| match (a.reflection, b.reflection) {
+        (Some(a), Some(b)) => a.same_solution(&b),
+        (None, None) => true,
+        _ => false,
+    });
+    for stretch in present.filter(|s| s[0].reflection.is_some()) {
+        let first = stretch[0].first.max(n0.get()) - n0.get();
+        let end = stretch.last().unwrap().end.min(n0.get() + len) - n0.get();
+        if first >= end {
+            continue;
+        }
+        let emitted = |j| -> Result<AcqInstant, FitError> {
+            let t = receive(j)?;
+            reflected_at(BoundarySide::Receive, t, piece_at(n0.get() + j)?)?
                 .map(|s| s.tx.instant)
                 .ok_or_else(|| FitError::Geo(GeoError::LightTime("held reflection absent".into())))
         };
-        let emit = (at(first.0)?, at(last.1 - 1)?);
-        // Through the reflected path of the piece containing the direct arrival
-        // first; if that piece lacks a reflection or the mapped arrival lands in
-        // another piece, check later present pieces (τ_r ≥ τ_d) for the one that
-        // contains its own arrival.
-        let map = |e: AcqInstant| -> Result<Option<AcqInstant>, FitError> {
-            let r0 = light_time::solve_emit(&*geo.rx, &*geo.tx, e)?.rx.instant;
-            let n = track::first_at_or_after(model, clock, r0)?;
-            let n_clamped = n.clamp(n0.get(), n0.get() + len - 1);
-            let fits_piece = |p: &Piece, rx: AcqInstant| -> Result<bool, FitError> {
-                let s = track::first_at_or_after(model, clock, rx)?;
-                Ok(p.first <= s && s < p.end)
-            };
-            if let Ok(piece) = piece_at(n_clamped)
-                && piece.held.surface.is_some()
-                && let Some(sol) = reflected_at(BoundarySide::Emit, e, piece)?
-                && fits_piece(piece, sol.rx.instant)?
-            {
-                return Ok(Some(sol.rx.instant));
+        let emit = (emitted(first)?, emitted(end - 1)?);
+        let map = |e| {
+            if e < emit.0 || e > emit.1 {
+                return Ok(None); // knots() takes whole-picosecond endpoints.
             }
-            for piece in pieces
-                .iter()
-                .filter(|p| p.end > n_clamped && p.held.surface.is_some())
-            {
-                if let Some(sol) = reflected_at(BoundarySide::Emit, e, piece)?
-                    && fits_piece(piece, sol.rx.instant)?
-                {
-                    return Ok(Some(sol.rx.instant));
+            let (mut lo, mut hi) = (first, end - 1);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if emitted(mid)? < e {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
                 }
             }
-            Ok(None)
+            Ok(Some(receive(lo)?))
         };
-        for c in knot_cuts(model, clock, n0, len, emit, &map)? {
-            if ranges.iter().any(|&(a, b)| a < c.0 && c.0 < b) {
-                cuts.push(c);
-            }
-        }
+        let span = (receive(first)?, receive(end - 1)?);
+        cuts.extend(
+            knot_cuts(model, n0, len, span, emit, &map, &index)?
+                .into_iter()
+                .filter(|&(c, _)| first < c && c < end),
+        );
     }
     let reflected_eval = |n: SampleIndex| -> Result<Eval, FitError> {
         let t = model.receive_instant(clock, n)?;
