@@ -391,9 +391,10 @@ fn terrain_coverage_is_reported() {
 }
 
 #[test]
-fn propagation_lint_checks_the_material_before_activation() {
+fn propagation_lint_checks_the_material_and_runs() {
     use std::fs;
     let dir = std::env::temp_dir().join(format!("iqsim-ground-lint-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir).unwrap();
     let path = dir.join("scenario.toml");
     let file = path.to_str().unwrap();
@@ -419,7 +420,7 @@ fn propagation_lint_checks_the_material_before_activation() {
         fs::write(&path, format!("{scenario}{devices}")).unwrap();
         let (code, text) = transcript(&["lint", file]);
         assert_eq!(code, 0, "{text}");
-        assert!(text.contains("validation only"), "{text}");
+        assert!(!text.contains("validation only"), "{text}");
     }
     let out = dir.join("out");
     for args in [
@@ -427,9 +428,9 @@ fn propagation_lint_checks_the_material_before_activation() {
         vec!["run", "--offline", file, "--out", out.to_str().unwrap()],
     ] {
         let (code, text) = transcript(&args);
-        assert_eq!(code, 1, "{text}");
-        assert!(text.contains("validation only"), "{text}");
-        assert!(!out.exists());
+        assert_eq!(code, 0, "{text}");
+        assert!(!text.contains("validation only"), "{text}");
     }
-    fs::remove_dir_all(dir).unwrap();
+    assert!(out.join("run/manifest.json").exists());
+    let _ = fs::remove_dir_all(&dir);
 }

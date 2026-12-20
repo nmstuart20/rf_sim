@@ -56,7 +56,7 @@
       }
     },
     "propagation": {
-      "description": "Opt in to direct-path diffraction and optionally reflection (§26.5).\nOmit for free space. Currently available for validation only.",
+      "description": "Opt in to direct-path diffraction and optionally reflection (§26.5).\nOmit for free space.",
       "$ref": "#/$defs/PropagationSpec"
     },
     "receivers": {

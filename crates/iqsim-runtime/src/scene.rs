@@ -54,9 +54,11 @@ use iqsim_core::{
 use iqsim_geo::trajectory::Lookback;
 use iqsim_geo::{Ecef, Mounted, Quat, SPEED_OF_LIGHT_M_S, Static, Trajectory};
 use iqsim_render::FARROW_LEBESGUE;
+use iqsim_terrain::Terrain;
 use iqsim_waveform::continuous::source_response;
 
 use crate::antenna::MountPlan;
+use crate::propagation::ResolvedPropagation;
 use iqsim_waveform::{
     BuiltEdgeTable, ContinuousError, ContinuousSource, EdgeError, EdgeShape, EdgeTableKey,
     EndPolicy, ResampleKernel, ResampleKey, SourceTimeline, build_edge_table,
@@ -69,8 +71,9 @@ use iqsim_worklist::{
 };
 
 use crate::geometry::{
-    Boundary, CoordModel, FitError, PathFit, PathGeometry, PathModel, Segment,
-    doppler_tolerance_hz, fit_path,
+    Boundary, BoundarySide, CoordModel, FitError, LinkFit, PathFit, PathGeometry, PathModel,
+    Propagation, Segment, Surveys, TERRAIN_UPDATE_PS, Track, doppler_tolerance_hz, fit_path,
+    fit_paths,
 };
 
 /// A continuous source shared by every target and block that reads it. Reads are pure
@@ -407,6 +410,26 @@ struct BlockPulses {
     pulses: Vec<PulseShape>,
 }
 
+struct LinkPropagationState {
+    surveys: Mutex<Surveys>,
+    track: Mutex<Track>,
+}
+
+struct ScenePropagation {
+    settings: ResolvedPropagation,
+    terrain: Option<Arc<Terrain>>,
+    interval_ps: i64,
+}
+
+impl ScenePropagation {
+    fn as_ref(&self) -> Propagation<'_> {
+        Propagation {
+            settings: &self.settings,
+            terrain: self.terrain.as_deref(),
+        }
+    }
+}
+
 struct Link {
     geometry: PathGeometry,
     /// The antennas; `None` when both ends are the isotropic platform origin without
@@ -416,6 +439,8 @@ struct Link {
     epoch: Option<(usize, TruthTime, TruthTime)>,
     /// Effective parameter changes.
     boundaries: Vec<Boundary>,
+    /// Per-link terrain memos when propagation is enabled.
+    prop: Option<LinkPropagationState>,
     carrier_uhz: i64,
     /// Amplitude × range, V·m.
     volts_m: f64,
@@ -429,8 +454,8 @@ struct Link {
 /// roundings of at most 2⁻²⁴ each, with margin).
 const FARROW_ROUNDING_SLACK: f64 = 1e-5;
 
-/// Prepared continuous segments of one block, by (link, segment index).
-type PreparedWindows = BTreeMap<(usize, usize), PreparedPath>;
+/// Prepared continuous segments of one block, by (link, is_reflected, segment index).
+type PreparedWindows = BTreeMap<(usize, bool, usize), PreparedPath>;
 
 /// A continuous segment's stage-1 window for one block.
 struct PreparedPath {
@@ -445,8 +470,10 @@ struct PreparedPath {
 pub struct PathLog {
     /// Emitter index.
     pub link: usize,
-    /// The fit: segments (with residuals) and splits.
+    /// The direct (or free-space) fit: segments (with residuals) and splits.
     pub fit: PathFit,
+    /// The reflected ray's fit, when reflection is enabled.
+    pub reflected: Option<PathFit>,
 }
 
 /// The geometry-fit log of one block (contracts §14.4).
@@ -479,6 +506,7 @@ pub struct SceneBuilder<'c> {
     /// Doppler tolerance of the target response (pulses and continuous sources).
     doppler_tol_hz: f64,
     cache: Arc<ResponseCache>,
+    propagation: Option<ScenePropagation>,
     links: Vec<Link>,
     /// Samples the run keeps in total, if known: a final partial block is checked
     /// against the `stop` policy only up to it.
@@ -667,6 +695,7 @@ impl<'c> SceneBuilder<'c> {
                 antennas,
                 epoch: None,
                 boundaries: Vec::new(),
+                prop: None,
                 carrier_uhz: e.carrier_uhz,
                 volts_m,
                 offset_uhz,
@@ -685,6 +714,7 @@ impl<'c> SceneBuilder<'c> {
             clock,
             blocks,
             cache,
+            propagation: None,
             links,
             sample_limit: None,
         };
@@ -797,11 +827,53 @@ impl<'c> SceneBuilder<'c> {
         Ok(k)
     }
 
+    /// Enables propagation (direct diffraction and optional ground reflection)
+    /// using the default update interval [`TERRAIN_UPDATE_PS`].
+    pub fn with_propagation(
+        self,
+        settings: ResolvedPropagation,
+        terrain: Option<Arc<Terrain>>,
+    ) -> Result<Self, SceneError> {
+        self.with_propagation_interval(settings, terrain, TERRAIN_UPDATE_PS)
+    }
+
+    /// Enables propagation with an explicit terrain update interval, picoseconds.
+    pub fn with_propagation_interval(
+        mut self,
+        settings: ResolvedPropagation,
+        terrain: Option<Arc<Terrain>>,
+        interval_ps: i64,
+    ) -> Result<Self, SceneError> {
+        // Validate interval up front.
+        Surveys::new(interval_ps).map_err(|error| SceneError::Fit {
+            index: 0,
+            block: 0,
+            error,
+        })?;
+        for link in &mut self.links {
+            link.prop = Some(LinkPropagationState {
+                surveys: Mutex::new(Surveys::new(interval_ps).expect("validated interval")),
+                track: Mutex::new(Track::new()),
+            });
+        }
+        self.propagation = Some(ScenePropagation {
+            settings,
+            terrain,
+            interval_ps,
+        });
+        Ok(self)
+    }
+
     /// Declares how many samples the run keeps, so the `stop` check ignores the
     /// rendered-but-discarded tail of the final block.
     pub fn with_sample_limit(mut self, total: u64) -> Self {
         self.sample_limit = Some(total);
         self
+    }
+
+    /// The configured propagation update interval, when propagation is enabled.
+    pub fn propagation_interval_ps(&self) -> Option<i64> {
+        self.propagation.as_ref().map(|p| p.interval_ps)
     }
 
     /// The target's response.
@@ -1018,50 +1090,144 @@ impl<'c> SceneBuilder<'c> {
         let n0 = block.start();
         let len = block.len();
         let waves = self.scheduled_pulses(b, emissions)?;
-        let mut fits = Vec::with_capacity(self.links.len());
+        let mut fits: Vec<LinkFit> = Vec::with_capacity(self.links.len());
+        let has_reflection = self
+            .propagation
+            .as_ref()
+            .is_some_and(|p| p.settings.reflection.is_some());
         for (i, link) in self.links.iter().enumerate() {
             if matches!(link.wave, LinkWave::Scheduled { .. }) && waves[i].is_none() {
-                fits.push(PathFit {
+                let empty = || PathFit {
                     segments: Vec::new(),
                     splits: Vec::new(),
                     v_ref: 0.0,
+                };
+                fits.push(LinkFit {
+                    direct: empty(),
+                    reflected: has_reflection.then(empty),
                 });
                 continue;
             }
             let origin = waves[i].as_ref().map(|w| w.origin);
-            let mut fit =
-                fit_path(&self.model(link, origin), self.clock, n0, len).map_err(|error| {
-                    SceneError::Fit {
-                        index: i,
-                        block: b,
-                        error,
+            let model = self.model(link, origin);
+            let fit = match (&self.propagation, &link.prop) {
+                (Some(prop_cfg), Some(state)) => {
+                    let prop = prop_cfg.as_ref();
+                    let mut surveys = state.surveys.lock().map_err(|_| {
+                        ContinuousError::Source("propagation cache lock poisoned".to_owned())
+                    })?;
+                    let mut track = state.track.lock().map_err(|_| {
+                        ContinuousError::Source("propagation cache lock poisoned".to_owned())
+                    })?;
+                    let mut fit =
+                        fit_paths(&model, &prop, &mut surveys, &mut track, self.clock, n0, len)
+                            .map_err(|error| SceneError::Fit {
+                                index: i,
+                                block: b,
+                                error,
+                            })?;
+                    debug_assert!(
+                        link.epoch.is_none_or(|(_, lo, hi)| {
+                            lo < hi
+                                && (!link.boundaries.is_empty()
+                                    || matches!(link.wave, LinkWave::Scheduled { .. })
+                                    || (lo == TruthTime::MIN && hi == TruthTime::MAX))
+                        }),
+                        "continuous epoch {:?} has no split points",
+                        link.epoch
+                    );
+                    if let Some((_, lo, hi)) = link.epoch
+                        && !link.boundaries.is_empty()
+                    {
+                        let filter_ray = |ray: &mut PathFit,
+                                          is_reflected: bool,
+                                          surveys: &mut Surveys,
+                                          track: &mut Track|
+                         -> Result<(), SceneError> {
+                            let mut active = Vec::new();
+                            for seg in ray.segments.drain(..) {
+                                let n = n0.checked_add(seg.first)?;
+                                let emitted = (|| -> Result<Option<TruthTime>, FitError> {
+                                    let t = model.receive_instant(self.clock, n)?;
+                                    let piece =
+                                        track.piece_at(surveys, &model, &prop, self.clock, n)?;
+                                    let sol = if is_reflected {
+                                        prop.held_reflection(
+                                            model.geometry,
+                                            model.antennas,
+                                            model.carrier_uhz,
+                                            BoundarySide::Receive,
+                                            t,
+                                            &piece.held,
+                                        )?
+                                    } else {
+                                        Some(prop.held_direct(
+                                            model.geometry,
+                                            model.antennas,
+                                            BoundarySide::Receive,
+                                            t,
+                                            &piece.held,
+                                        )?)
+                                    };
+                                    Ok(sol.map(|s| s.tx.instant.ps()))
+                                })()
+                                .map_err(|error| SceneError::Fit {
+                                    index: i,
+                                    block: b,
+                                    error,
+                                })?;
+                                if emitted.is_some_and(|e| lo <= e && e < hi) {
+                                    active.push(seg);
+                                }
+                            }
+                            ray.segments = active;
+                            Ok(())
+                        };
+                        filter_ray(&mut fit.direct, false, &mut surveys, &mut track)?;
+                        if let Some(ref mut refl) = fit.reflected {
+                            filter_ray(refl, true, &mut surveys, &mut track)?;
+                        }
                     }
-                })?;
-            // Continuous epochs are cut at their split points. Without any, an
-            // epoch must cover the whole run, or skipping the filter is wrong.
-            debug_assert!(
-                link.epoch.is_none_or(|(_, lo, hi)| {
-                    lo < hi
-                        && (!link.boundaries.is_empty()
-                            || matches!(link.wave, LinkWave::Scheduled { .. })
-                            || (lo == TruthTime::MIN && hi == TruthTime::MAX))
-                }),
-                "continuous epoch {:?} has no split points",
-                link.epoch
-            );
-            if let Some((_, lo, hi)) = link.epoch
-                && !link.boundaries.is_empty()
-            {
-                let mut active = Vec::new();
-                for seg in fit.segments {
-                    let t = self.clock.instant(n0.checked_add(seg.first)?)?;
-                    let emitted = link.geometry.at(t)?.tx.instant.ps();
-                    if lo <= emitted && emitted < hi {
-                        active.push(seg);
+                    fit
+                }
+                _ => {
+                    let mut fit =
+                        fit_path(&model, self.clock, n0, len).map_err(|error| SceneError::Fit {
+                            index: i,
+                            block: b,
+                            error,
+                        })?;
+                    // Continuous epochs are cut at their split points. Without any, an
+                    // epoch must cover the whole run, or skipping the filter is wrong.
+                    debug_assert!(
+                        link.epoch.is_none_or(|(_, lo, hi)| {
+                            lo < hi
+                                && (!link.boundaries.is_empty()
+                                    || matches!(link.wave, LinkWave::Scheduled { .. })
+                                    || (lo == TruthTime::MIN && hi == TruthTime::MAX))
+                        }),
+                        "continuous epoch {:?} has no split points",
+                        link.epoch
+                    );
+                    if let Some((_, lo, hi)) = link.epoch
+                        && !link.boundaries.is_empty()
+                    {
+                        let mut active = Vec::new();
+                        for seg in fit.segments {
+                            let t = self.clock.instant(n0.checked_add(seg.first)?)?;
+                            let emitted = link.geometry.at(t)?.tx.instant.ps();
+                            if lo <= emitted && emitted < hi {
+                                active.push(seg);
+                            }
+                        }
+                        fit.segments = active;
+                    }
+                    LinkFit {
+                        direct: fit,
+                        reflected: None,
                     }
                 }
-                fit.segments = active;
-            }
+            };
             fits.push(fit);
         }
 
@@ -1082,69 +1248,72 @@ impl<'c> SceneBuilder<'c> {
             windows: Arc::new(windows),
         };
         let mut headroom = Headroom::new();
-        let mut cw_emission: Option<EmissionRef> = None;
         for (source, link) in self.links.iter().enumerate() {
-            let fit = &fits[source];
-            let mut path_bound = 0.0_f64;
-            let mut any = false;
-            if matches!(link.wave, LinkWave::Cw) {
-                cw_emission = None;
-            }
-            for (si, seg) in fit.segments.iter().enumerate() {
-                // Per segment: the envelope bound, the emission, the window origin.
-                let (peak_env, emission, origin, native) = match &link.wave {
-                    LinkWave::Cw => (1.0, None, 0_i128, false),
-                    LinkWave::Continuous(_) => {
-                        let Some(p) = prepared.get(&(source, si)) else {
-                            continue;
-                        };
-                        (p.peak_env, Some(Err(p.window)), p.origin, true)
-                    }
-                    LinkWave::Pulses { .. } | LinkWave::Scheduled { .. } => {
-                        let Some(BlockPulses { pulses, .. }) = &waves[source] else {
-                            continue;
-                        };
-                        // The coordinate is non-decreasing, so the segment's ends bound
-                        // it.
-                        let lo = coord_of(seg, 0)?;
-                        let hi = coord_of(seg, seg.len - 1)?;
-                        let limit = i128::from(MAX_COORD_BITS);
-                        // Clamped to ±2³⁰ samples only for the activity test.
-                        let (lo_c, hi_c) = (
-                            lo.clamp(-limit, limit) as i64,
-                            hi.clamp(-limit, limit) as i64,
-                        );
-                        // Activity from the nominal-offset tables (built at
-                        // construction). A table's extent is its response support,
-                        // the same at any offset up to one cell of resolution, so one
-                        // sample of margin keeps the test conservative; an extra pulse
-                        // only adds zeros.
-                        let mut active = Vec::new();
-                        for p in pulses {
-                            let (_, rt) = self.table(p.rise_ps, link.offset_uhz)?;
-                            let (_, ft) = self.table(p.fall_ps, link.offset_uhz)?;
-                            let end = |t: &BuiltEdgeTable| {
-                                t.u_lo + ((t.points.len() as i64 - 1) << (32 - t.log2_res))
+            let mut cw_emission: Option<EmissionRef> = None;
+            let link_fit = &fits[source];
+            let rays = [(false, &link_fit.direct)]
+                .into_iter()
+                .chain(link_fit.reflected.as_ref().map(|r| (true, r)));
+            for (is_reflected, fit) in rays {
+                let mut ray_bound = 0.0_f64;
+                let mut any = false;
+                for (si, seg) in fit.segments.iter().enumerate() {
+                    // Per segment: the envelope bound, the emission, the window origin.
+                    let (peak_env, emission, origin, native) = match &link.wave {
+                        LinkWave::Cw => (1.0, None, 0_i128, false),
+                        LinkWave::Continuous(_) => {
+                            let Some(p) = prepared.get(&(source, is_reflected, si)) else {
+                                continue;
                             };
-                            let margin = 1_i64 << 32;
-                            let on = (p.start + rt.u_lo).min(p.fall_start + ft.u_lo) - margin;
-                            let off = (p.start + end(&rt)).max(p.fall_start + end(&ft)) + margin;
-                            if on <= hi_c && off >= lo_c {
-                                let (rk, rt) = self.table(p.rise_ps, seg.offset_uhz)?;
-                                let (fk, ft) = self.table(p.fall_ps, seg.offset_uhz)?;
-                                active.push((p, rk, rt, fk, ft));
+                            (p.peak_env, Some(Err(p.window)), p.origin, true)
+                        }
+                        LinkWave::Pulses { .. } | LinkWave::Scheduled { .. } => {
+                            let Some(BlockPulses { pulses, .. }) = &waves[source] else {
+                                continue;
+                            };
+                            // The coordinate is non-decreasing, so the segment's ends bound
+                            // it.
+                            let lo = coord_of(seg, 0)?;
+                            let hi = coord_of(seg, seg.len - 1)?;
+                            let limit = i128::from(MAX_COORD_BITS);
+                            // Clamped to ±2³⁰ samples only for the activity test.
+                            let (lo_c, hi_c) = (
+                                lo.clamp(-limit, limit) as i64,
+                                hi.clamp(-limit, limit) as i64,
+                            );
+                            // Activity from the nominal-offset tables (built at
+                            // construction). A table's extent is its response support,
+                            // the same at any offset up to one cell of resolution, so one
+                            // sample of margin keeps the test conservative; an extra pulse
+                            // only adds zeros.
+                            let mut active = Vec::new();
+                            for p in pulses {
+                                let (_, rt) = self.table(p.rise_ps, link.offset_uhz)?;
+                                let (_, ft) = self.table(p.fall_ps, link.offset_uhz)?;
+                                let end = |t: &BuiltEdgeTable| {
+                                    t.u_lo + ((t.points.len() as i64 - 1) << (32 - t.log2_res))
+                                };
+                                let margin = 1_i64 << 32;
+                                let on = (p.start + rt.u_lo).min(p.fall_start + ft.u_lo) - margin;
+                                let off =
+                                    (p.start + end(&rt)).max(p.fall_start + end(&ft)) + margin;
+                                if on <= hi_c && off >= lo_c {
+                                    let (rk, rt) = self.table(p.rise_ps, seg.offset_uhz)?;
+                                    let (fk, ft) = self.table(p.fall_ps, seg.offset_uhz)?;
+                                    active.push((p, rk, rt, fk, ft));
+                                }
                             }
-                        }
-                        if active.is_empty() {
-                            continue;
-                        }
-                        if !(lo.abs() < limit && hi.abs() < limit) {
-                            return Err(SceneError::CoordinateRange);
-                        }
-                        let mut built = Vec::with_capacity(active.len());
-                        for (p, rk, rt, fk, ft) in active {
-                            let mut id =
-                                |k: EdgeTableKey, t: &BuiltEdgeTable| -> Result<u32, SceneError> {
+                            if active.is_empty() {
+                                continue;
+                            }
+                            if !(lo.abs() < limit && hi.abs() < limit) {
+                                return Err(SceneError::CoordinateRange);
+                            }
+                            let mut built = Vec::with_capacity(active.len());
+                            for (p, rk, rt, fk, ft) in active {
+                                let mut id = |k: EdgeTableKey,
+                                              t: &BuiltEdgeTable|
+                                 -> Result<u32, SceneError> {
                                     if let Some(&i) = arena_index.get(&k) {
                                         return Ok(i);
                                     }
@@ -1152,108 +1321,110 @@ impl<'c> SceneBuilder<'c> {
                                     arena_index.insert(k, i);
                                     Ok(i)
                                 };
-                            let rise_table = id(rk, &rt)?;
-                            let fall_table = id(fk, &ft)?;
-                            built.push(Pulse {
-                                start: p.start,
-                                fall_start: p.fall_start,
-                                amplitude: p.amplitude,
-                                rise_table,
-                                fall_table,
-                                _pad: 0,
+                                let rise_table = id(rk, &rt)?;
+                                let fall_table = id(fk, &ft)?;
+                                built.push(Pulse {
+                                    start: p.start,
+                                    fall_start: p.fall_start,
+                                    amplitude: p.amplitude,
+                                    rise_table,
+                                    fall_table,
+                                    _pad: 0,
+                                });
+                            }
+                            // Peak envelope: the largest sum of A·(peak_rise + peak_fall)
+                            // over pulses whose extents overlap one point (a maximum is
+                            // reached at some pulse's start).
+                            let extent = |p: &Pulse| {
+                                let (on, off) = arena.pulse_extent(p);
+                                let pk = f64::from(arena.headers[p.rise_table as usize].peak)
+                                    + f64::from(arena.headers[p.fall_table as usize].peak);
+                                (on, off, f64::from(p.amplitude.abs()) * pk)
+                            };
+                            let mut peak = 0.0_f64;
+                            for a in &built {
+                                let (on_a, _, _) = extent(a);
+                                let s: f64 = built
+                                    .iter()
+                                    .map(extent)
+                                    .filter(|&(on, off, _)| on <= on_a && off >= on_a)
+                                    .map(|(_, _, v)| v)
+                                    .sum();
+                                peak = peak.max(s);
+                            }
+                            (peak, Some(Ok(built)), 0, false)
+                        }
+                    };
+                    // Cull segment by segment (lossless at the default threshold: every
+                    // component of a culled segment rounds to 0), and bound each ray by
+                    // its largest segment (segments of one ray never overlap in time;
+                    // direct and reflected rays sum in headroom).
+                    let bound = seg.amplitude.bound();
+                    if self.scale.peak_lsb(bound, peak_env)? < self.cull_threshold_lsb {
+                        continue;
+                    }
+                    // The envelope bound is taken as at least 1, so the proof also covers
+                    // the kernel's intermediate m = a·lsb_per_volt (contracts §2).
+                    ray_bound = ray_bound.max(self.scale.peak_lsb(bound, peak_env.max(1.0))?);
+                    any = true;
+                    let emission = match emission {
+                        Some(Err(window)) => {
+                            work.continuous.push(ContinuousEmission { window, _pad: 0 });
+                            EmissionRef {
+                                kind: EMISSION_CONTINUOUS,
+                                index: (work.continuous.len() - 1) as u32,
+                            }
+                        }
+                        Some(Ok(pulses)) => {
+                            let first = work.pulses.len() as u32;
+                            let count = pulses.len() as u32;
+                            work.pulses.extend(pulses);
+                            work.trains.push(PulseTrain {
+                                first_pulse: first,
+                                pulse_count: count,
                             });
+                            EmissionRef {
+                                kind: EMISSION_PULSE_TRAIN,
+                                index: (work.trains.len() - 1) as u32,
+                            }
                         }
-                        // Peak envelope: the largest sum of A·(peak_rise + peak_fall)
-                        // over pulses whose extents overlap one point (a maximum is
-                        // reached at some pulse's start).
-                        let extent = |p: &Pulse| {
-                            let (on, off) = arena.pulse_extent(p);
-                            let pk = f64::from(arena.headers[p.rise_table as usize].peak)
-                                + f64::from(arena.headers[p.fall_table as usize].peak);
-                            (on, off, f64::from(p.amplitude.abs()) * pk)
-                        };
-                        let mut peak = 0.0_f64;
-                        for a in &built {
-                            let (on_a, _, _) = extent(a);
-                            let s: f64 = built
-                                .iter()
-                                .map(extent)
-                                .filter(|&(on, off, _)| on <= on_a && off >= on_a)
-                                .map(|(_, _, v)| v)
-                                .sum();
-                            peak = peak.max(s);
-                        }
-                        (peak, Some(Ok(built)), 0, false)
-                    }
-                };
-                // Cull segment by segment (lossless at the default threshold: every
-                // component of a culled segment rounds to 0), and bound the path by its
-                // largest segment (segments never overlap in time).
-                let bound = seg.amplitude.bound();
-                if self.scale.peak_lsb(bound, peak_env)? < self.cull_threshold_lsb {
-                    continue;
+                        None => *cw_emission.get_or_insert_with(|| {
+                            work.cw.push(CwEmission {
+                                envelope: [1.0, 0.0],
+                            });
+                            EmissionRef {
+                                kind: EMISSION_CW,
+                                index: (work.cw.len() - 1) as u32,
+                            }
+                        }),
+                    };
+                    let coord = match &seg.coord {
+                        Some(c) => coord_registers(c.start - origin, &c.variation, seg.len)?,
+                        None => PolyRegisters::from_poly(&DelayPoly::from_f64_differences(
+                            [0.0; 4], seg.len,
+                        )?),
+                    };
+                    work.paths.push(PathSegment {
+                        delay: PolyRegisters::from_poly(&seg.delay),
+                        coord,
+                        phase: PolyRegisters::from_poly(&seg.phase),
+                        block: b,
+                        amplitude: seg.amplitude,
+                        target: 0,
+                        coord_units: if native {
+                            COORD_NATIVE_SAMPLES
+                        } else {
+                            COORD_TARGET_SAMPLES
+                        },
+                        coord_source: source as u32,
+                        emission,
+                        first: seg.first as u32,
+                        len: seg.len as u32,
+                    });
                 }
-                // The envelope bound is taken as at least 1, so the proof also covers
-                // the kernel's intermediate m = a·lsb_per_volt (contracts §2).
-                path_bound = path_bound.max(self.scale.peak_lsb(bound, peak_env.max(1.0))?);
-                any = true;
-                let emission = match emission {
-                    Some(Err(window)) => {
-                        work.continuous.push(ContinuousEmission { window, _pad: 0 });
-                        EmissionRef {
-                            kind: EMISSION_CONTINUOUS,
-                            index: (work.continuous.len() - 1) as u32,
-                        }
-                    }
-                    Some(Ok(pulses)) => {
-                        let first = work.pulses.len() as u32;
-                        let count = pulses.len() as u32;
-                        work.pulses.extend(pulses);
-                        work.trains.push(PulseTrain {
-                            first_pulse: first,
-                            pulse_count: count,
-                        });
-                        EmissionRef {
-                            kind: EMISSION_PULSE_TRAIN,
-                            index: (work.trains.len() - 1) as u32,
-                        }
-                    }
-                    None => *cw_emission.get_or_insert_with(|| {
-                        work.cw.push(CwEmission {
-                            envelope: [1.0, 0.0],
-                        });
-                        EmissionRef {
-                            kind: EMISSION_CW,
-                            index: (work.cw.len() - 1) as u32,
-                        }
-                    }),
-                };
-                let coord = match &seg.coord {
-                    Some(c) => coord_registers(c.start - origin, &c.variation, seg.len)?,
-                    None => PolyRegisters::from_poly(&DelayPoly::from_f64_differences(
-                        [0.0; 4], seg.len,
-                    )?),
-                };
-                work.paths.push(PathSegment {
-                    delay: PolyRegisters::from_poly(&seg.delay),
-                    coord,
-                    phase: PolyRegisters::from_poly(&seg.phase),
-                    block: b,
-                    amplitude: seg.amplitude,
-                    target: 0,
-                    coord_units: if native {
-                        COORD_NATIVE_SAMPLES
-                    } else {
-                        COORD_TARGET_SAMPLES
-                    },
-                    coord_source: source as u32,
-                    emission,
-                    first: seg.first as u32,
-                    len: seg.len as u32,
-                });
-            }
-            if any {
-                headroom.add(path_bound)?;
+                if any {
+                    headroom.add(ray_bound)?;
+                }
             }
         }
         work.tables = Arc::new(arena);
@@ -1265,7 +1436,8 @@ impl<'c> SceneBuilder<'c> {
                 .enumerate()
                 .map(|(link, fit)| PathLog {
                     link: self.links[link].epoch.map_or(link, |x| x.0),
-                    fit,
+                    fit: fit.direct,
+                    reflected: fit.reflected,
                 })
                 .collect(),
         };
@@ -1273,19 +1445,22 @@ impl<'c> SceneBuilder<'c> {
     }
 
     /// Stage 1 for block `b`: the windows of every continuous segment that is not
-    /// culled, keyed by (link, segment index), with origin and envelope bound.
+    /// culled, keyed by (link, is_reflected, segment index), with origin and envelope
+    /// bound.
     ///
-    /// Segments that share a source, kernel (so a Doppler-shifted offset), start,
-    /// timeline and level factor share one window covering all of their coordinates.
+    /// Segments that share a source, ray kind, kernel (so a Doppler-shifted offset),
+    /// start, timeline and level factor share one window covering all of their
+    /// coordinates. Direct and reflected rays keep separate windows so a large
+    /// excess delay does not force filtering the silent gap between them.
     fn continuous_windows(
         &self,
         b: u64,
         n0: SampleIndex,
         len: u64,
-        fits: &[PathFit],
+        fits: &[LinkFit],
     ) -> Result<(SourceWindowArena, PreparedWindows), SceneError> {
         struct Pending {
-            key: (usize, usize),
+            key: (usize, bool, usize),
             /// Absolute native coordinate at the segment start, Q32.32 bits.
             w0: i128,
             /// Absolute native coordinate at the segment end, Q32.32 bits.
@@ -1293,8 +1468,8 @@ impl<'c> SceneBuilder<'c> {
             kernel: Arc<ResampleKernel>,
         }
         // Grouped by everything the window depends on: source, kernel, start, timeline
-        // (review fix: the end policy was missing) and level factor.
-        type Key = (usize, ResampleKey, i64, u64, EndPolicy, u64);
+        // (review fix: the end policy was missing), level factor, and ray kind.
+        type Key = (usize, ResampleKey, i64, u64, EndPolicy, u64, bool);
         let mut groups: BTreeMap<Key, Vec<Pending>> = BTreeMap::new();
         // Samples of this block the run keeps (review fix: `stop` checked the discarded
         // tail of a final partial block).
@@ -1306,50 +1481,115 @@ impl<'c> SceneBuilder<'c> {
             let LinkWave::Continuous(c) = &link.wave else {
                 continue;
             };
-            // `stop`: the exact retarded coordinate of the last kept sample (review
-            // fix: the fitted one can fall short by up to the fit residual).
-            if let Some(last) = fits[i].segments.iter().rev().find(|seg| seg.first < keep) {
-                let end = keep.min(last.first + last.len);
-                let w = self
-                    .model(link, None)
-                    .exact_coord(self.clock, n0.checked_add(end - 1)?)
-                    .map_err(|error| SceneError::Fit {
-                        index: i,
-                        block: b,
-                        error,
-                    })?;
-                if c.spec.timeline.exhausted(w) {
-                    return Err(SceneError::SourceExhausted { index: i, block: b });
+            let rays = [(false, &fits[i].direct)]
+                .into_iter()
+                .chain(fits[i].reflected.as_ref().map(|r| (true, r)));
+            for (is_reflected, ray) in rays {
+                // `stop`: the exact retarded coordinate of the last kept sample (review
+                // fix: the fitted one can fall short by up to the fit residual).
+                if let Some(last) = ray.segments.iter().rev().find(|seg| seg.first < keep) {
+                    let end = keep.min(last.first + last.len);
+                    let n = n0.checked_add(end - 1)?;
+                    let model = self.model(link, None);
+                    let w = if is_reflected {
+                        let (Some(prop_cfg), Some(state)) = (&self.propagation, &link.prop) else {
+                            unreachable!("reflected segments require propagation");
+                        };
+                        let prop = prop_cfg.as_ref();
+                        let mut surveys = state.surveys.lock().map_err(|_| {
+                            ContinuousError::Source("propagation cache lock poisoned".to_owned())
+                        })?;
+                        let mut track = state.track.lock().map_err(|_| {
+                            ContinuousError::Source("propagation cache lock poisoned".to_owned())
+                        })?;
+                        (|| -> Result<i128, FitError> {
+                            let t = model.receive_instant(self.clock, n)?;
+                            let piece =
+                                track.piece_at(&mut surveys, &model, &prop, self.clock, n)?;
+                            let sol = prop
+                                .held_reflection(
+                                    model.geometry,
+                                    model.antennas,
+                                    model.carrier_uhz,
+                                    BoundarySide::Receive,
+                                    t,
+                                    &piece.held,
+                                )?
+                                .ok_or_else(|| {
+                                    FitError::Geo(iqsim_geo::GeoError::LightTime(
+                                        "held reflection absent".into(),
+                                    ))
+                                })?;
+                            let direct = prop.held_direct(
+                                model.geometry,
+                                model.antennas,
+                                BoundarySide::Receive,
+                                t,
+                                &piece.held,
+                            )?;
+                            let exact = model.exact_rays(
+                                t,
+                                crate::geometry::LinkPaths {
+                                    direct,
+                                    reflected: Some(sol),
+                                },
+                            )?;
+                            exact.reflected.and_then(|r| r.coord).ok_or_else(|| {
+                                FitError::Geo(iqsim_geo::GeoError::LightTime(
+                                    "reflected continuous source has no coordinate".into(),
+                                ))
+                            })
+                        })()
+                        .map_err(|error| SceneError::Fit {
+                            index: i,
+                            block: b,
+                            error,
+                        })?
+                    } else {
+                        model
+                            .exact_coord(self.clock, n)
+                            .map_err(|error| SceneError::Fit {
+                                index: i,
+                                block: b,
+                                error,
+                            })?
+                    };
+                    if c.spec.timeline.exhausted(w) {
+                        return Err(SceneError::SourceExhausted { index: i, block: b });
+                    }
                 }
-            }
-            for (si, seg) in fits[i].segments.iter().enumerate() {
-                let kernel = self.kernel(&c.phi, seg.offset_uhz)?;
-                // Lossless pre-filter cull: |z| ≤ l1_max·peak|x|, so nothing in this
-                // segment can reach the threshold.
-                let bound =
-                    FARROW_LEBESGUE * kernel.l1_max() * c.spec.peak * (1.0 + FARROW_ROUNDING_SLACK);
-                if self
-                    .scale
-                    .peak_lsb(seg.amplitude.bound() * c.spec.scale, bound)?
-                    < self.cull_threshold_lsb
-                {
-                    continue;
+                for (si, seg) in ray.segments.iter().enumerate() {
+                    let kernel = self.kernel(&c.phi, seg.offset_uhz)?;
+                    // Lossless pre-filter cull: |z| ≤ l1_max·peak|x|, so nothing in this
+                    // segment can reach the threshold.
+                    let bound = FARROW_LEBESGUE
+                        * kernel.l1_max()
+                        * c.spec.peak
+                        * (1.0 + FARROW_ROUNDING_SLACK);
+                    if self
+                        .scale
+                        .peak_lsb(seg.amplitude.bound() * c.spec.scale, bound)?
+                        < self.cull_threshold_lsb
+                    {
+                        continue;
+                    }
+                    let t = c.spec.timeline;
+                    let key = (
+                        c.source_id,
+                        kernel.key(),
+                        c.spec.start.as_ps(),
+                        t.len,
+                        t.policy,
+                        c.spec.scale.to_bits(),
+                        is_reflected,
+                    );
+                    groups.entry(key).or_default().push(Pending {
+                        key: (i, is_reflected, si),
+                        w0: coord_of(seg, 0)?,
+                        w1: coord_of(seg, seg.len - 1)?,
+                        kernel,
+                    });
                 }
-                let t = c.spec.timeline;
-                let key = (
-                    c.source_id,
-                    kernel.key(),
-                    c.spec.start.as_ps(),
-                    t.len,
-                    t.policy,
-                    c.spec.scale.to_bits(),
-                );
-                groups.entry(key).or_default().push(Pending {
-                    key: (i, si),
-                    w0: coord_of(seg, 0)?,
-                    w1: coord_of(seg, seg.len - 1)?,
-                    kernel,
-                });
             }
         }
         let mut arena = SourceWindowArena::default();
@@ -1447,5 +1687,121 @@ mod tests {
             ps_to_coord(i64::MIN, rate),
             Err(SceneError::CoordinateRange)
         );
+    }
+
+    #[test]
+    fn cw_epoch_cuts_direct_and_reflected_at_each_rays_own_emission_time() {
+        let rate_hz = 10_000_000;
+        let rate = SampleRate::from_hz(rate_hz).unwrap();
+        let clock = iqsim_core::IdealClockMap::new(iqsim_core::ChannelTimebase::new(
+            TruthTime::EPOCH,
+            rate,
+        ));
+        let blocks = BlockSpec::new(250).unwrap(); // 25 µs block
+        let tx = Arc::new(iqsim_geo::Static::new(
+            iqsim_geo::Geodetic {
+                lat_rad: 0.0,
+                lon_rad: 0.0,
+                h_m: 10_000.0,
+            },
+            Quat::IDENTITY,
+        ));
+        let rx = Arc::new(iqsim_geo::Static::new(
+            iqsim_geo::Geodetic {
+                lat_rad: 0.0,
+                lon_rad: 0.036_f64.to_radians(),
+                h_m: 2_000.0,
+            },
+            Quat::IDENTITY,
+        ));
+        let carrier = 1_090_000_000_000_000_i64;
+        let scene = Scene {
+            receiver: Arc::clone(&rx) as Arc<dyn Trajectory>,
+            receiver_mount: MountPlan::origin(),
+            emitters: vec![SceneEmitter {
+                trajectory: Arc::clone(&tx) as Arc<dyn Trajectory>,
+                mount: MountPlan::origin(),
+                carrier_uhz: carrier,
+                power_w: 1.0,
+                waveform: StaticWaveform::Cw,
+            }],
+        };
+        let half = rate_hz as i64 * 1_000_000 / 2;
+        let tgt = StaticTarget {
+            kind: TapKind::VirtualReceiver,
+            center_uhz: carrier,
+            rate,
+            response: ResponseSpec {
+                passband_edge_uhz: half * 3 / 5,
+                stopband_edge_uhz: half * 4 / 5,
+                stopband_atten_mdb: 80_000,
+                group_delay_ps: 0,
+            },
+            full_scale_volts: 1.0,
+            cull_threshold_lsb: iqsim_core::amplitude::LOSSLESS_CULL_LSB,
+        };
+        let row = iqsim_terrain::GroundConstants::new(1.09e9, 4.0, 0.0).unwrap();
+        let prop = ResolvedPropagation {
+            k_factor: 4.0 / 3.0,
+            reflection: Some(crate::propagation::ResolvedReflection {
+                roughness_m: 0.0,
+                ground: crate::propagation::ResolvedMaterial::Table {
+                    path: "in-memory".into(),
+                    byte_len: 0,
+                    sha256: String::new(),
+                    metadata: crate::propagation::TableMetadata {
+                        format: "iqsim-ground/1",
+                        rows: 1,
+                        range_uhz: [carrier; 2],
+                    },
+                    data: Arc::new(iqsim_terrain::GroundTable::new(vec![row]).unwrap()),
+                },
+            }),
+        };
+        let mut builder = SceneBuilder::new(&scene, &tgt, &clock, blocks)
+            .unwrap()
+            .with_propagation(prop, None)
+            .unwrap();
+        // Disable at t_emit = 10 µs. Direct delay ≈ 29.8 µs (arrives ≈ 39.8 µs);
+        // reflected delay ≈ 42.2 µs (arrives ≈ 52.2 µs).
+        let stop_emit = TruthTime::from_ps(10_000_000);
+        builder.set_epoch(0, 0, TruthTime::MIN, stop_emit);
+
+        // Block 1 covers 25..50 µs: both rays start on, direct turns off at ~39.8 µs,
+        // reflected stays on for the entire block.
+        let (w1, log1) = builder.build_block_logged(1).unwrap();
+        let d_segs = &log1.paths[0].fit.segments;
+        let r_segs = log1.paths[0]
+            .reflected
+            .as_ref()
+            .unwrap()
+            .segments
+            .as_slice();
+        assert_eq!(d_segs.len(), 1, "direct keeps only pre-disable segment");
+        assert_eq!(d_segs[0].first, 0);
+        assert!(d_segs[0].len < 250, "direct cut inside block 1: {d_segs:?}");
+        assert_eq!(r_segs.len(), 1, "reflected stays on across block 1");
+        assert_eq!(r_segs[0].first, 0);
+        assert_eq!(r_segs[0].len, 250);
+        assert_eq!(w1.paths.len(), 2);
+
+        // Block 2 covers 50..75 µs: direct is completely silent, reflected runs until ~52.2 µs.
+        let (w2, log2) = builder.build_block_logged(2).unwrap();
+        assert!(log2.paths[0].fit.segments.is_empty());
+        let r_segs2 = log2.paths[0]
+            .reflected
+            .as_ref()
+            .unwrap()
+            .segments
+            .as_slice();
+        assert_eq!(r_segs2.len(), 1);
+        assert_eq!(r_segs2[0].first, 0);
+        assert!(r_segs2[0].len > 0 && r_segs2[0].len < 250);
+        assert_eq!(w2.paths.len(), 1);
+        assert_eq!(w2.paths[0].coord_source, 0);
+
+        // Block 3 covers 75..100 µs: both rays are off.
+        let (w3, _) = builder.build_block_logged(3).unwrap();
+        assert!(w3.paths.is_empty());
     }
 }

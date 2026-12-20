@@ -380,6 +380,11 @@ impl<'p> Changes<'p> {
                 SceneBuilder::cached(scene, &s.target, &s.clock, blocks, Arc::clone(cache))
                     .map_err(|e| e.to_string())?
                     .with_sample_limit(res.sample_count);
+            if let Some(p) = &r.propagation {
+                builder = builder
+                    .with_propagation(p.clone(), r.ground.terrain().cloned())
+                    .map_err(|e| e.to_string())?;
+            }
             // All epochs of a channel share mounts, trajectories and pulse shapes.
             // Its initial Doppler fit and table keys are independent of power.
             let mut warmed = BTreeSet::new();

@@ -2111,12 +2111,8 @@ impl RunPlan {
 }
 
 impl RunPlan {
-    /// Builds runtime objects from a resolved scenario. Until prompt 23j,
-    /// reject propagation before constructing any free-space scenes.
+    /// Builds runtime objects from a resolved scenario.
     pub fn new(resolved: ResolvedScenario) -> Result<Self, ResolveError> {
-        if resolved.propagation.is_some() {
-            return err(crate::propagation::VALIDATION_ONLY);
-        }
         Self::for_lint(resolved)
     }
 

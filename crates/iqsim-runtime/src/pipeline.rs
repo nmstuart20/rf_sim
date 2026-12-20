@@ -395,15 +395,19 @@ impl<'p> Pipeline<'p> {
                 .map_err(RunError::Behavior)?;
             let render = if let Some(owner) = owner {
                 let blocks = BlockSpec::new(res.block_len).map_err(SceneError::Time)?;
+                let mut builder = SceneBuilder::cached(
+                    s.scene.clone(),
+                    &s.target,
+                    &s.clock,
+                    blocks,
+                    Arc::clone(&cache),
+                )?
+                .with_sample_limit(res.sample_count);
+                if let Some(p) = &r.propagation {
+                    builder = builder.with_propagation(p.clone(), r.ground.terrain().cloned())?;
+                }
                 Some(Render {
-                    builder: SceneBuilder::cached(
-                        s.scene.clone(),
-                        &s.target,
-                        &s.clock,
-                        blocks,
-                        Arc::clone(&cache),
-                    )?
-                    .with_sample_limit(res.sample_count),
+                    builder,
                     front: owner.chain.as_ref().map(ReceiverChannelState::front),
                     port: PortConverter::new(s.format),
                 })

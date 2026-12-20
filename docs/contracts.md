@@ -1510,7 +1510,7 @@ Plan, "Compute backends and scaling" (multi-GPU partitioning, capacity estimate)
 
 Every rendered stream gets an `Assignment`: `parts` (device, weight ≥ 1) and a `finalizer` (`Host` or `Device(d)`).
 
-- **Load.** A stream's estimated load is render rate × the expected number of emitter channels on the air (`stream_loads`): an always-on emitter (CW, IQ file) counts 1; a `pulse` emitter its (rise + width + fall) / interval (1 ms when it only responds); an SSR interrogator channel 30 µs per PRI (`SCHEDULED_EMISSION_PS`); a transponder 30 µs per PRI of every interrogator it answers. Each duty is capped at 1. It is an estimate for placement only. Planning rejects nonempty workloads without devices, nonpositive or nonfinite throughputs, invalid stream dimensions and negative or nonfinite loads.
+- **Load.** A stream's estimated load is render rate × the expected number of emitter channels on the air (`stream_loads`), doubled when `[propagation.reflection]` is enabled (direct + reflected rays, §26.9): an always-on emitter (CW, IQ file) counts 1; a `pulse` emitter its (rise + width + fall) / interval (1 ms when it only responds); an SSR interrogator channel 30 µs per PRI (`SCHEDULED_EMISSION_PS`); a transponder 30 µs per PRI of every interrogator it answers. Each duty is capped at 1. It is an estimate for placement only. Planning rejects nonempty workloads without devices, nonpositive or nonfinite throughputs, invalid stream dimensions and negative or nonfinite loads.
 - **Capacity.** A device carries 0.8 (`UTILIZATION`) of its path rate: the `[[devices]] path_rate` measured with `sim bench`, else 3·10⁷ path-samples/s per render worker for the CPU and 10⁹ for a GPU.
 - **`auto` (default).**
   1. Streams in decreasing load (ties: stream order) each go **whole** to the device with the most spare capacity (ties: lower index) when it can carry them.
@@ -1526,7 +1526,7 @@ Every rendered stream gets an `Assignment`: `parts` (device, weight ≥ 1) and a
 Per physical GPU, from its reported memory (or 4 GiB, the T1000 minimum target, when it reports none):
 
 - usable = (reported − 256 MiB reserve) × (1 − 0.15 headroom);
-- each worker reserves the largest per-stream allocation on that GPU. Count concurrent parts of the same stream on the same physical GPU separately. Each part reserves 64 B per block sample, 4 MiB for variable tables and segmentation, one path and emission record per emitter channel, plus one stage-1 IQ window per sampled source. Size each window at 32 points per native sample over the block, rounded up, plus eight points of padding, capped at `MAX_WINDOW_LEN`, with 8 B per point and one header. A port finalizer needs at most 64 B per sample.
+- each worker reserves the largest per-stream allocation on that GPU. Count concurrent parts of the same stream on the same physical GPU separately. Each part reserves 64 B per block sample, 4 MiB for variable tables and segmentation, one path and emission record per emitter channel, plus one stage-1 IQ window per sampled source (all doubled when `[propagation.reflection]` is enabled, §26.9). Size each window at 32 points per native sample over the block, rounded up, plus eight points of padding, capped at `MAX_WINDOW_LEN`, with 8 B per point and one header. A port finalizer needs at most 64 B per sample.
 - transient = worker reservation × workers + the largest overlapping ordered receiver finalization. Receiver scratch reserves 64 B per sample, 4096 B for small buffers and 12 B per tap for each noise or decimation filter at the receiver limit of 2,000,001 taps.
 - resident = 16 B × block length summed over the streams it finalizes (sums held until the ordered stage).
 
@@ -1744,7 +1744,7 @@ Both soils use 30.63% sand, 13.48% clay, specific gravity 2.59 and bulk density 
 
 ### 26.5 Propagation settings and ground assets (prompt 23f)
 
-**Activation.** Through 23i, `sim lint` checks the settings and material coverage and warns that the model is available for validation only. Resolution and replay input verification work. `RunPlan::new` refuses a configured `[propagation]` before a run, dry run or replay can construct free-space scenes. Remove that guard and the lint warning in 23j when the paths reach work lists. The following table defines the behavior at activation.
+**Activation.** Active since prompt 23j (§26.9). The following table defines the behavior.
 
 | Scenario | Without terrain | With terrain |
 | --- | --- | --- |
@@ -1873,3 +1873,17 @@ The behavior engine sees one `LinkReport` per (emission, listener) and one arriv
   - A responder 2.2 km away behind a 300 m ridge hears 42.5 dB less and never replies, where free space replies to all five interrogations. The loss equals the held diffraction between the surrounding full queries bit for bit, and adding reflection does not change the report.
   - A receiver maneuver at C with an echo in flight changes only uncommitted arrivals and replays identically. Building revised windows from direct queries fails the test. A maneuver behind C is refused with no change.
   - Bounces 0.87 ms longer than the direct ray are kept, and 1.07 ms longer ones are absent.
+
+### 26.9 Rendering separate paths and activation (prompt 23j)
+
+`SceneBuilder::with_propagation` (and `with_propagation_interval` for tests) enables `fit_paths` (§26.7) in `build_block_with`, keeping per-link `Surveys` and `Track` pure memos behind `Mutex`es (the builder remains `Sync`). `Pipeline::new` and `Changes::prepare` attach the run's resolved propagation and terrain when present. When `[propagation]` is absent, `build_block_with` runs the free-space `fit_path` path unchanged.
+
+- **Activation.** The `RunPlan::new` guard and the `VALIDATION_ONLY` lint warning of §26.5 are removed. `sim lint`, `sim dry-run`, `sim run` and `sim replay` (including relocated bundles with `ground_table` assets) exercise configured `[propagation]` end to end.
+- **Deterministic order and identity.** For each link in emitter order, `build_block_with` emits all non-culled segments of the direct ray in sample order, followed by all non-culled segments of the reflected ray (when present) in sample order. Both rays carry the emitter's `coord_source`. Both rays of a CW link share one `CwEmission` / `EmissionRef`, keeping them on the same partition under `split_work` (§24.2).
+- **Per-ray timing.**
+  - Active-epoch filtering checks each segment's start sample through that ray's own retarded emission instant (`held_direct` or `held_reflection` at `model.receive_instant`). In `fit_paths`, emission-boundary mapping on the reflected ray checks the piece containing the direct arrival first and, if that piece lacks a reflection or the mapped arrival lands in another piece, scans later present pieces (`τ_r ≥ τ_d`) for the piece containing its own arrival.
+  - Static and scheduled pulses test activity and build Doppler-shifted edge tables against each ray's own retarded coordinate range and `seg.offset_uhz`.
+  - Continuous IQ sources key stage-1 windows by `(source, kernel, start, len, end_policy, scale, is_reflected)`. Separating direct and reflected rays avoids filtering silent gaps across large excess delays and lets each ray use its own Doppler-shifted `ResampleKernel`. `EndPolicy::Stop` checks each ray's own exact retarded coordinate.
+- **Culling and headroom.** Segments are culled independently against `cull_threshold_lsb`. Each ray is bounded by the maximum over its own non-culled segments (segments of one ray never overlap), and `headroom.add` is called once per ray with at least one non-culled segment so simultaneous direct and reflected contributions sum in the §2 headroom proof.
+- **Partitioning and memory.** When reflection is enabled, `stream_loads` and `upload_reservation` budget 2 simultaneous paths per emitter channel and 2× window slots for continuous sources (§24.2–§24.3).
+- **Tap isolation and backends.** Both taps render from their own `SceneBuilder` with their own `TapResponseId`, `ClockMap` and `TargetScale`, driven by the same flat `BlockWorkList` format on CPU and CUDA. `PathLog` adds `reflected: Option<PathFit>` (truth exports remain unchanged until 23k).

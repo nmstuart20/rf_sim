@@ -646,11 +646,26 @@ pub fn declared_specs(declared: &[DeclaredDevice], workers: usize) -> Vec<Device
         .collect()
 }
 
+/// Number of simultaneous propagation paths per emitter channel the planner
+/// budgets for: 2 when ground reflection is enabled (direct + reflected), else 1.
+fn paths_per_channel(plan: &RunPlan) -> u64 {
+    if plan
+        .resolved
+        .propagation
+        .as_ref()
+        .is_some_and(|p| p.reflection.is_some())
+    {
+        2
+    } else {
+        1
+    }
+}
+
 /// The estimated load of every stream: render rate × the expected number of
-/// emitter channels on the air (contracts §24.2). An always-on emitter (CW, IQ file)
-/// counts 1; a scheduled one its duty: a `pulse` its rise + width + fall over its
-/// period (1 ms for a responder), an SSR interrogator channel
-/// [`SCHEDULED_EMISSION_PS`] per PRI, a transponder that time per PRI of every
+/// emitter channels on the air (contracts §24.2), doubled when reflection is enabled.
+/// An always-on emitter (CW, IQ file) counts 1; a scheduled one its duty: a `pulse`
+/// its rise + width + fall over its period (1 ms for a responder), an SSR interrogator
+/// channel [`SCHEDULED_EMISSION_PS`] per PRI, a transponder that time per PRI of every
 /// interrogator it answers. Each duty is capped at 1.
 pub fn stream_loads(plan: &RunPlan) -> Vec<f64> {
     let emitters = &plan.resolved.emitters;
@@ -685,9 +700,10 @@ pub fn stream_loads(plan: &RunPlan) -> Vec<f64> {
             d.clamp(0.0, 1.0)
         })
         .sum();
+    let rays = paths_per_channel(plan) as f64;
     plan.streams
         .iter()
-        .map(|s| s.rate().num() as f64 / s.rate().den() as f64 * duty)
+        .map(|s| s.rate().num() as f64 / s.rate().den() as f64 * duty * rays)
         .collect()
 }
 
@@ -718,8 +734,11 @@ pub(crate) fn render_bytes(w: &iqsim_worklist::BlockWorkList) -> u64 {
 /// the pipeline also checks the complete allocation before any part uploads.
 fn upload_reservation(plan: &RunPlan) -> u64 {
     use iqsim_worklist::{MAX_WINDOW_LEN, MAX_WINDOW_LOG2_UP, PathSegment, SourceWindowHeader};
+    let rays = paths_per_channel(plan);
     let mut bytes = (4_u64 << 20).saturating_add(
-        (plan.channels.len() as u64).saturating_mul(size_of::<PathSegment>() as u64 + 8),
+        (plan.channels.len() as u64)
+            .saturating_mul(rays)
+            .saturating_mul(size_of::<PathSegment>() as u64 + 8),
     );
     for src in plan
         .resolved
@@ -732,7 +751,8 @@ fn upload_reservation(plan: &RunPlan) -> u64 {
             .div_ceil(1_000_000_000_000 * u128::from(src.rate_den))
             + 8;
         let n = points.min(u128::from(MAX_WINDOW_LEN)) as u64;
-        bytes = bytes.saturating_add(n * 8 + size_of::<SourceWindowHeader>() as u64);
+        bytes = bytes
+            .saturating_add((n * 8 + size_of::<SourceWindowHeader>() as u64).saturating_mul(rays));
     }
     bytes
 }

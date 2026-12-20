@@ -855,22 +855,16 @@ mod tests {
 
     #[test]
     fn ground_table_replay_preflight_and_relocation() {
-        use crate::offline::asset_registry;
         use iqsim_contracts::canonical_sha256;
         use serde_json::json;
 
         let root = std::env::temp_dir().join(format!("iqsim-ground-bundle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
         let input = root.join("input");
         let source = input.join("scenario.toml");
         let path = input.join("local/ground.json");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let minimal = include_str!("../../../examples/minimal.toml");
-        fs::write(&source, minimal).unwrap();
-        let out = root.join("out");
-        // Use a real free-space manifest as a shell for the input-only checks.
-        // Replace its inputs and stop at prepare_replay/open_bundle until 23j.
-        let mut m = crate::run_offline(&source, &out, RunOptions::default()).unwrap();
-        let manifest = out.join("run/manifest.json");
         let table = r#"{"format":"iqsim-ground/1","rows":[
             {"frequency":"1 GHz","epsilon_r":4,"sigma_s_m":0.01},
             {"frequency":"1180 MHz","epsilon_r":6,"sigma_s_m":0.03}]}"#;
@@ -880,11 +874,9 @@ mod tests {
             format!("{minimal}\n[propagation.reflection]\ntable={{path='local/ground.json'}}"),
         )
         .unwrap();
-        let loaded = crate::load_scenario(&source).unwrap();
-        m.scenario.source_sha256 = sha256_hex(&loaded.bytes);
-        m.scenario.resolved = json!(loaded.resolved);
-        m.scenario.resolved_sha256 = canonical_sha256(&m.scenario.resolved);
-        m.assets = asset_registry(&loaded.resolved).unwrap().records();
+        let out = root.join("out");
+        let m = crate::run_offline(&source, &out, RunOptions::default()).unwrap();
+        let manifest = out.join("run/manifest.json");
         assert_eq!(m.assets.len(), 1);
         let a = &m.assets[0];
         assert_eq!(a.kind, AssetKind::GroundTable);
@@ -911,6 +903,10 @@ mod tests {
         fs::write(&manifest, m.to_json()).unwrap();
         preflight().unwrap();
 
+        let direct_replay = crate::replay(&manifest, RunOptions::default()).unwrap();
+        assert_eq!(direct_replay.outputs_matched, m.outputs.len());
+        assert_eq!(direct_replay.deterministic_sha256, m.deterministic_sha256());
+
         let bundle = root.join("bundle");
         write_bundle(&manifest, &bundle).unwrap();
         fs::write(&path, table.replace(":4,", ":3,")).unwrap();
@@ -931,6 +927,9 @@ mod tests {
         let prepared = open_bundle(&moved).unwrap();
         let r = prepared.resolved.propagation.unwrap().reflection.unwrap();
         assert_eq!(r.ground.at(1_090_000_000_000_000).unwrap().epsilon_r(), 5.0);
+        let bundle_replay = replay_bundle(&moved, RunOptions::default()).unwrap();
+        assert_eq!(bundle_replay.outputs_matched, m.outputs.len());
+        assert_eq!(bundle_replay.deterministic_sha256, m.deterministic_sha256());
         let copy = moved.join("files/local/ground.json");
         fs::write(&copy, table.replace(":4,", ":3,")).unwrap();
         assert!(open_bundle(&moved).is_err());

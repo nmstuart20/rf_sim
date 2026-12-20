@@ -219,9 +219,6 @@ pub(crate) fn resolve_propagation(
     }))
 }
 
-pub(crate) const VALIDATION_ONLY: &str =
-    "[propagation] is available for validation only in this build. Omit it for free-space runs";
-
 /// The normal lint path has no run plan and does not require a render duration.
 pub(crate) fn lint_material(scenario: &Scenario, base: &Path) -> Vec<Diagnostic> {
     let settings = match resolve_propagation(scenario, base) {
@@ -263,7 +260,7 @@ mod tests {
     const MINIMAL: &str = include_str!("../../../examples/minimal.toml");
 
     #[test]
-    fn propagation_is_opt_in_and_cannot_silently_render() {
+    fn propagation_is_opt_in_and_builds_a_run_plan() {
         let get = |extra: &str| {
             let s = iqsim_scenario::parse(&format!("{MINIMAL}\n{extra}")).unwrap();
             resolve(&s, Path::new(".")).unwrap()
@@ -277,7 +274,7 @@ mod tests {
         let p = direct.propagation.as_ref().unwrap();
         assert_eq!(p.k_factor, 4.0 / 3.0);
         assert!(p.reflection.is_none());
-        assert_eq!(RunPlan::new(direct).unwrap_err().0, VALIDATION_ONLY);
+        RunPlan::new(direct).unwrap();
 
         let default = get("[propagation.reflection]");
         assert_eq!(

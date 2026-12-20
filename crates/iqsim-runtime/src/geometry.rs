@@ -661,7 +661,7 @@ impl PathModel<'_> {
         self.carrier_uhz as f64 * 1e-6
     }
 
-    fn receive_instant(
+    pub(crate) fn receive_instant(
         &self,
         clock: &dyn ClockMap,
         n: SampleIndex,
@@ -1463,24 +1463,42 @@ pub fn fit_paths(
     if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
         let at = |j: u64| -> Result<AcqInstant, FitError> {
             let n = n0.checked_add(j)?;
-            let t = clock.instant(n)?;
+            let t = model.receive_instant(clock, n)?;
             reflected_at(BoundarySide::Receive, t, piece_at(n.get())?)?
                 .map(|s| s.tx.instant)
                 .ok_or_else(|| FitError::Geo(GeoError::LightTime("held reflection absent".into())))
         };
         let emit = (at(first.0)?, at(last.1 - 1)?);
-        // Through the reflected path of the stretch the direct ray lands in.
+        // Through the reflected path of the piece containing the direct arrival
+        // first; if that piece lacks a reflection or the mapped arrival lands in
+        // another piece, check later present pieces (τ_r ≥ τ_d) for the one that
+        // contains its own arrival.
         let map = |e: AcqInstant| -> Result<Option<AcqInstant>, FitError> {
             let r0 = light_time::solve_emit(&*geo.rx, &*geo.tx, e)?.rx.instant;
-            let n = clock.index_at_or_after(r0)?.get();
-            let n = n.clamp(n0.get(), n0.get() + len - 1);
-            let Ok(piece) = piece_at(n) else {
-                return Ok(None);
+            let n = track::first_at_or_after(model, clock, r0)?;
+            let n_clamped = n.clamp(n0.get(), n0.get() + len - 1);
+            let fits_piece = |p: &Piece, rx: AcqInstant| -> Result<bool, FitError> {
+                let s = track::first_at_or_after(model, clock, rx)?;
+                Ok(p.first <= s && s < p.end)
             };
-            if piece.held.surface.is_none() {
-                return Ok(None);
+            if let Ok(piece) = piece_at(n_clamped)
+                && piece.held.surface.is_some()
+                && let Some(sol) = reflected_at(BoundarySide::Emit, e, piece)?
+                && fits_piece(piece, sol.rx.instant)?
+            {
+                return Ok(Some(sol.rx.instant));
             }
-            Ok(reflected_at(BoundarySide::Emit, e, piece)?.map(|s| s.rx.instant))
+            for piece in pieces
+                .iter()
+                .filter(|p| p.end > n_clamped && p.held.surface.is_some())
+            {
+                if let Some(sol) = reflected_at(BoundarySide::Emit, e, piece)?
+                    && fits_piece(piece, sol.rx.instant)?
+                {
+                    return Ok(Some(sol.rx.instant));
+                }
+            }
+            Ok(None)
         };
         for c in knot_cuts(model, clock, n0, len, emit, &map)? {
             if ranges.iter().any(|&(a, b)| a < c.0 && c.0 < b) {

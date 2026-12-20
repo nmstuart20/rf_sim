@@ -44,7 +44,7 @@ pub struct Scenario {
     /// above the ellipsoid, and the run manifest carries a warning.
     pub terrain: Option<TerrainSpec>,
     /// Opt in to direct-path diffraction and optionally reflection (§26.5).
-    /// Omit for free space. Currently available for validation only.
+    /// Omit for free space.
     #[schemars(with = "Option<PropagationSpec>")]
     pub propagation: Option<Spanned<PropagationSpec>>,
     /// Where library items are looked up.

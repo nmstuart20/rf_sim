@@ -988,12 +988,6 @@ pub fn lint_advisories(
     realtime: bool,
 ) -> Result<Vec<Diagnostic>, RunError> {
     let mut diagnostics = Vec::new();
-    if let Some(p) = &scenario.propagation {
-        diagnostics.push(
-            Diagnostic::warning(p.span(), crate::propagation::VALIDATION_ONLY)
-                .with_help("use sim lint to check the settings and material data"),
-        );
-    }
     if scenario.devices.is_empty() {
         diagnostics.extend(crate::propagation::lint_material(scenario, base));
         diagnostics.extend(iqsim_scenario::advise(scenario, len, realtime));

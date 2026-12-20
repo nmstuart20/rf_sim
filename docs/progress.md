@@ -2,12 +2,12 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 23i, 2026-12-20)
+## Current state (after prompt 23j, 2026-12-20)
 
 - **End to end:** `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
 - **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 12, manifest schema 3, truth schema 4, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
 - **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The 4× T1000 target host has not been available. All target-host measurements are still to do.
-- **In progress:** prompt 23 (propagation) is split into 23a–23l in `prompt_23_prompts.md`. 23a–23i are done, through fitted direct and reflected paths and behavior links and arrival windows that cover echoes. Next is 23j (render separate paths, public activation).
+- **In progress:** prompt 23 (propagation) is split into 23a–23l in `prompt_23_prompts.md`. 23a–23j are done, through separate-path work-list rendering and public `[propagation]` activation. Next is 23k (path reporting and optional ITM decision).
 
 ## Prompt summaries
 
@@ -64,6 +64,9 @@ Each item says what exists and where, then the deviations or decisions that stil
   **Listeners hear the direct ray only** (user decision): free-space timing, power times the held diffraction factor. `LinkModel::set_propagation` keeps per-link `Surveys`/`Track` on the 10 ms grid, with transitions placed on a 1 GS/s truth grid. Reflections never affect behavior.
   **1 ms excess-delay limit** (user decision): full queries drop longer bounces, and held drift beyond 10 µs past the limit is an error. With reflection, windows (and so retirement) extend by `REFLECTED_WINDOW_PS` = 1 ms + 20 µs, with no terrain work in behavior. `refresh_links` keeps the extension.
   Wired in `pipeline.rs`/`changes.rs`, still behind the §26.5 guard. Tests compare windowed selection with a brute-force held-model scan over every emission.
+- **23j, render separate paths and activation** ([history](history/prompt-23j.md)). `SceneBuilder::with_propagation` emits separate direct and reflected `PathSegment`s for CW (shared `EmissionRef`), static and scheduled pulses, and continuous IQ (separate windows per ray) (§26.9). Each ray uses its own epoch timing, pulse extents, Doppler responses, `stop` checks, culling and summed headroom bound. `PathLog` adds `reflected`.
+  `partition.rs` doubles `stream_loads` and `upload_reservation` with reflection on. Activated `[propagation]` by removing the `RunPlan::new` guard and `VALIDATION_ONLY` lint warning. `fit_paths` uses `receive_instant` and causal per-piece emission-boundary mapping on reflected rays.
+  Tests cover all four waveform families, delayed echo vs all emissions retained with a partial last block, combined headroom rejection, split vs unsplit sums, antenna-port isolation, CW epoch tails and full relocated-bundle replay. No new deps, edges, goldens or version bumps.
 
 ## Decisions in force
 
