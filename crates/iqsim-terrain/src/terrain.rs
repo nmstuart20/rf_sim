@@ -454,96 +454,129 @@ impl Terrain {
         step_m: Option<f64>,
     ) -> Result<Profile, TerrainError> {
         let step = step_m.unwrap_or_else(|| self.resolution_m());
-        if !(step.is_finite() && step > 0.0) {
-            return Err(TerrainError::Index(format!(
-                "profile step {step} m must be positive"
-            )));
-        }
-        let unit = |(la, lo): (f64, f64)| {
-            let (sp, cp) = libm::sincos(la * DEG);
-            let (sl, cl) = libm::sincos(lo * DEG);
-            [cp * cl, cp * sl, sp]
-        };
-        let (na, nb) = (unit(a), unit(b));
-        let dot = na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2];
-        let cross = [
-            na[1] * nb[2] - na[2] * nb[1],
-            na[2] * nb[0] - na[0] * nb[2],
-            na[0] * nb[1] - na[1] * nb[0],
-        ];
-        let theta = libm::atan2(
-            libm::sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]),
-            dot,
-        );
-        if theta > 3.0 {
-            return Err(TerrainError::Index(
-                "a profile between nearly antipodal points is undefined".to_owned(),
-            ));
-        }
-        let e2 = WGS84_F * (2.0 - WGS84_F);
-        // The polar radius of curvature a/√(1−e²) bounds every normal-section radius,
-        // so an arc (and its chord) between normals Δθ apart is at most R_max·Δθ.
-        let r_max = WGS84_A_M / libm::sqrt(1.0 - e2);
-        let intervals = libm::ceil(theta * r_max / step);
-        if intervals.is_nan() || intervals >= (MAX_PROFILE_POINTS - 1) as f64 {
-            return Err(TerrainError::Index(format!(
-                "a profile of {:.0} m at {step} m steps exceeds {MAX_PROFILE_POINTS} points",
-                theta * r_max
-            )));
-        }
-        let k = (intervals as usize + 1).max(2);
-        let surface_point = |nv: [f64; 3]| {
-            let w = libm::sqrt(1.0 - e2 * (nv[2] * nv[2]));
-            let big_n = WGS84_A_M / w;
-            [big_n * nv[0], big_n * nv[1], big_n * (1.0 - e2) * nv[2]]
-        };
-        let mut points = Vec::with_capacity(k);
-        let mut prev: Option<[f64; 3]> = None;
-        let mut dist = 0.0;
-        for j in 0..k {
-            let f = j as f64 / (k - 1) as f64;
-            let nv = if theta < 1.0e-12 {
-                na
-            } else {
-                let s = libm::sin(theta);
-                let (wa, wb) = (libm::sin((1.0 - f) * theta) / s, libm::sin(f * theta) / s);
-                let v = [
-                    wa * na[0] + wb * nb[0],
-                    wa * na[1] + wb * nb[1],
-                    wa * na[2] + wb * nb[2],
-                ];
-                let l = libm::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-                [v[0] / l, v[1] / l, v[2] / l]
-            };
-            let (lat_deg, lon_deg) = if j == 0 {
-                a
-            } else if j == k - 1 {
-                b
-            } else {
-                (
-                    libm::atan2(nv[2], libm::hypot(nv[0], nv[1])) / DEG,
-                    libm::atan2(nv[1], nv[0]) / DEG,
-                )
-            };
-            let pt = surface_point(nv);
-            if let Some(q) = prev {
-                let d = [pt[0] - q[0], pt[1] - q[1], pt[2] - q[2]];
-                dist += libm::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-            }
-            prev = Some(pt);
-            points.push(ProfilePoint {
-                fraction: f,
-                distance_m: dist,
-                lat_deg,
-                lon_deg,
-                sample: self.elevation(lat_deg, lon_deg)?,
-            });
-        }
+        let points = sample_path(a, b, step)?
+            .into_iter()
+            .map(|p| {
+                Ok(ProfilePoint {
+                    fraction: p.fraction,
+                    distance_m: p.distance_m,
+                    lat_deg: p.lat_deg,
+                    lon_deg: p.lon_deg,
+                    sample: self.elevation(p.lat_deg, p.lon_deg)?,
+                })
+            })
+            .collect::<Result<Vec<_>, TerrainError>>()?;
         Ok(Profile {
             step_m: step,
             points,
         })
     }
+}
+
+/// A point of the sampled path between two points, without elevation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PathPoint {
+    pub fraction: f64,
+    pub distance_m: f64,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+}
+
+/// The unit ellipsoid normal at geodetic (lat, lon) degrees.
+pub(crate) fn unit_normal((la, lo): (f64, f64)) -> [f64; 3] {
+    let (sp, cp) = libm::sincos(la * DEG);
+    let (sl, cl) = libm::sincos(lo * DEG);
+    [cp * cl, cp * sl, sp]
+}
+
+/// The documented slerp sampling of [`Profile`] from `a` to `b` (degrees), at most
+/// `step` metres apart, without elevations. Shared by [`Terrain::profile`] and the
+/// smooth-Earth line of sight ([`crate::los`]).
+pub(crate) fn sample_path(
+    a: (f64, f64),
+    b: (f64, f64),
+    step: f64,
+) -> Result<Vec<PathPoint>, TerrainError> {
+    if !(step.is_finite() && step > 0.0) {
+        return Err(TerrainError::Index(format!(
+            "profile step {step} m must be positive"
+        )));
+    }
+    let (na, nb) = (unit_normal(a), unit_normal(b));
+    let dot = na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2];
+    let cross = [
+        na[1] * nb[2] - na[2] * nb[1],
+        na[2] * nb[0] - na[0] * nb[2],
+        na[0] * nb[1] - na[1] * nb[0],
+    ];
+    let theta = libm::atan2(
+        libm::sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]),
+        dot,
+    );
+    if theta > 3.0 {
+        return Err(TerrainError::Index(
+            "a profile between nearly antipodal points is undefined".to_owned(),
+        ));
+    }
+    let e2 = WGS84_F * (2.0 - WGS84_F);
+    // The polar radius of curvature a/√(1−e²) bounds every normal-section radius,
+    // so an arc (and its chord) between normals Δθ apart is at most R_max·Δθ.
+    let r_max = WGS84_A_M / libm::sqrt(1.0 - e2);
+    let intervals = libm::ceil(theta * r_max / step);
+    if intervals.is_nan() || intervals >= (MAX_PROFILE_POINTS - 1) as f64 {
+        return Err(TerrainError::Index(format!(
+            "a profile of {:.0} m at {step} m steps exceeds {MAX_PROFILE_POINTS} points",
+            theta * r_max
+        )));
+    }
+    let k = (intervals as usize + 1).max(2);
+    let surface_point = |nv: [f64; 3]| {
+        let w = libm::sqrt(1.0 - e2 * (nv[2] * nv[2]));
+        let big_n = WGS84_A_M / w;
+        [big_n * nv[0], big_n * nv[1], big_n * (1.0 - e2) * nv[2]]
+    };
+    let mut points = Vec::with_capacity(k);
+    let mut prev: Option<[f64; 3]> = None;
+    let mut dist = 0.0;
+    for j in 0..k {
+        let f = j as f64 / (k - 1) as f64;
+        let nv = if theta < 1.0e-12 {
+            na
+        } else {
+            let s = libm::sin(theta);
+            let (wa, wb) = (libm::sin((1.0 - f) * theta) / s, libm::sin(f * theta) / s);
+            let v = [
+                wa * na[0] + wb * nb[0],
+                wa * na[1] + wb * nb[1],
+                wa * na[2] + wb * nb[2],
+            ];
+            let l = libm::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            [v[0] / l, v[1] / l, v[2] / l]
+        };
+        let (lat_deg, lon_deg) = if j == 0 {
+            a
+        } else if j == k - 1 {
+            b
+        } else {
+            (
+                libm::atan2(nv[2], libm::hypot(nv[0], nv[1])) / DEG,
+                libm::atan2(nv[1], nv[0]) / DEG,
+            )
+        };
+        let pt = surface_point(nv);
+        if let Some(q) = prev {
+            let d = [pt[0] - q[0], pt[1] - q[1], pt[2] - q[2]];
+            dist += libm::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        }
+        prev = Some(pt);
+        points.push(PathPoint {
+            fraction: f,
+            distance_m: dist,
+            lat_deg,
+            lon_deg,
+        });
+    }
+    Ok(points)
 }
 
 /// (first row/column of the cell, fraction within it) for coordinate `x`.

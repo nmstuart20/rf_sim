@@ -1,0 +1,85 @@
+{
+ "schema_version": 1,
+ "id": "grazing_exact_flat",
+ "description": "Flat Earth, a single sample exactly on the ray (exact in binary): a tie, so not obstructed; raw = J(0).",
+ "recommendation": "ITU-R P.526-16 (11/2025)",
+ "method": "Section 4.4 cascaded obstacles in the knife-edge limit (R = 0, T(m,n) = 0): stretched string eq. (44), 250 m grouping, vertices Attachment 1 eqs (107)-(116), J(nu) eq. (31) with nu from eq. (26) and J = 0 for nu <= -0.78, sub-paths Attachment 2 eqs (124)-(129), spreading correction eqs (45)-(48)",
+ "inputs": {
+  "frequency_hz": 1000000000.0,
+  "k_factor": null,
+  "effective_earth_radius_m": null,
+  "distance_m": [
+   0.0,
+   500.0,
+   1000.0,
+   1500.0,
+   2000.0,
+   2500.0,
+   3000.0,
+   3500.0,
+   4000.0,
+   4500.0,
+   5000.0,
+   5500.0,
+   6000.0,
+   6500.0,
+   7000.0,
+   7500.0,
+   8000.0,
+   8500.0,
+   9000.0,
+   9500.0,
+   10000.0
+  ],
+  "terrain_height_m": [
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   100.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "tx_height_m": 100.0,
+  "rx_height_m": 100.0
+ },
+ "expected": {
+  "raw_loss_db": 6.032852208563606,
+  "obstructed": false,
+  "applied_loss_db": 0.0
+ },
+ "breakdown": {
+  "wavelength_m": 0.299792458,
+  "string_points": [
+   0,
+   20
+  ],
+  "obstructions": [],
+  "subpaths": [
+   {
+    "u": 0,
+    "v": 20,
+    "p": 1,
+    "q": 19,
+    "critical": 10,
+    "nu": -0.0,
+    "loss_db": 6.032852208563606
+   }
+  ],
+  "spreading_correction_db": 0.0
+ }
+}

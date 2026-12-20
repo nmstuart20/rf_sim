@@ -5,8 +5,12 @@
 //! ([`geotiff`], the TIFF container through the `tiff` crate, GeoKeys parsed here), a
 //! tile index over a directory with selection by bounds ([`index`]), a verified,
 //! size-limited tile cache ([`cache`]), bilinear elevation queries, the bicubic ground
-//! surface that ground platforms follow, and terrain profiles ([`terrain`]). Line of
-//! sight, diffraction and ground reflection follow in prompt 23. Contracts §25.
+//! surface that ground platforms follow, and terrain profiles ([`terrain`]). Contracts
+//! §25.
+//!
+//! Prompt 23 (contracts §26): line of sight between two phase centres over the terrain
+//! or the smooth Earth, with an effective-Earth refraction factor ([`los`]).
+//! Diffraction and ground reflection follow.
 //!
 //! [`synth`] writes small synthetic DTED and GeoTIFF files for tests.
 //!
@@ -21,6 +25,7 @@ pub mod error;
 pub mod geotiff;
 pub mod grid;
 pub mod index;
+pub mod los;
 pub mod synth;
 pub mod terrain;
 
@@ -30,6 +35,10 @@ pub use geotiff::VerticalDatum;
 pub use grid::PostGrid;
 pub use index::{
     Bounds, SelectedTile, TileFormat, TileIndex, TileInfo, hash_file, info_from_bytes,
+};
+pub use los::{
+    Clearance, Coverage, DEFAULT_K_FACTOR, GroundSource, LosParams, PathProfile, PathSample,
+    SMOOTH_EARTH_STEP_M, clearance,
 };
 pub use terrain::{Elevation, Profile, ProfilePoint, Sample, Terrain, TerrainGround};
 

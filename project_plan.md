@@ -148,7 +148,7 @@ Importers for FEKO, CST and HFSS far-field exports and MSI/Planet cuts follow on
 
 **Light time.** Every path solves |r\_rx(t) − r\_tx(t − τ)| = cτ in ECI. For aircraft the correction is centimeters. A LEO satellite moves about 37 m during its light time (about 125 ns), and Earth rotation adds error on the order of 100 ns on long satellite links.
 
-**Terrain.** DTED Levels 0, 1 and 2 and GeoTIFF elevation models, read through an in-house DTED parser and a memory-mapped tile cache. The DTED level the range will have is unknown, so all are supported, and run metadata records the terrain source and resolution. With no terrain loaded, the simulator uses a smooth Earth and warns.
+**Terrain.** DTED Levels 0, 1 and 2 and GeoTIFF elevation models, read through an in-house DTED parser and a memory-mapped tile cache. The DTED level the range will have is unknown, so all are supported, and run metadata records the terrain source and resolution. With no terrain loaded, the simulator uses a smooth Earth and warns. Line of sight and diffraction sample the bilinear terrain profile; the bicubic surface that platforms stand on is used only for AGL heights and ground following (the two agree at every post; decided in prompt 23b, contracts §26.1).
 
 **Path set per link**
 

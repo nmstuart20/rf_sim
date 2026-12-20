@@ -18,6 +18,8 @@ pub enum TerrainError {
     Verify(String),
     /// The query point has no terrain: outside every selected tile, or a void post.
     NoData(String),
+    /// A query's parameters are invalid (refraction factor, step, endpoints).
+    Query(String),
 }
 
 impl fmt::Display for TerrainError {
@@ -25,7 +27,7 @@ impl fmt::Display for TerrainError {
         match self {
             Self::Dted(m) => write!(f, "DTED: {m}"),
             Self::GeoTiff(m) => write!(f, "GeoTIFF: {m}"),
-            Self::Io(m) | Self::Index(m) | Self::Verify(m) | Self::NoData(m) => {
+            Self::Io(m) | Self::Index(m) | Self::Verify(m) | Self::NoData(m) | Self::Query(m) => {
                 write!(f, "{m}")
             }
         }

@@ -1633,3 +1633,48 @@ Tiles load on first use, read into owned memory (not memory-mapped: mapping need
 ### 25.8 Dry-run coverage
 
 `terrain` in the report: `status` (`smooth_earth` | `loaded`), `note`, `source` (`terrain.path` as written), `formats`, `bounds`, `resolution_m`, `bytes`, `tiles` (relative path, format, spacing, vertical datum, length) and `platforms` (per platform: positions sampled at every bin start and at the run end within the trajectory's span, as integer picoseconds, and how many are over a height, a void post or outside, with the first gap). A platform not fully covered gets a warning at its name. Text output prints the same as two tables.
+
+## 26. Propagation paths (prompt 23)
+
+Direct-path line of sight, diffraction and ground reflection over the terrain of §25 or the smooth Earth. **iqsim-terrain** owns the terrain-only calculations. The independent ITU-R P.526-16 diffraction reference and its fixtures live in `tests/reference/` (prompt 23a; README there).
+
+### 26.1 Line of sight (prompt 23b)
+
+`iqsim_terrain::clearance(terrain: Option<&Terrain>, tx: Ecef, rx: Ecef, &LosParams) -> Clearance`, for two antenna phase centres. Not yet called by the runtime: geometry-time evaluation is prompt 23g, scenario settings prompt 23f.
+
+- **Interpolation.** Line of sight and diffraction use the **bilinear** elevations of `Terrain::profile` (§25.5). The bicubic surface (§25.6) stays the ground of AGL heights and ground platforms only.
+  - Bilinear never exceeds a cell's highest post, so it creates no false ridge obstructions.
+  - The two interpolants agree at every post.
+- **Datum.** Phase-centre heights (the geodetic inverse of their ECEF positions) and terrain heights (bilinear, plus the geoid N for MSL tiles) are WGS84 ellipsoid heights in metres, with no curvature correction.
+- **Sampling.** The slerp path of §25.5 between the phase centres' sub-points, with samples at most `step_m` apart (default `Terrain::resolution_m`, or `SMOOTH_EARTH_STEP_M` = 100 m without terrain), both endpoints included. dᵢ is the distance along the ellipsoid from the first endpoint and D the path length. Nothing between samples is modelled, as in P.526. On the smooth Earth the sampled minimum is at most step²/(8aₑ) above the true one.
+- **Curvature.** The effective-Earth convention of P.526 and of the 23a fixtures, applied once:
+  - The vertical clearance at interior sample i is cᵢ = (h_tx·(D − dᵢ) + h_rx·dᵢ)/D − hᵢ − dᵢ(D − dᵢ)/(2aₑ).
+  - aₑ = k·R_α, where R_α is the WGS84 normal-section radius in the path azimuth α at the midpoint of the slerp (1/R_α = cos²α/M + sin²α/N; √(MN) for zero length). This deviates from P.526's k × 6371 km: it is within 0.3 % of the true geometry at k = 1.
+  - k must be finite and positive; the default `DEFAULT_K_FACTOR` is 4/3.
+  - This is the small-angle model (ray angles below about 5°). For steeper rays the clearance is still vertical, and the slope ignores the h/R growth of horizontal distance with height (0.16 % at 10 km altitude).
+  - At k = 1 the minimum clearance matches the lowest ellipsoid height of the straight ECEF segment (0.8 mm on a 33 km test link).
+- **Endpoints near the ground.**
+  - The two end samples are the terminals' own ground and never obstacles; the phase-centre heights replace them, as in P.526.
+  - `tx_above_ground_m` and `rx_above_ground_m` report each phase centre's height above its end sample. These can be slightly negative for a phase centre close to the ground, because the platform stands on the bicubic surface.
+  - There is no guard zone: samples next to a terminal can block.
+- **Grazing.** `visible` = minimum clearance ≥ 0, so grazing is clear. This matches the 23a reference's tie rule.
+- **Short links.** A path with no interior sample (coincident sub-points, one point vertically above the other, or shorter than one step) is visible, with no minimum.
+- **Gaps and the smooth-Earth fallback.**
+  - With terrain configured, a sample over a void post (`GroundSource::Void`) or outside every tile (`Outside`) takes the smooth-Earth height, the ellipsoid (h = 0, as in §25's smooth Earth). `Coverage::Terrain { void, outside }` counts them.
+  - Without terrain, every sample is `SmoothEarth` and the coverage is `Coverage::SmoothEarth`, so a missing configuration is distinguishable from uncovered samples.
+  - Filling gaps, rather than skipping them, keeps Earth curvature blocking links that run beyond the tiles.
+  - The existing smooth-Earth manifest warning (§25) is unchanged.
+- **Determinism and reciprocity.**
+  - The endpoints are first ordered canonically (lexicographic ECEF coordinates), so swapping them gives bit-identical visibility, clearances and minimum.
+  - The returned `PathProfile` is in the caller's order (swapped distances are D − d).
+  - A tie for the minimum keeps the first sample in canonical order.
+- **Result.** `Clearance` holds:
+  - `visible`;
+  - `min_clearance_m` and `min_index`;
+  - the two heights above ground;
+  - `coverage`;
+  - `profile`. This is a `PathProfile` in the 23a fixture convention: k, R_α, aₑ, the step, the terminal heights, and samples with distance, position, ground height, source and clearance. Diffraction (23c) consumes it.
+- **Errors** (`TerrainError`):
+  - `Query`: an invalid k or step, or a phase centre the geodetic inverse refuses.
+  - `Index`: nearly antipodal endpoints, or more than 2²⁴ samples.
+  - Any tile load or verification failure (§25.4).

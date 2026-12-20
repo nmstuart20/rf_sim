@@ -1,0 +1,209 @@
+{
+ "schema_version": 1,
+ "recommendation": "ITU-R P.526-16 (11/2025)",
+ "method": "Section 4.4 cascaded obstacles in the knife-edge limit (R = 0, T(m,n) = 0): stretched string eq. (44), 250 m grouping, vertices Attachment 1 eqs (107)-(116), J(nu) eq. (31) with nu from eq. (26) and J = 0 for nu <= -0.78, sub-paths Attachment 2 eqs (124)-(129), spreading correction eqs (45)-(48)",
+ "generator": "tests/reference/p526_reference.py",
+ "regenerate": "python3 -I tests/reference/p526_reference.py generate --out tests/reference/p526",
+ "fixtures": [
+  {
+   "id": "clear_wide",
+   "file": "clear_wide.json",
+   "sha256": "3639940ad17579acb973210e927e7d8f7d8d826be4193c0bb8a67e9d04799fd9",
+   "raw_loss_db": 0.0,
+   "obstructed": false,
+   "applied_loss_db": 0.0
+  },
+  {
+   "id": "clear_fresnel_partial",
+   "file": "clear_fresnel_partial.json",
+   "sha256": "88e9feadfb8d58b5adf8de10509bb0d591e763d2d210a193f41ff38df4d1a653",
+   "raw_loss_db": 2.5327012933300166,
+   "obstructed": false,
+   "applied_loss_db": 0.0
+  },
+  {
+   "id": "grazing_exact_flat",
+   "file": "grazing_exact_flat.json",
+   "sha256": "113cec08683126ed6f3e85a1de666e8914c3e52837b2786704dae15d796cdefd",
+   "raw_loss_db": 6.032852208563606,
+   "obstructed": false,
+   "applied_loss_db": 0.0
+  },
+  {
+   "id": "grazing_clear_5mm",
+   "file": "grazing_clear_5mm.json",
+   "sha256": "b8ffa272340407c4f644ea357d124c74d96bad2a1846dc01f29c8937aafdbe07",
+   "raw_loss_db": 6.031219436356752,
+   "obstructed": false,
+   "applied_loss_db": 0.0
+  },
+  {
+   "id": "grazing_blocked_5mm",
+   "file": "grazing_blocked_5mm.json",
+   "sha256": "76085f21c457c71556ed51b57796ddfc693b08924f2ff5bf4241ccc9ea16066d",
+   "raw_loss_db": 6.034515431676887,
+   "obstructed": true,
+   "applied_loss_db": 6.034515431676887
+  },
+  {
+   "id": "single_edge_hand",
+   "file": "single_edge_hand.json",
+   "sha256": "783b10f7b5319f30773fc13dfa90879c7ec6139bbbfa20de194f078d30a71ece",
+   "raw_loss_db": 10.902997279303818,
+   "obstructed": true,
+   "applied_loss_db": 10.902997279303818
+  },
+  {
+   "id": "single_edge_100mhz",
+   "file": "single_edge_100mhz.json",
+   "sha256": "983c593bae5079c435bf98e98ac9a51685b386b4bd70af4d3f5b630caf5bccbd",
+   "raw_loss_db": 7.803449490020299,
+   "obstructed": true,
+   "applied_loss_db": 7.803449490020299
+  },
+  {
+   "id": "single_edge_1030mhz",
+   "file": "single_edge_1030mhz.json",
+   "sha256": "694e14d911e977aedb8f9b13408b9d089f058d1e37c67800c26e67d6ce382619",
+   "raw_loss_db": 11.504975700951029,
+   "obstructed": true,
+   "applied_loss_db": 11.504975700951029
+  },
+  {
+   "id": "single_edge_10ghz",
+   "file": "single_edge_10ghz.json",
+   "sha256": "dab5eeabeb7b8d0cb357f88f3223479723126a9158c1330f1ea5d2e8f8c83548",
+   "raw_loss_db": 19.211355624567908,
+   "obstructed": true,
+   "applied_loss_db": 19.211355624567908
+  },
+  {
+   "id": "single_edge_shallow",
+   "file": "single_edge_shallow.json",
+   "sha256": "36507b1a1d7aed9009b19facd9b83049b99c0d34adae21aa5fe473e63de79124",
+   "raw_loss_db": 6.812342137335378,
+   "obstructed": true,
+   "applied_loss_db": 6.812342137335378
+  },
+  {
+   "id": "single_edge_deep",
+   "file": "single_edge_deep.json",
+   "sha256": "43b8401526c283fff1ed907f028821be030f8120c69b6de416cecd8616b27d74",
+   "raw_loss_db": 28.34833192890426,
+   "obstructed": true,
+   "applied_loss_db": 28.34833192890426
+  },
+  {
+   "id": "single_edge_long_curved",
+   "file": "single_edge_long_curved.json",
+   "sha256": "651ac0d079b3a10ca87675224cc22d4d741e5d1eedb1b145ba4238186ae276b6",
+   "raw_loss_db": 13.118329870022027,
+   "obstructed": true,
+   "applied_loss_db": 13.118329870022027
+  },
+  {
+   "id": "k_factor_4_3_clear",
+   "file": "k_factor_4_3_clear.json",
+   "sha256": "1c2df316dcb2781b61f2cecb79bbe53dcc967ad3bb7b5d7273761df19e7fe049",
+   "raw_loss_db": 5.124743006865274,
+   "obstructed": false,
+   "applied_loss_db": 0.0
+  },
+  {
+   "id": "k_factor_1_blocked",
+   "file": "k_factor_1_blocked.json",
+   "sha256": "69132f81b5c417cb4fbf2c4ad704dc45aa664f39df05ebdf2c09d29e7afe1ab1",
+   "raw_loss_db": 9.559004049942455,
+   "obstructed": true,
+   "applied_loss_db": 9.559004049942455
+  },
+  {
+   "id": "broad_ridge_30m",
+   "file": "broad_ridge_30m.json",
+   "sha256": "b3ff92812f52d101917c406287b61d951573c390797dcccd48c8fd9acf6f1fb4",
+   "raw_loss_db": 15.440054685190937,
+   "obstructed": true,
+   "applied_loss_db": 15.440054685190937
+  },
+  {
+   "id": "double_edge_equal_wide",
+   "file": "double_edge_equal_wide.json",
+   "sha256": "c7946b18f7e7582a440e80997d7b626596a564344aa9230fd357feb6380aab92",
+   "raw_loss_db": 21.879723235826724,
+   "obstructed": true,
+   "applied_loss_db": 21.879723235826724
+  },
+  {
+   "id": "double_edge_equal_close",
+   "file": "double_edge_equal_close.json",
+   "sha256": "bf67841b54634e97dd8e45478b7c4cbe0a08e75677dfc713ab72ddd0af2028cc",
+   "raw_loss_db": 21.07287060309985,
+   "obstructed": true,
+   "applied_loss_db": 21.07287060309985
+  },
+  {
+   "id": "double_edge_unequal",
+   "file": "double_edge_unequal.json",
+   "sha256": "919c9c549b287ee4164837549b5a2dea4482cf07393bc3e607ab05880f9a3162",
+   "raw_loss_db": 30.02256314075977,
+   "obstructed": true,
+   "applied_loss_db": 30.02256314075977
+  },
+  {
+   "id": "double_edge_unequal_3ghz",
+   "file": "double_edge_unequal_3ghz.json",
+   "sha256": "35c5504580b018c6c77fc51463c272e797f67ecd2f066fad7a926bf76c3da67f",
+   "raw_loss_db": 28.29875324487618,
+   "obstructed": true,
+   "applied_loss_db": 28.29875324487618
+  },
+  {
+   "id": "adjacent_points_200m_grouped",
+   "file": "adjacent_points_200m_grouped.json",
+   "sha256": "32ada3cf4af5737a8795c8dae5308f2264504abf7a2d4971aed79bb22a8e8d07",
+   "raw_loss_db": 12.217118715795575,
+   "obstructed": true,
+   "applied_loss_db": 12.217118715795575
+  },
+  {
+   "id": "adjacent_points_300m_separate",
+   "file": "adjacent_points_300m_separate.json",
+   "sha256": "5db13b81681a3d20e6a85604ead05d9d957b79db285de34ed8e5867f1f595438",
+   "raw_loss_db": 24.305024889303745,
+   "obstructed": true,
+   "applied_loss_db": 24.305024889303745
+  },
+  {
+   "id": "multi_ridge_3",
+   "file": "multi_ridge_3.json",
+   "sha256": "d1fb8dbd3243ab1624e867901a8f1d696d13108c9ad41ee8afbe83cdd64a2c27",
+   "raw_loss_db": 32.048227851668116,
+   "obstructed": true,
+   "applied_loss_db": 32.048227851668116
+  },
+  {
+   "id": "multi_ridge_subpath",
+   "file": "multi_ridge_subpath.json",
+   "sha256": "59b5cdb8b3fa6f19039d926498c493941e2c4c1161d9d13abc25fb109798aee0",
+   "raw_loss_db": 28.923611443812934,
+   "obstructed": true,
+   "applied_loss_db": 28.923611443812934
+  },
+  {
+   "id": "irregular_spacing",
+   "file": "irregular_spacing.json",
+   "sha256": "0b323473e116681c59e22f5a725d4dd9cdf7e6b0c35a1d136fbd79624a0d7c67",
+   "raw_loss_db": 24.91963457573158,
+   "obstructed": true,
+   "applied_loss_db": 24.91963457573158
+  },
+  {
+   "id": "smooth_dish_112b",
+   "file": "smooth_dish_112b.json",
+   "sha256": "5c954965d5903e1891f01b987b1a091c818885948db5847b53cc8a31fc0a6898",
+   "raw_loss_db": 8.074844925738626,
+   "obstructed": true,
+   "applied_loss_db": 8.074844925738626
+  }
+ ]
+}
