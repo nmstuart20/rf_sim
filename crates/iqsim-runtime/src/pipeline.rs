@@ -29,7 +29,8 @@ mod schedule;
 pub(crate) use control::Control;
 use schedule::Trace;
 pub use schedule::{
-    BlockMetrics, OutputBlock, Pacer, RequiredSink, Scheduler, Telemetry, Unpaced, WallClock,
+    BlockMetrics, DevicePaced, OutputBlock, Pacer, RequiredSink, Scheduler, Telemetry, Unpaced,
+    WallClock,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

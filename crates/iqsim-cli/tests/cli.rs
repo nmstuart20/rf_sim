@@ -25,7 +25,15 @@ fn version_flags_report_the_package_version() {
         let output = sim(&[flag]);
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
-        let expected = if cfg!(feature = "cuda") {
+        let expected = if cfg!(all(feature = "cuda", feature = "uhd")) {
+            concat!(
+                "sim ",
+                env!("CARGO_PKG_VERSION"),
+                " (features: cuda, uhd)\n"
+            )
+        } else if cfg!(feature = "uhd") {
+            concat!("sim ", env!("CARGO_PKG_VERSION"), " (features: uhd)\n")
+        } else if cfg!(feature = "cuda") {
             concat!("sim ", env!("CARGO_PKG_VERSION"), " (features: cuda)\n")
         } else {
             concat!("sim ", env!("CARGO_PKG_VERSION"), "\n")

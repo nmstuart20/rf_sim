@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod backend;
+mod hil;
 
 use std::env;
 use std::ffi::OsString;
@@ -33,6 +34,15 @@ Commands:
     [--control ENDPOINT [--telemetry ENDPOINT]]  Wait for a native Start command
   run --realtime <FILE> --out <DIR>      Pace output on the wall clock with hard deadlines
     [--control ENDPOINT [--telemetry ENDPOINT]]  Wait for a native Start command
+  run --hil <FILE> --out <DIR>           Transmit the scenario's [[hil.tx]] antenna ports on
+    [--control ENDPOINT [--telemetry ENDPOINT]]  radios (UHD), paced by the radios; other
+                                         outputs as usual (needs a `uhd` build: sim-uhd)
+  hil probe [--json]                     Show the build's UHD support and the radios found
+  calibrate --model <M> --serial <S>     Step frequency and gain transmitting a CW tone,
+    --frequencies <F,..|A:B:STEP>        read the measured dBm from stdin and write (or
+    --gains <G,..|A:B:STEP> --out <FILE> update) the radio's calibration table
+    [--channel N] [--antenna A] [--args UHD_ARGS] [--backoff 10dB]
+    [--tone-offset 100kHz] [--rate 1MS/s] [--instrument TEXT] [--yes]
   replay <MANIFEST>                      Verify a run's inputs, re-render it and compare
     [--library-bundle <DIR>]             Take library items only from DIR (e.g. the run's
                                          run/library), verified against the manifest
@@ -77,7 +87,8 @@ Options:
 
 Exit status: 0 success (warnings allowed), 1 lint, dry-run, run, replay or receive
              failure, 2 usage error,
-             3 producer underrun, 4 required delivery timeout or required sink failure.";
+             3 producer underrun or radio underflow, 4 required delivery timeout,
+             required sink failure or radio failure.";
 
 /// Takes `--realtime` or `--offline` out of `args` (at most one).
 fn take_pacing(args: &mut Vec<OsString>) -> Result<Option<bool>, String> {
@@ -429,6 +440,17 @@ fn bench(mut args: Vec<OsString>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// How `sim run` paces the pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pacing {
+    /// As fast as possible.
+    Offline,
+    /// The wall clock.
+    Realtime,
+    /// The radios' backpressure.
+    Hil,
+}
+
 /// Record a scenario using the selected pacer.
 fn run(mut args: Vec<OsString>) -> ExitCode {
     let options = match take_run_options(&mut args, "run") {
@@ -443,11 +465,17 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
-        if a == "--offline" || a == "--realtime" {
+        if a == "--offline" || a == "--realtime" || a == "--hil" {
             if run.is_some() {
                 return usage_error("run: choose exactly one pacing mode");
             }
-            run = Some(a == "--realtime");
+            run = Some(if a == "--hil" {
+                Pacing::Hil
+            } else if a == "--realtime" {
+                Pacing::Realtime
+            } else {
+                Pacing::Offline
+            });
         } else if a == "--control" || a == "--telemetry" {
             let Some(address) = args.get(i + 1).and_then(|x| x.to_str()) else {
                 return usage_error("run: missing endpoint");
@@ -475,7 +503,15 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
         i += 1;
     }
     let Some(run) = run else {
-        return usage_error("run: choose --offline or --realtime");
+        return usage_error("run: choose --offline, --realtime or --hil");
+    };
+    let radios = if run == Pacing::Hil {
+        match hil::uhd_opener() {
+            Ok(o) => Some(o),
+            Err(e) => return usage_error(&format!("run --hil: {e}")),
+        }
+    } else {
+        None
     };
     let (Some(file), Some(out)) = (file, out) else {
         return usage_error("run: needs a scenario <FILE> and --out <DIR>");
@@ -483,7 +519,8 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
     if telemetry.is_some() && control.is_none() {
         return usage_error("run: --telemetry requires --control");
     }
-    let prepared = match iqsim_runtime::prepare_run(file.as_ref(), options, run) {
+    let prepared = match iqsim_runtime::prepare_run(file.as_ref(), options, run != Pacing::Offline)
+    {
         Ok(p) => p,
         Err(e) => {
             eprintln!("sim run: {e}");
@@ -499,9 +536,17 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        prepared.record(out.as_ref(), Some(&mut service))
+        match radios {
+            Some((opener, version)) => {
+                hil::record(prepared, out.as_ref(), Some(&mut service), opener, version)
+            }
+            None => prepared.record(out.as_ref(), Some(&mut service)),
+        }
     } else {
-        prepared.record(out.as_ref(), None)
+        match radios {
+            Some((opener, version)) => hil::record(prepared, out.as_ref(), None, opener, version),
+            None => prepared.record(out.as_ref(), None),
+        }
     };
     match result {
         Ok(m) => {
@@ -529,9 +574,11 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
             }
             eprintln!("sim run: error: {e}");
             match e {
-                iqsim_runtime::RunError::Underrun { .. } => ExitCode::from(3),
+                iqsim_runtime::RunError::Underrun { .. }
+                | iqsim_runtime::RunError::DeviceUnderflow { .. } => ExitCode::from(3),
                 iqsim_runtime::RunError::DeliveryTimeout { .. }
-                | iqsim_runtime::RunError::Sink { .. } => ExitCode::from(4),
+                | iqsim_runtime::RunError::Sink { .. }
+                | iqsim_runtime::RunError::Hardware { .. } => ExitCode::from(4),
                 _ => ExitCode::FAILURE,
             }
         }
@@ -644,6 +691,8 @@ fn bundle(mut args: Vec<OsString>) -> ExitCode {
 const FEATURES: &[&str] = &[
     #[cfg(feature = "cuda")]
     "cuda",
+    #[cfg(feature = "uhd")]
+    "uhd",
 ];
 
 /// Library roots searched for scenario templates: `--library` directories in order,
@@ -1100,6 +1149,8 @@ fn main() -> ExitCode {
         [command, rest @ ..] if command == "receive" => return receive(rest.to_vec()),
         [command, rest @ ..] if command == "bridge" => return bridge(rest.to_vec()),
         [command, rest @ ..] if command == "bench" => return bench(rest.to_vec()),
+        [command, sub, rest @ ..] if command == "hil" && sub == "probe" => return hil::probe(rest),
+        [command, rest @ ..] if command == "calibrate" => return hil::calibrate(rest),
         [command, rest @ ..] if command == "backend" => {
             return match backend::info(rest) {
                 Ok(text) => {

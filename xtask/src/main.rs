@@ -30,8 +30,8 @@ Commands:
                       throughput report (skips without nvcc; the tests skip without a
                       GPU). IQSIM_GPU_CASES sets the random work-list count (3000)
   package [--no-rpm]  Release build, then a tarball, an RPM (Linux with rpmbuild) and
-    [--cuda]          SHA256SUMS in <target>/package (docs/install.md); --cuda also
-                      builds and ships bin/sim-cuda, the CUDA build (needs nvcc)
+    [--cuda] [--uhd]  SHA256SUMS in <target>/package (docs/install.md); --cuda also
+                      adds bin/sim-cuda (needs nvcc), --uhd adds bin/sim-uhd (UHD 4.6.0.0)
   vendor [DIR]        cargo vendor every locked crate into DIR (default vendor/) for
                       an air-gapped build (.cargo/vendored.toml)
   container-test      Build the RPM offline in a RHEL 9-compatible container, install
@@ -98,6 +98,24 @@ fn ci() -> TaskResult {
             .args(["doc", "--workspace", "--no-deps", "--offline", "--locked"])
             .env("RUSTDOCFLAGS", "-D warnings"),
     )?;
+    if Command::new("pkg-config")
+        .args(["--exact-version=4.6.0.0", "uhd"])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        run(
+            "check the pinned UHD build",
+            cargo().args([
+                "check",
+                "--locked",
+                "--offline",
+                "-p",
+                "iqsim-cli",
+                "--features",
+                "uhd",
+            ]),
+        )?;
+    }
     header("deps")?;
     deps()
 }
@@ -193,8 +211,12 @@ fn deps() -> TaskResult {
     reject_dependencies(
         "iqsim-cli (default features)",
         &output,
-        &["iqsim-render-cuda"],
+        &["iqsim-render-cuda", "uhd-sys"],
     )?;
+    let output = tree(&["-p", "iqsim-cli", "--features", "uhd"])?;
+    if !package_names(&output).any(|n| n == "uhd-sys") {
+        return Err(io::Error::other("the uhd build needs uhd-sys").into());
+    }
     let output = tree(&["-p", "iqsim-cli", "--features", "cuda"])?;
     if !package_names(&output).any(|n| n == "iqsim-render-cuda") {
         return Err(

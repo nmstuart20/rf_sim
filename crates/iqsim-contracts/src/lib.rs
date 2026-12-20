@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod control;
+pub mod hil;
 pub mod iqframe;
 pub mod manifest;
 pub mod vita49;

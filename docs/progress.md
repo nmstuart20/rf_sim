@@ -2,12 +2,12 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after the prompt 23 review, 2026-12-20)
+## Current state (after prompt 24, 2026-12-20)
 
 - **End to end:** `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
-- **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 12, manifest schema 3, truth schema 5, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
+- **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 13, manifest schema 3, truth schema 5, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
 - **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The 4× T1000 target host has not been available. All target-host measurements are still to do.
-- **Next:** prompt 24 (SDR TX through uhd-rs). Prompt 23 (propagation, 23a–23l) is complete with the permitted ITM deferral. See the [requirements mapping](history/prompt-23l.md#original-prompt-23-coverage).
+- **Next:** prompt 25 (SDR RX injection). Prompt 24 passed a B205mini USB 3 smoke test with EPEL UHD 4.6.0.0. Prompt 23 (propagation, 23a–23l) is complete with the permitted ITM deferral. See the [requirements mapping](history/prompt-23l.md#original-prompt-23-coverage).
 
 ## Prompt summaries
 
@@ -79,6 +79,10 @@ Each item says what exists and where, then the deviations or decisions that stil
   Emission-boundary cuts on both rays and in free-space `fit_path` use the same inverse retarded-emission search as epoch filtering (§15.6). Free-space CW uses the group-delayed clock. Per-epoch observations cover only the epoch's active span. The stream owner merges a link's epochs into one disjoint timeline and counts a block once (§26.10). Untracked `__pycache__`; test scratch dirs no longer collide.
   No golden, dependency, schema or version changes. CI passes apart from the known quickstart flake (870 passed, 8 ignored; the previous commit fails it the same way). `gpu-test` passed on both dev GPUs.
 
+- **24, open-loop SDR TX** ([history](history/prompt-24.md)). Resolver 13 maps antenna ports to B205mini and X410 radios. `sim-uhd run --hil` uses timed UHD backpressure, calibrated gain, path losses and strict underflow handling (§27). Replay verifies table assets without radio access.
+  `sim-uhd hil probe`, `sim-uhd calibrate`, [conducted validation](hil.md) and [offline kit](install.md#uhd-46-offline-kit). The optional uhd-sys 0.1.4 bindings (MIT OR Apache-2.0, 35 transitive build/platform packages) expose TX async events missing from the safe wrapper and avoid handwritten ABI declarations. No internal edge or golden changes.
+  CI and both GPU suites passed. Real B205mini accepted timed 1 MS/s, rejected coercion and reported the induced underflow. The digital reference port decoded all three squawks.
+
 ## Decisions in force
 
 Cross-cutting choices that later work could easily break. The contracts hold the details.
@@ -89,7 +93,7 @@ Cross-cutting choices that later work could easily break. The contracts hold the
 - **Determinism exceptions are declared**, never implicit: CPU and GPU assignments never change output (prompt 21), and telemetry and wall-clock data stay out of canonical hashes (prompt 14).
 - **Strict delivery:** every ZMQ connection must announce itself with READY. A silent reconnect fails the run (prompt 15).
 - **Look-back:** transmitters extrapolate 1 s before their span. Receivers do not (prompt 9).
-- **Packaging:** one `iqsim` RPM and tarball carries `sim` (no CUDA) and, with `--cuda`, `sim-cuda` (prompt 20).
+- **Packaging:** one `iqsim` RPM and tarball carries `sim` (no CUDA) and, with `--cuda`, `sim-cuda` (prompt 20). `--uhd` adds `sim-uhd` to the same RPM with separately installed EPEL UHD 4.6.0.0 and matching images (24).
 - **Licenses:** libzmq 4.3.4 LGPL-3.0 with the static-linking exception is accepted (user, after prompt 19).
 - **Terrain:** tiles are read into owned buffers and re-hashed on every load. No mmap (prompt 22). LOS uses the bilinear profile (prompt 23b). Propagation samples terrain only by full queries on an absolute 10 ms grid, with a full corridor search at each (user decisions, prompt 23h).
 - **Lookahead and commands:** commands are admitted at C. Already reserved jobs keep their scene. The engine refreshes unprocessed receptions with the revised link model (prompt 16).
@@ -146,6 +150,7 @@ Questions that need a decision from the user or a later prompt. Each item names 
 
 Declared approximations and gaps that are not bugs. Fix one only when a prompt asks for it.
 
+- **HIL TX:** X410 host limits are planning estimates. Physical multi-radio timing, X410 throughput, DUT power and second-SDR reply capture remain unverified. The example calibration is synthetic (24).
 - **Rates and ranges:** `SampleRate` ≤ 1 GS/s; seeds ≤ 2⁶³−1 (TOML); no polar UPS; geoid grids are held in memory as u16 (EGM2008 1′ is 466 MB).
 - **Trajectories:** wind is constant and horizontal; ground vehicles cannot stop (derived attitude needs ≥ 0.1 m/s); tracks are inline only (no track file asset).
 - **Antennas:** blockage is a hard step with no diffraction around the airframe; velocity aberration is not modelled; patterns are built at the emitter carrier.

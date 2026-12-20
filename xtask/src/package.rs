@@ -51,6 +51,7 @@ const FORBIDDEN_LIB_FRAGMENTS: &[&str] = &["cuda", "nvidia", "nvrtc", "cublas", 
 /// Documentation shipped in `share/doc/iqsim`.
 const DOCS: &[(&str, &str)] = &[
     ("README.md", "README.md"),
+    ("docs/hil.md", "hil.md"),
     ("docs/install.md", "install.md"),
     ("docs/quickstart.md", "quickstart.md"),
     ("docs/transport.md", "transport.md"),
@@ -179,6 +180,9 @@ fn shipped_crates(
     ]);
     if flavor.cuda {
         tree.args(["--features", "cuda"]);
+    }
+    if flavor.uhd {
+        tree.args(["--features", "uhd"]);
     }
     let text = output(&mut tree)?;
     let mut found = BTreeMap::new();
@@ -329,6 +333,20 @@ fn third_party(stage: &Path, target: &str, flavor: Flavor) -> TaskResult {
             .ok_or_else(|| err(format!("no source directory for {name} {version}")))?;
         let dest = licenses.join(format!("{name}-{version}"));
         let mut files = copy_licenses(dir, &dest)?;
+        // uhd-sys declares MIT OR Apache-2.0 but omits both texts. Select
+        // Apache-2.0 and ship the standard text from the vendored serde crate.
+        if name == "uhd-sys" && files.is_empty() && license == "MIT OR Apache-2.0" {
+            let (serde_dir, _) = dirs
+                .iter()
+                .find(|((n, _), _)| n == "serde")
+                .map(|(_, d)| d)
+                .ok_or_else(|| err("missing Apache-2.0 text"))?;
+            copy_file(
+                &serde_dir.join("LICENSE-APACHE"),
+                &dest.join("LICENSE-APACHE"),
+            )?;
+            files.push("LICENSE-APACHE".to_owned());
+        }
         if files.is_empty()
             && let Some((_, from)) = LICENSE_FROM.iter().find(|(c, _)| c == name)
         {
@@ -484,11 +502,74 @@ fn check_version(stage: &Path, name: &str, expected: &str) -> TaskResult {
     Ok(())
 }
 
+/// Check an offline image kit against the EPEL 4.6.0.0 downloader manifest.
+fn check_images(dir: &Path) -> TaskResult {
+    let inventory: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("inventory.json"))?)?;
+    for (target, revision, file) in [
+        ("b2xx_common_fw_default", "uhd-7f7d016", "usrp_b200_fw.hex"),
+        (
+            "b2xx_b205mini_fpga_default",
+            "uhd-92c09f7",
+            "usrp_b205mini_fpga.bin",
+        ),
+        (
+            "x4xx_x410_fpga_default",
+            "uhd-e547a6b",
+            "usrp_x410_fpga_CG_400.bit",
+        ),
+        (
+            "x4xx_x410_fpga_default",
+            "uhd-e547a6b",
+            "usrp_x410_fpga_CG_400.dts",
+        ),
+    ] {
+        if inventory[target]["repo_hash"] != revision
+            || !dir
+                .join(file)
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return Err(err(format!(
+                "UHD_IMAGES_DIR needs {file} from {target} ({revision})"
+            )));
+        }
+    }
+    println!(
+        "verified UHD 4.6.0.0 image inventory and required files in {}",
+        dir.display()
+    );
+    Ok(())
+}
+
 /// Runs the staged binaries the way installed ones are run, and checks the result.
 fn check_stage(stage: &Path, version: &str, flavor: Flavor) -> TaskResult {
     let sim = stage.join("bin/sim");
     // `sim` is always the default build: no CUDA, whatever else the package holds.
     check_version(stage, "sim", &format!("sim {version}"))?;
+    if flavor.uhd {
+        check_version(stage, SIM_UHD, &format!("sim {version} (features: uhd)"))?;
+        let bin = stage.join("bin").join(SIM_UHD);
+        let mut libs = needed_libs(&bin)?.ok_or_else(|| err("cannot check sim-uhd libraries"))?;
+        let index = libs
+            .iter()
+            .position(|l| l == "libuhd.so.4.6.0")
+            .ok_or_else(|| err(format!("expected libuhd.so.4.6.0 in {libs:?}")))?;
+        libs.remove(index);
+        check_libs(&libs)?;
+        if let Some(dir) = env::var_os("UHD_IMAGES_DIR") {
+            check_images(Path::new(&dir))?;
+        } else {
+            println!(
+                "UHD_IMAGES_DIR unset, verify the separate image kit before deployment (install.md)"
+            );
+        }
+        let probe = output(Command::new(bin).args(["hil", "probe", "--json"]))?;
+        let report: serde_json::Value = serde_json::from_str(&probe)?;
+        if report["uhd_version"] != "4.6.0.0" {
+            return Err(err(format!("unexpected UHD runtime: {probe}")));
+        }
+    }
     if flavor.cuda {
         check_version(stage, SIM_CUDA, &format!("sim {version} (features: cuda)"))?;
         let cuda = stage.join("bin").join(SIM_CUDA);
@@ -638,6 +719,7 @@ const CUDA_FATBIN: &str = "share/iqsim/cuda/iqsim.fatbin";
 
 /// Name of the CUDA-enabled binary beside `sim` (one package carries both; user
 /// decision, prompt 20).
+const SIM_UHD: &str = "sim-uhd";
 const SIM_CUDA: &str = "sim-cuda";
 
 /// What the package holds besides the default `sim`.
@@ -646,6 +728,7 @@ struct Flavor {
     /// Also `bin/sim-cuda`, built with `--features cuda` (the CUDA backend, loaded at
     /// run time).
     cuda: bool,
+    uhd: bool,
 }
 
 /// Stages the install tree into `stage`: `bin/sim` from `binary` and, when given,
@@ -654,18 +737,23 @@ fn stage_tree(
     stage: &Path,
     binary: &Path,
     cuda_binary: Option<&Path>,
+    uhd_binary: Option<&Path>,
     target: &str,
     rustc: &str,
     mtime: u64,
 ) -> TaskResult {
     let flavor = Flavor {
         cuda: cuda_binary.is_some(),
+        uhd: uhd_binary.is_some(),
     };
     let root = workspace_root();
     if stage.exists() {
         fs::remove_dir_all(stage)?;
     }
     copy_file(binary, &stage.join("bin/sim"))?;
+    if let Some(uhd) = uhd_binary {
+        copy_file(uhd, &stage.join("bin").join(SIM_UHD))?;
+    }
     if let Some(cuda) = cuda_binary {
         copy_file(cuda, &stage.join("bin").join(SIM_CUDA))?;
     }
@@ -712,6 +800,9 @@ fn stage_tree(
         sha256_file(&root.join("Cargo.lock"))?,
         sha256_file(binary)?,
     );
+    if let Some(uhd) = uhd_binary {
+        info.push_str(&format!("sim-uhd sha256: {}\nfeature: uhd (build with uhd-devel, clang-libs and pkgconf)\nruntime: EPEL UHD 4.6.0.0, libuhd.so.4.6.0, matching images (B205mini firmware 7f7d016 and FPGA 92c09f7, X410 FPGA e547a6b). See install.md.\n",sha256_file(uhd)?));
+    }
     if let Some(cuda) = cuda_binary {
         info.push_str(&format!("sim-cuda sha256: {}\n", sha256_file(cuda)?));
         let build = cuda_build_info(cuda)?;
@@ -791,7 +882,9 @@ fn rpm(
             .arg("--define")
             .arg(format!("iqsim_tarball {tarball_name}"))
             .arg("--define")
-            .arg(format!("iqsim_cuda {}", u8::from(flavor.cuda))),
+            .arg(format!("iqsim_cuda {}", u8::from(flavor.cuda)))
+            .arg("--define")
+            .arg(format!("iqsim_uhd {}", u8::from(flavor.uhd))),
     )?;
     let mut rpms = Vec::new();
     for arch in fs::read_dir(topdir.join("RPMS"))? {
@@ -821,11 +914,15 @@ enum RpmMode {
 
 pub fn package(args: &[std::ffi::OsString]) -> TaskResult {
     let mut mode = RpmMode::Auto;
-    let mut flavor = Flavor { cuda: false };
+    let mut flavor = Flavor {
+        cuda: false,
+        uhd: false,
+    };
     for a in args {
         match a.to_str() {
             Some("--no-rpm") => mode = RpmMode::Skip,
             Some("--cuda") => flavor.cuda = true,
+            Some("--uhd") => flavor.uhd = true,
             _ => {
                 return Err(err(format!(
                     "package: unknown argument {}",
@@ -873,6 +970,14 @@ pub fn package(args: &[std::ffi::OsString]) -> TaskResult {
         // package itself needs only the driver, at run time.
         build_sim(&["--features", "cuda"], &cuda_binary)?;
     }
+    let uhd_binary = built.join(SIM_UHD);
+    if flavor.uhd {
+        run(
+            "UHD development package 4.6.0.0",
+            Command::new("pkg-config").args(["--exact-version=4.6.0.0", "uhd"]),
+        )?;
+        build_sim(&["--features", "uhd"], &uhd_binary)?;
+    }
     let stage_name = format!("iqsim-{version}-{target}");
     let stage = out.join(&stage_name);
     let mtime = source_date_epoch();
@@ -881,6 +986,7 @@ pub fn package(args: &[std::ffi::OsString]) -> TaskResult {
         &stage,
         &binary,
         flavor.cuda.then_some(cuda_binary.as_path()),
+        flavor.uhd.then_some(uhd_binary.as_path()),
         &target,
         &rustc,
         mtime,

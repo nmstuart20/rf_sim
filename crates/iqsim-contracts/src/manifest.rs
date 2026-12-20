@@ -539,16 +539,21 @@ pub struct RunManifest {
     pub exports: Vec<ExportRecord>,
     /// Diagnostic backend setup (not hashed).
     pub backend: BackendRecord,
+    /// The radios a hardware-in-the-loop run drove and what they negotiated (not
+    /// hashed; contracts §27). Omitted for runs without hardware.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hil: Option<crate::hil::HilRecord>,
     /// Wall-clock measurements (not hashed).
     pub nondeterministic: NondeterministicRecord,
 }
 
 impl RunManifest {
-    /// The manifest without `backend` and `nondeterministic`, as JSON.
+    /// The manifest without `backend`, `hil` and `nondeterministic`, as JSON.
     pub fn deterministic_view(&self) -> Value {
         let mut v = serde_json::to_value(self).expect("a manifest serializes");
         if let Value::Object(map) = &mut v {
             map.remove("backend");
+            map.remove("hil");
             map.remove("nondeterministic");
         }
         v

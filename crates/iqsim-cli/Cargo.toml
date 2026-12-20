@@ -15,6 +15,9 @@ path = "src/main.rs"
 # need no CUDA toolkit or driver. The backend loads the driver at run time and falls
 # back to the CPU backend when none is found.
 cuda = ["dep:iqsim-render-cuda", "iqsim-render-cuda/cuda"]
+# Real radios through libuhd (prompt 24): `sim run --hil`, `sim calibrate`. Off by
+# default; the package builds it as `sim-uhd`, linked against UHD 4.6.0.0 (EPEL).
+uhd = ["iqsim-hil/uhd"]
 
 [dependencies]
 iqsim-render-cuda = { workspace = true, optional = true }
@@ -29,6 +32,7 @@ hex.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+sha2.workspace = true
 zmq.workspace = true
 iqsim-testkit.workspace = true
 iqsim-terrain.workspace = true

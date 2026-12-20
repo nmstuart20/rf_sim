@@ -15,6 +15,12 @@
 
 %{!?iqsim_cuda:%global iqsim_cuda 0}
 
+%{!?iqsim_uhd:%global iqsim_uhd 0}
+%if %{iqsim_uhd}
+# Only the optional sim-uhd executable needs the separately staged EPEL runtime.
+%global __requires_exclude ^libuhd
+%endif
+
 Name:           iqsim
 Version:        %{iqsim_version}
 Release:        1%{?dist}
@@ -54,6 +60,9 @@ cp -a bin share %{buildroot}%{_prefix}/
 
 %files
 %{_bindir}/sim
+%if %{iqsim_uhd}
+%{_bindir}/sim-uhd
+%endif
 %if %{iqsim_cuda}
 %{_bindir}/sim-cuda
 %endif

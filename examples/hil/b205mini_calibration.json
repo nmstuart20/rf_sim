@@ -1,0 +1,20 @@
+{
+  "format": "iqsim-tx-calibration/1",
+  "model": "b205mini",
+  "serial": "EXAMPLE0",
+  "instrument": "example values only: replace with `sim calibrate` output for your unit",
+  "backoff_db": 10.0,
+  "tone_offset_hz": 100000.0,
+  "channels": [
+    {
+      "channel": 0,
+      "antenna": "TX/RX",
+      "frequencies_hz": [900000000.0, 930000000.0],
+      "gains_db": [0.0, 30.0, 60.0, 89.0],
+      "full_scale_dbm": [
+        [-62.0, -32.0, -2.0, 9.0],
+        [-62.5, -32.5, -2.5, 8.5]
+      ]
+    }
+  ]
+}

@@ -27,7 +27,7 @@ share/licenses/iqsim/                   THIRD-PARTY.md and every bundled crate's
 
 `sim` finds the starter library at `<bin>/../share/iqsim/library`, so `sim new --template …` works from the RPM and from an unpacked tarball alike. `BUILD-INFO.txt` records the target, compiler, git commit, `Cargo.lock` hash and the binary's SHA-256.
 
-The default build needs no CUDA toolkit or driver. The CUDA backend sits behind the `cuda` cargo feature, which is off by default. Packaging fails if any binary, the CUDA one included, links a CUDA, NVIDIA or UHD library. A release built with `--cuda` carries a second binary, `sim-cuda`, in the same package; see [GPU rendering with sim-cuda](#gpu-rendering-with-sim-cuda).
+The default build needs no CUDA toolkit or driver. The CUDA backend sits behind the `cuda` cargo feature, which is off by default. Packaging rejects links to CUDA or NVIDIA libraries in every binary. Only sim-uhd may link UHD. A release built with `--cuda` carries a second binary, `sim-cuda`, in the same package; see [GPU rendering with sim-cuda](#gpu-rendering-with-sim-cuda).
 
 ## Runtime prerequisites
 
@@ -153,7 +153,7 @@ Only then does it write the archives. The tarball is deterministic: entries are 
 | `ar` | `binutils` | static libzmq archive; `readelf` for the package check |
 | `rpmbuild`, `gzip` | `rpm-build`, `gzip` | `cargo xtask package` |
 
-No cmake, autotools, pkg-config or libsodium is needed, and no build script downloads anything. `package --cuda` also needs the CUDA 13.x toolkit's `nvcc` (`cuda-nvcc-13-x` from NVIDIA's RHEL 9 repository, or the runfile installer), at build time only. The vendored crates already include cudarc and libloading. HIL (prompt 24) adds the UHD runtime and device images.
+The default build needs no cmake, autotools, pkg-config or libsodium, and no build script downloads anything. `package --cuda` also needs the CUDA 13.x toolkit's `nvcc` (`cuda-nvcc-13-x` from NVIDIA's RHEL 9 repository, or the runfile installer), at build time only. The vendored crates already include cudarc and libloading. HIL (prompt 24) adds the UHD runtime and device images.
 
 ## Building from source without network access
 
@@ -213,3 +213,29 @@ If podman is available, `cargo xtask container-test` exercises the whole air-gap
 - the quickstart passes with `SIM=sim-cuda`.
 
 It runs `cargo xtask vendor` first if `vendor/` is missing or lacks a crate in `Cargo.lock`, and builds for the podman machine's architecture. On a small podman machine, pass `--jobs 2` to limit build memory. When podman is not usable, the command prints a message and exits successfully.
+
+## UHD 4.6 offline kit
+
+The optional `--uhd` package flag adds `sim-uhd` to the same RPM and tarball. It can be combined with `--cuda`. The three binaries have separate build identities. Use the same binary for replay. The RPM deliberately excludes libuhd from automatic requirements so CPU and CUDA users can install it without a radio stack.
+
+On the connected RHEL 9 staging machine collect signed EPEL `uhd-4.6.0.0-4.el9` and `uhd-devel` of the same release, dependency RPMs, `pkgconf-pkg-config`, `clang-libs` (libclang for bindgen) and the usual build prerequisites. Only the runtime RPM and its dependencies are needed on a playback host. Include the vendored crates for the locked workspace. Use the EPEL downloader from that release on the connected machine to prepare a separate image kit.
+
+```sh
+mkdir -p images
+/usr/bin/uhd_images_downloader -i "$PWD/images" -t 'b2xx_common_fw_default|b2xx_b205mini_fpga_default|x4xx_x410_fpga_default'
+(cd images && find . -type f -print0 | sort -z | xargs -0 sha256sum) > images.sha256
+```
+
+Transfer the inventory, files and trusted checksums together. On the disconnected builder verify them and select the RPM headers and runtime explicitly if another UHD is installed in /usr/local.
+
+```sh
+(cd images && sha256sum -c ../images.sha256)
+export PKG_CONFIG_PATH=/usr/lib64/pkgconfig LD_LIBRARY_PATH=/usr/lib64
+export UHD_IMAGES_DIR="$PWD/images"
+pkg-config --exact-version=4.6.0.0 uhd
+cargo xtask package --uhd --cuda
+```
+
+The package check requires the exact UHD version, soname `libuhd.so.4.6.0`, and a successful discovery command. No connected radio is required. With `UHD_IMAGES_DIR` set it checks inventory revisions and nonempty firmware and FPGA files for both radios. The pins from the EPEL downloader are B2xx firmware 7f7d016, B205mini FPGA 92c09f7 and X410 FPGA e547a6b (CG_400 bitstream and overlay). With the variable unset the image check is skipped. The separate checksum step verifies actual file bytes.
+
+On the target verify the transferred kit again, install the local runtime RPMs and point `UHD_IMAGES_DIR` to the verified directory. Check the RPM's `/usr/lib/udev/rules.d/10-usrp-uhd.rules` and reconnect USB devices after rule activation. For X410 check the device-side filesystem, MPM and loaded FPGA against [the UHD 4.6 X4xx manual](https://files.ettus.com/manual_archive/v4.6.0.0/html/page_usrp_x4xx.html). Staging the kit does not update a radio. Check `ldd /usr/bin/sim-uhd` and `sim-uhd hil probe --json` before following [the conducted test procedure](hil.md).

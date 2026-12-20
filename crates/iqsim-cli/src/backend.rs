@@ -142,6 +142,8 @@ fn select(
 
 /// Registers the embedded kernels with the runtime's build identity.
 pub fn register_build() {
+    #[cfg(feature = "uhd")]
+    iqsim_runtime::register_uhd_build();
     #[cfg(feature = "cuda")]
     if let Some(info) = iqsim_render_cuda::build_info() {
         let record = iqsim_contracts::CudaBuildRecord {

@@ -112,6 +112,23 @@ pub enum RunError {
     /// The output budget rejects real-time pacing: a shared resource is over its
     /// usable rate (contracts §8). The text holds the rendered diagnostics.
     Budget(String),
+    /// A radio could not be set up as the scenario requires, or failed while
+    /// transmitting (contracts §27): rate or frequency coercion, a level outside the
+    /// tolerance, an unlocked reference, a late start or a failed send.
+    Hardware {
+        /// The radio.
+        device: String,
+        /// What failed.
+        message: String,
+    },
+    /// A radio ran out of samples (UHD underflow): the producer was late. Always a
+    /// hard error (failure class 1, like a wall-clock underrun).
+    DeviceUnderflow {
+        /// The radio.
+        device: String,
+        /// What UHD reported.
+        message: String,
+    },
     /// An output sink failed (a network sink's startup, delivery, acknowledgement or
     /// end-of-stream confirmation; contracts §7).
     Sink {
@@ -143,6 +160,11 @@ impl fmt::Display for RunError {
             ),
             Self::Behavior(e) => write!(f, "behavior failed: {e}"),
             Self::Sink { sink, message } => write!(f, "sink \"{sink}\" failed: {message}"),
+            Self::Hardware { device, message } => write!(f, "radio \"{device}\": {message}"),
+            Self::DeviceUnderflow { device, message } => write!(
+                f,
+                "radio \"{device}\" underflowed: {message} (the pipeline did not keep the radio fed)"
+            ),
             Self::Budget(text) => write!(
                 f,
                 "the output budget rejects real-time pacing (see `sim dry-run --realtime`):\n{}",
@@ -266,19 +288,31 @@ pub fn register_cuda_build(record: CudaBuildRecord) -> Result<(), RunError> {
     }
 }
 
+/// Whether the executable drives radios through libuhd (registered at startup).
+static UHD_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Records that this binary was built with the `uhd` feature, so [`build_identity`]
+/// lists it (contracts §6, §27). The runtime itself has no UHD dependency.
+pub fn register_uhd_build() {
+    UHD_BUILD.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The build identity of this binary (contracts §6).
 pub fn build_identity() -> BuildIdentity {
     let cuda = CUDA_BUILD.get().cloned();
+    let mut features = Vec::new();
+    if cuda.is_some() {
+        features.push("cuda".to_owned());
+    }
+    if UHD_BUILD.load(std::sync::atomic::Ordering::Relaxed) {
+        features.push("uhd".to_owned());
+    }
     BuildIdentity {
         package_version: env!("CARGO_PKG_VERSION").to_owned(),
         rustc: env!("IQSIM_RUSTC_RELEASE").to_owned(),
         target: env!("IQSIM_TARGET").to_owned(),
         profile: env!("IQSIM_PROFILE").to_owned(),
-        features: if cuda.is_some() {
-            vec!["cuda".to_owned()]
-        } else {
-            Vec::new()
-        },
+        features,
         cargo_lock_sha256: sha256_hex(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../Cargo.lock"
@@ -1282,6 +1316,38 @@ pub fn asset_registry(resolved: &ResolvedScenario) -> Result<AssetRegistry, RunE
         )
         .map_err(|e| RunError::Io(e.to_string()))?;
     }
+    if let Some(h) = &resolved.hil {
+        // Calibration and path-loss tables: replay verifies their bytes before
+        // rendering (plan, Validation strategy, "Replay inputs").
+        for d in &h.devices {
+            let meta = json!({"model": d.model.name(), "serial": d.serial});
+            reg.register_digest(
+                AssetKind::CalibrationTable,
+                &format!("hil/{}/calibration", d.name),
+                &d.calibration.path,
+                d.calibration.byte_len,
+                sha(&d.calibration.sha256)?,
+                iqsim_contracts::hil::CALIBRATION_FORMAT,
+                Some(&meta),
+            )
+            .map_err(|e| RunError::Io(e.to_string()))?;
+        }
+        for t in &h.tx {
+            for l in &t.losses {
+                let Some(table) = &l.table else { continue };
+                reg.register_digest(
+                    AssetKind::CalibrationTable,
+                    &format!("hil/{}/{}/{}", t.device, t.channel, l.name),
+                    &table.path,
+                    table.byte_len,
+                    sha(&table.sha256)?,
+                    iqsim_contracts::hil::PATH_LOSS_FORMAT,
+                    None,
+                )
+                .map_err(|e| RunError::Io(e.to_string()))?;
+            }
+        }
+    }
     if let Some(r) = resolved
         .propagation
         .as_ref()
@@ -1525,11 +1591,55 @@ impl PreparedRun {
         &self.warnings
     }
 
-    /// Records the admitted run, optionally under an operator service.
+    /// The scenario's radios and mappings, when it transmits on hardware (§27).
+    pub fn hil_plan(&self) -> Option<&crate::hil::ResolvedHil> {
+        self.plan.resolved.hil.as_ref()
+    }
+
+    /// Records the admitted run, optionally under an operator service. A scenario
+    /// that maps antenna ports to radios is refused: it needs
+    /// [`Self::record_hardware`] (`sim run --hil`), since wall-clock and device pacing
+    /// never mix.
     pub fn record(
         self,
         out: &Path,
         service: Option<&mut dyn iqsim_contracts::control::ControlService>,
+    ) -> Result<RunManifest, RunError> {
+        if let Some(h) = self.hil_plan() {
+            let radios: Vec<&str> = h.devices.iter().map(|d| d.name.as_str()).collect();
+            return Err(RunError::Resolve(ResolveError(format!(
+                "the scenario transmits on radio{} {} ([[hil.tx]]); run it with `sim run --hil` (a build with UHD support, `sim-uhd`)",
+                if radios.len() == 1 { "" } else { "s" },
+                radios.join(", ")
+            ))));
+        }
+        self.record_with(out, service, None)
+    }
+
+    /// Records a hardware-in-the-loop run (contracts §27): the radios' sink, built by
+    /// `factory` from [`Self::hil_plan`], receives every transmitted antenna port and
+    /// paces the pipeline through its blocking sends ([`crate::pipeline::DevicePaced`]).
+    /// The manifest's `run_mode` is `hil` and its `hil` record holds what the radios
+    /// negotiated. Replay needs no hardware: it re-hashes the same streams.
+    pub fn record_hardware(
+        self,
+        out: &Path,
+        service: Option<&mut dyn iqsim_contracts::control::ControlService>,
+        factory: Box<crate::hil::HardwareFactory<'_>>,
+    ) -> Result<RunManifest, RunError> {
+        if self.hil_plan().is_none() {
+            return Err(RunError::Resolve(ResolveError(
+                "`--hil` needs a scenario with [[hil.tx]] mappings".to_owned(),
+            )));
+        }
+        self.record_with(out, service, Some(factory))
+    }
+
+    fn record_with(
+        self,
+        out: &Path,
+        service: Option<&mut dyn iqsim_contracts::control::ControlService>,
+        factory: Option<Box<crate::hil::HardwareFactory<'_>>>,
     ) -> Result<RunManifest, RunError> {
         let start_ms = unix_ms();
         let started = Instant::now();
@@ -1541,7 +1651,10 @@ impl PreparedRun {
             realtime,
             ..
         } = self;
-        let (mode, pacer): (&str, &mut dyn Pacer) = if realtime {
+        let mut device_paced = crate::pipeline::DevicePaced;
+        let (mode, pacer): (&str, &mut dyn Pacer) = if factory.is_some() {
+            ("hil", &mut device_paced)
+        } else if realtime {
             ("realtime", &mut WallClock)
         } else {
             ("offline", &mut Unpaced)
@@ -1559,6 +1672,9 @@ impl PreparedRun {
         fs::create_dir_all(&run_dir).map_err(|e| io_err(&run_dir, e))?;
         write_library(&run_dir, &loaded)?;
         let epoch = (plan.resolved.epoch_unix_seconds, plan.resolved.epoch_nanos);
+        let mut factory = factory;
+        let hil_record: std::sync::Arc<std::sync::Mutex<Option<iqsim_contracts::hil::HilRecord>>> =
+            Default::default();
 
         let (outputs, run, telemetry) = render_all(
             &plan,
@@ -1586,6 +1702,22 @@ impl PreparedRun {
                 }
                 Some(k) if k.kind == "zmq_framed" => {
                     Ok(Box::new(FramedSink::start(k, spec.streams)?) as Box<dyn BlockSink>)
+                }
+                Some(k) if k.kind == "uhd_tx" => {
+                    let (Some(hil), Some(make)) = (plan.resolved.hil.as_ref(), factory.take())
+                    else {
+                        return Err(RunError::Sink {
+                            sink: k.name.clone(),
+                            message: "no radio sink was supplied".to_owned(),
+                        });
+                    };
+                    let sink = make(hil)?;
+                    Ok(Box::new(crate::sinks::RadioSink::new(
+                        hil,
+                        &spec.streams,
+                        sink,
+                        hil_record.clone(),
+                    )?) as Box<dyn BlockSink>)
                 }
                 Some(k) => Ok(Box::new(VitaSink::start(k, spec.streams)?) as Box<dyn BlockSink>),
             },
@@ -1640,6 +1772,7 @@ impl PreparedRun {
                 .map(crate::exports::ExportFile::record)
                 .collect(),
             backend: backend_record(&options, partition.as_ref()),
+            hil: hil_record.lock().map_or(None, |mut r| r.take()),
             nondeterministic: NondeterministicRecord {
                 wall_clock_start_unix_ms: start_ms,
                 wall_clock_end_unix_ms: unix_ms(),
@@ -1760,7 +1893,7 @@ pub(crate) fn prepare_replay(
             m.build, build
         )));
     }
-    if !matches!(m.run_mode.as_str(), "offline" | "realtime") {
+    if !matches!(m.run_mode.as_str(), "offline" | "realtime" | "hil") {
         return Err(RunError::Replay(format!("unknown run mode {}", m.run_mode)));
     }
     let dir = manifest_path.parent().unwrap_or(Path::new("."));
@@ -1977,6 +2110,11 @@ pub(crate) fn render_replay(
                 .map(|m| {
                     let path = match spec.network {
                         None => format!("consumer/{}/{}.sigmf-data", spec.name, m.id),
+                        Some(k) if k.kind == "uhd_tx" => plan
+                            .resolved
+                            .hil
+                            .as_ref()
+                            .map_or_else(String::new, |h| crate::hil::record_path(h, &m.id)),
                         Some(k) => crate::sinks::network_path(k, &m.id),
                     };
                     (

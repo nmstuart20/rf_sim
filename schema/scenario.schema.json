@@ -40,6 +40,10 @@
       "description": "UTC instant of truth time zero.",
       "$ref": "#/$defs/Epoch"
     },
+    "hil": {
+      "description": "Hardware in the loop: radios and which antenna ports they transmit\n(contracts §27). Excluded from nothing: the mapping and calibration identity\nare part of the resolved scenario, but never change IQ bits.",
+      "$ref": "#/$defs/HilSpec"
+    },
     "library": {
       "description": "Where library items are looked up.",
       "$ref": "#/$defs/Library"
@@ -1115,6 +1119,25 @@
       },
       "additionalProperties": false
     },
+    "ConverterSpec": {
+      "description": "An external up-converter: the radio tunes to the IF, the DUT sees RF.",
+      "type": "object",
+      "properties": {
+        "injection": {
+          "description": "`low`: RF = LO + IF (no inversion). `high`: RF = LO − IF (the spectrum is\ninverted, so the sink sends the conjugate).",
+          "$ref": "#/$defs/Injection"
+        },
+        "lo": {
+          "description": "Local-oscillator frequency.",
+          "$ref": "#/$defs/Frequency"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "lo",
+        "injection"
+      ]
+    },
     "DataRate": {
       "description": "A data rate with a unit (b/s, kb/s, Mb/s, Gb/s, B/s, kB/s, MB/s, GB/s), written as a string, e.g. \"1 Gb/s\". Units are case-sensitive.",
       "type": "string",
@@ -1428,6 +1451,134 @@
         "path"
       ]
     },
+    "HilDevice": {
+      "description": "A radio driven through UHD.",
+      "type": "object",
+      "properties": {
+        "args": {
+          "description": "Extra UHD device arguments (`key=value,…`), appended after `serial=…` and\n`master_clock_rate=…`; for example `addr=192.168.10.2` or `num_send_frames=64`.",
+          "type": "string"
+        },
+        "calibration": {
+          "description": "Calibration file (`iqsim-tx-calibration/1`), relative to this file.",
+          "type": "string"
+        },
+        "clock_source": {
+          "description": "10 MHz reference (default `internal`).",
+          "$ref": "#/$defs/ReferenceSource"
+        },
+        "level_tolerance": {
+          "description": "Largest accepted difference between the configured full scale and the level the\ncoerced gain achieves at the DUT (default 0.25 dB).",
+          "$ref": "#/$defs/Gain"
+        },
+        "links": {
+          "description": "Host links connected (X410: QSFP28 ports at 100 GbE; default 1).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "master_clock_rate": {
+          "description": "Master clock rate. Omitted: the model's default, or for the B205mini the rate\nUHD picks for the sample rate (verified exactly before the run starts).",
+          "$ref": "#/$defs/Frequency"
+        },
+        "model": {
+          "description": "Radio model: `b205mini` or `x410`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Unique entity name (shares the namespace of platforms, sinks, …).",
+          "$ref": "#/$defs/Ident"
+        },
+        "resources": {
+          "description": "Host resources the radio's traffic crosses (a USB controller, a NIC).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ident"
+          }
+        },
+        "serial": {
+          "description": "Motherboard serial (selects the device and its calibration).",
+          "type": "string"
+        },
+        "start_delay": {
+          "description": "Lead between the first block reaching the radio and its timed start (default\n500 ms; with an external or GPSDO PPS, rounded up to the next whole second).",
+          "$ref": "#/$defs/Duration"
+        },
+        "time_source": {
+          "description": "PPS time reference (default `internal`).",
+          "$ref": "#/$defs/ReferenceSource"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "model",
+        "serial",
+        "calibration"
+      ]
+    },
+    "HilSpec": {
+      "description": "Hardware in the loop (contracts §27): `[[hil.devices]]` and `[[hil.tx]]`.",
+      "type": "object",
+      "properties": {
+        "devices": {
+          "description": "The radios.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HilDevice"
+          }
+        },
+        "tx": {
+          "description": "Antenna ports transmitted by device channels (SDR TX).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HilTx"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "HilTx": {
+      "description": "One antenna port transmitted on one device channel.",
+      "type": "object",
+      "properties": {
+        "antenna": {
+          "description": "TX antenna port on the radio (default: the model's first, e.g. `TX/RX`).",
+          "type": "string"
+        },
+        "channel": {
+          "description": "Device TX channel (0-based).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "converter": {
+          "description": "An external frequency converter between the radio and the DUT.",
+          "$ref": "#/$defs/ConverterSpec"
+        },
+        "device": {
+          "description": "The radio (`[[hil.devices]]`).",
+          "$ref": "#/$defs/Ident"
+        },
+        "losses": {
+          "description": "Losses from the radio's port to the device under test, in order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PathLossSpec"
+          }
+        },
+        "port": {
+          "description": "The antenna port (`[[antenna_ports]]`) to transmit.",
+          "$ref": "#/$defs/Ident"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "port",
+        "device",
+        "channel"
+      ]
+    },
     "Ident": {
       "description": "An entity name or a reference to one: ASCII letters, digits, '_' and '-'.",
       "type": "string",
@@ -1449,6 +1600,21 @@
       "additionalProperties": false,
       "required": [
         "at"
+      ]
+    },
+    "Injection": {
+      "description": "Converter LO side.",
+      "oneOf": [
+        {
+          "description": "LO below RF.",
+          "type": "string",
+          "const": "low"
+        },
+        {
+          "description": "LO above RF (spectral inversion).",
+          "type": "string",
+          "const": "high"
+        }
       ]
     },
     "InterrogationModeSpec": {
@@ -1668,6 +1834,21 @@
         },
         {
           "type": "string"
+        }
+      ]
+    },
+    "LossSide": {
+      "description": "Where a path element sits relative to a converter.",
+      "oneOf": [
+        {
+          "description": "Between the converter and the DUT (the antenna port's frequency).",
+          "type": "string",
+          "const": "port"
+        },
+        {
+          "description": "Between the radio and the converter (the radio's tuned frequency).",
+          "type": "string",
+          "const": "device"
         }
       ]
     },
@@ -3052,6 +3233,32 @@
       },
       "additionalProperties": false
     },
+    "PathLossSpec": {
+      "description": "A fixed or tabulated loss in the RF path (negative values are gains).",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "Which side of a converter the element sits on, so a table is read at that\nfrequency (default `port`, the antenna port's frequency).",
+          "$ref": "#/$defs/LossSide"
+        },
+        "loss": {
+          "description": "A fixed loss.",
+          "$ref": "#/$defs/Gain"
+        },
+        "name": {
+          "description": "A label for diagnostics and the manifest (cable, matrix, attenuator).",
+          "$ref": "#/$defs/Ident"
+        },
+        "table": {
+          "description": "A loss table (`iqsim-path-loss/1`), relative to this file.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
     "PeriodicSpec": {
       "description": "A periodic emitter's schedule: an emission at `start` and every `interval` after.",
       "type": "object",
@@ -3416,6 +3623,26 @@
         }
       },
       "additionalProperties": false
+    },
+    "ReferenceSource": {
+      "description": "Where a radio takes its 10 MHz or PPS reference.",
+      "oneOf": [
+        {
+          "description": "The radio's own oscillator.",
+          "type": "string",
+          "const": "internal"
+        },
+        {
+          "description": "The rear-panel 10 MHz / PPS inputs (a shared house reference).",
+          "type": "string",
+          "const": "external"
+        },
+        {
+          "description": "A GPS-disciplined oscillator in the radio.",
+          "type": "string",
+          "const": "gpsdo"
+        }
+      ]
     },
     "ReflectionSpec": {
       "description": "One homogeneous surface. Choose at most one of `preset` and `table`.",

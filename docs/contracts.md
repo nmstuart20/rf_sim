@@ -32,6 +32,7 @@ Contents:
 24. Multi-device partitioning and benchmarks
 25. Terrain data
 26. Propagation paths
+27. Open-loop SDR transmission
 
 ---
 
@@ -491,6 +492,8 @@ A versioned document written alongside every run. It is never part of consumer-v
 - For both natural completion and operator stop, commands strictly before final C are processed. Each accepted change at or beyond final C gets one `pending` line in ingress order and stays unapplied. The last record is `end` with block count, final C and exclusive sample indices per active stream. A journal without a success manifest is incomplete.
 - Replay reads verified bytes once, checks framing and record order, then preflights admissions and behavior without rendering. It verifies outcomes, duplicates, pending records, final boundaries and the regenerated log identity. Both passes restore commands at the recorded reservation count using the logged ingress and effective time directly. This also reproduces trajectory revisions used by earlier jobs. Canonical truth gains `control` with one command and ack per unique request. Session identifiers, retry traffic and wall measurements are excluded. The behavior section and Parquet admissions describe the scheduled-entity subset.
 
+- **Since prompt 24 (resolver 13).** Hardware runs use run mode `hil`. The optional resolved mapping and calibration identities participate in deterministic replay. The separate hardware report is excluded (§27). Manifest schema 3 and truth schema 5 remain current.
+
 ## 7. Transport choice, framing and delivery guarantees
 
 Handlers and framing are independent of transport adapters (§9). The adapters are thin, so an alternative transport can be added later without touching handlers.
@@ -565,6 +568,7 @@ This is a design choice to validate with the real consumer and target host, not 
 | `zmq_framed` | per consumer (fan-out copies): one DATA message (72-byte IQSF header frame + payload frame, each with its ZMTP frame header: 2 B up to 255 B, else 9 B) out, and one IQSF ACK message (≈26 B + ZMTP) in, in its own TCP segment |
 | `vita49` | packets as the packetizer cuts them: a new packet at each block's first sample and at each context boundary (a multiple of the context cadence ⌊interval × rate⌋, at least 1), and after samples-per-packet at the sink's MTU (§7); each 20 B VRT + 8 B UDP + 20 B IPv4 + 38 B Ethernet; one 60-byte context packet (`vita49::CONTEXT_PACKET_BYTES`) per context interval the samples touch. IPv4 only (lint rejects an IPv6 endpoint or bind address: the sender binds IPv4) |
 | `zmq_preview` | one PUB message per block to one subscriber (the publisher cannot know about more) |
+| UHD TX | sc16 plus the radio-specific packet estimate in §27. Each mapped port contributes even if it also has a software sink. |
 | device transfers | §24.4: per GPU and stream, raw sums (16 B, two i64, per complex sample per emitter partition, device to host), whole-stream output and LO phases, and sums sent for finalization, on every PCIe link the `[[devices]]` entry names and every resource on its `via` chain; empty on the CPU backend. An undeclared resource or a GPU without a known route produces an unverified warning with the transfer rate |
 
 - **TCP** endpoints (`tcp://`): each message (DATA, preview block) is cut into ⌈len / 1448⌉ segments of its own (MSS = MTU 1500 − IPv4 20 − TCP 32 with timestamps). Nothing guarantees that consecutive messages share a segment (a one-block window cannot), so this is exact without coalescing and an upper bound with it. Each segment adds 90 bytes on the wire (TCP + IP + 38 B Ethernet: preamble/SFD 8, MAC 14, FCS 4, inter-frame gap 12). The receiver acknowledges every second segment of a message (rounded up) with a bare 90-byte segment in the reverse direction. **IPC** (`ipc://`) counts only the ZMTP bytes.
@@ -619,6 +623,8 @@ iqsim-cli = runtime + control + hil + scenario + contracts + io + core (wiring a
 - **iqsim-runtime:** implements the handlers and owns the commit actor, pipeline and replay. It never depends on control or HIL.
 - **iqsim-cli:** wires runtime to adapters.
 - `cargo xtask deps` enforces the forbidden edges.
+
+- **iqsim-hil** implements TX device operations and calibration. The CLI adapts the session to the runtime hardware sink trait. Pure radio data lives in contracts (§27).
 
 ## 10. Proposed tolerances and decisions phase 1 must settle
 
@@ -1303,6 +1309,8 @@ Golden text for `sim lint` and `sim dry-run` (the reference scenario, `examples/
 
 ## 22. Packaging and replay bundles (prompt 19)
 
+Prompt 24 adds an optional third executable, `sim-uhd`. The sole exception to the hardware link ban below is its pinned dependency on `libuhd.so.4.6.0` (§27).
+
 Plan, "Requirements" (Easy installation). Code: `xtask/src/package.rs` (`package`, `vendor`, `container-test`), `xtask/src/tar.rs`, `packaging/`, `iqsim_runtime::bundle`, `sim bundle`, `sim replay --bundle`. Operator guide: `docs/install.md`, `docs/quickstart.md`.
 
 ### 22.1 Install tree and artifacts
@@ -1912,3 +1920,31 @@ There is no ITM implementation, feature, scenario setting or active loss term. U
 - Supply the uniformly spaced unbulged terrain profile (interval count, spacing in metres, heights in metres above a common sea-level datum), both antenna heights above local ground in metres, carrier in MHz, horizontal or vertical polarization, relative permittivity (dimensionless), conductivity in S/m, surface refractivity in N-units, climate and variability mode, with median variability percentiles (50%). Require explicit conversion from ellipsoid heights and explicit environmental inputs. Do not apply the §26.1 curvature correction to the ITM profile.
 - Return finite median basic transmission loss in dB and model status. Convert to excess over the same link's free-space loss by subtraction and floor at zero. To avoid charging diffraction twice, add only `max(0, excess_db − p526_db)` to the existing direct loss. Apply the resulting total once as a voltage factor, interpolating in dB as in §26.7. Preserve separate diagnostics for both components. This changes no path count, timing, phase or topology.
 - A future implementation must pin and record the model revision and inputs for replay, define warning and error handling, and validate the composition against reference cases before activation.
+
+## 27. Open-loop SDR transmission (prompt 24)
+
+### 27.1 Mapping and budget
+
+Each `[[hil.tx]]` maps one existing antenna port to one unique (device, zero-based channel). A port can be mapped once. Radio names and serials are unique. Channels on a device share an exact rational sample rate. The §5.5 tap uses its own B_out, ideal timebase and full scale. All attached sinks use ci16_le. No virtual receiver setting enters the radio configuration or sample conversion.
+
+The capability table in `iqsim_contracts::hil` cites the plan's device specifications. B205mini has one TX channel, 70 MHz–6 GHz tuning, 56 MHz bandwidth, up to 61.44 MS/s and one USB 3 link. X410 has four TX channels, 1 MHz–7.2 GHz, 400 MHz bandwidth, up to 500 MS/s and at most two QSFP28 links. A specified master clock must divide down to the requested rate by an integer. Negotiation always verifies the actual rate.
+
+The X410 planning ceiling is two full-rate channels per 100 GbE link, derived from the plan's dual-link requirement. The B205mini ceiling is 61.44 MS/s. The §8 model adds 16 bytes per 8160 payload bytes on USB or 82 per 7968 on jumbo Ethernet, rounding up partial packets over a second per radio. Each named resource and its upstream route carries the radio total once. Use an aggregate resource for bonded links. Radio link or shared resource overload is an error even under offline lint. Missing capacity is unverified. Lint warns about multiple radios without common clock and PPS sources.
+
+### 27.2 Levels and converters
+
+`iqsim-tx-calibration/1` JSON identifies model and serial and a grid per channel and TX antenna. Grid rows are increasing center frequencies in Hz, columns increasing gain settings in dB. Each row gives strictly increasing dBm at digital full scale (complex CW magnitude 32768 codes). Calibration adds the tone backoff to measured connector power. Interpolate each column linearly in Hz, then solve piecewise linearly for gain. Never extrapolate. Each named path element contributes either a signed loss in dB or a linearly interpolated `iqsim-path-loss/1` table, at port RF by default or device IF. Device full scale equals port full scale plus the sum of losses. At the actual gain, subtract losses and check the DUT residual against `level_tolerance` (default 0.25 dB). These checks use table predictions. Analyzer verification is separate.
+
+Low injection gives IF = RF − LO. High injection gives IF = LO − RF and the adapter conjugates each sc16 pair, saturating the negation of −32768 to 32767. The hash and any simultaneous recording cover the antenna-port bytes before this device-specific conversion.
+
+### 27.3 Pacing and failure
+
+`sim run --hil` requires mappings. Ordinary offline and wall-paced recording refuse a mapped scenario. The CLI opens the matching model and serial through iqsim-hil, checks reference lock on external clocks, rate and requested master clock within 10⁻¹² relative, center within 1 Hz, analog bandwidth covering B_out and calibrated level. All setup precedes delivery. Shared-time radios observe PPS progression and arm zero for the same next edge. On first delivery they use the latest requested start rounded up to a common whole second. Internal time uses each device's own current time plus lead (default 500 ms).
+
+`DevicePaced` supplies no wall epoch or release deadline. The bounded §19 window advances through blocking required delivery. Each radio's first accepted packet has a UHD time spec and starts the burst. Partial sends resume at the first unsent pair. Underflow, including within a packet, aborts with exit 3. Hardware setup errors, stalls, sequence loss, late start and missing burst acknowledgement fail with exit 4. No successful run manifest is issued after failure.
+
+### 27.4 Recording and deployment
+
+The resolved scenario pins mappings, device arguments, timebase, rates, path elements, conversion, levels and planned gain. Calibration and loss files are `calibration_table` assets identified by path, byte count and SHA-256. Replay bundles carry the original bytes. The privileged top-level `hil` report holds the UHD version, start estimate, board and negotiated channel details. It is excluded alongside backend and wall telemetry from deterministic hashes. Output paths are `uhd:<device>/<channel>#<port>`. Replay verifies inputs and hashes digitally without opening devices.
+
+The `uhd` feature uses uhd-sys exclusively in iqsim-hil. Packaging with `--uhd` adds `sim-uhd` to the same tarball and RPM. The default and CUDA builds retain their link checks. The additional executable requires EPEL UHD 4.6.0.0. [Installation](install.md#uhd-46-offline-kit) specifies the separate image inventory and checks. [Conducted validation](hil.md) covers timing, absolute power and reply decoding.

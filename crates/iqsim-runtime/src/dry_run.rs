@@ -1034,7 +1034,7 @@ pub fn lint_advisories(
     len: usize,
     realtime: bool,
 ) -> Result<Vec<Diagnostic>, RunError> {
-    let mut diagnostics = Vec::new();
+    let mut diagnostics = crate::hil::lint_hil(scenario, base);
     if scenario.devices.is_empty() {
         diagnostics.extend(crate::propagation::lint_material(scenario, base));
         diagnostics.extend(iqsim_scenario::advise(scenario, len, realtime));

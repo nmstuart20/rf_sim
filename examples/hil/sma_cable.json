@@ -1,0 +1,6 @@
+{
+  "format": "iqsim-path-loss/1",
+  "description": "example: 1 m SMA cable",
+  "frequencies_hz": [500000000.0, 1500000000.0],
+  "loss_db": [0.3, 0.5]
+}

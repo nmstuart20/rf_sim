@@ -146,7 +146,7 @@ impl<'a> Names<'a> {
                     ),
                 )
                 .with_help(if scope.is_empty() {
-                    "rename one of them: platforms, emitters, receivers, antenna ports, sinks and resources share one namespace".to_owned()
+                    "rename one of them: platforms, emitters, receivers, antenna ports, sinks, resources and radios share one namespace".to_owned()
                 } else {
                     "rename one of them".to_owned()
                 }),
@@ -1751,6 +1751,9 @@ impl Validator {
         for k in &s.sinks {
             names.declare(self, &k.name, "sink", "");
         }
+        for d in s.hil.iter().flat_map(|h| &h.devices) {
+            names.declare(self, &d.name, "radio", "");
+        }
         for r in &s.resources {
             names.declare(self, &r.name, "resource", "");
             if let Some(h) = &r.headroom
@@ -1875,6 +1878,7 @@ impl Validator {
             }
         }
         self.devices(s, &names);
+        self.hil(s, &names);
         for k in &s.sinks {
             let user = format!("sink \"{}\"", k.name.as_str());
             for resource in &k.resources {
@@ -1988,6 +1992,383 @@ impl Validator {
                 {
                     Some(next) => at = next.as_str(),
                     None => break,
+                }
+            }
+        }
+    }
+
+    /// Hardware in the loop (contracts §27): radios, their limits from the built-in
+    /// capability table, and the antenna ports they transmit. Calibration coverage
+    /// needs the files and is checked by the runtime's lint pass.
+    fn hil(&mut self, s: &Scenario, names: &Names<'_>) {
+        use crate::model::{Injection, LossSide, ReferenceSource, ResourceKind, SampleFormatSpec};
+        use iqsim_contracts::hil::RadioModel;
+        let Some(h) = &s.hil else { return };
+        let mut serials = std::collections::BTreeSet::new();
+        let mut models: BTreeMap<&str, RadioModel> = BTreeMap::new();
+        for d in &h.devices {
+            let user = format!("radio \"{}\"", d.name.as_str());
+            let Some(model) = RadioModel::parse(d.model.get_ref()) else {
+                let known: Vec<&str> = RadioModel::ALL.iter().map(|m| m.name()).collect();
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        d.model.span(),
+                        format!("{user}: unknown radio model \"{}\"", d.model.get_ref()),
+                    )
+                    .with_help(format!(
+                        "use one of the supported models: {}",
+                        known.join(", ")
+                    )),
+                );
+                continue;
+            };
+            models.insert(d.name.as_str(), model);
+            let caps = model.caps();
+            if !serials.insert(d.serial.get_ref()) || d.serial.get_ref().contains([',', '=']) {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        d.serial.span(),
+                        format!("{user}: expected a unique device serial without UHD arguments"),
+                    )
+                    .with_help(
+                        "declare each serial once and map multiple channels to the same radio",
+                    ),
+                );
+            }
+            if d.serial.get_ref().trim().is_empty() {
+                self.diagnostics.push(
+                    Diagnostic::new(d.serial.span(), format!("{user}: serial is empty")).with_help(
+                        "copy the motherboard serial from `uhd_find_devices` or `sim hil probe`",
+                    ),
+                );
+            }
+            if let Some(args) = &d.args {
+                for key in ["serial", "master_clock_rate", "type"] {
+                    if args
+                        .get_ref()
+                        .split(',')
+                        .any(|kv| kv.split('=').next().map(str::trim) == Some(key))
+                    {
+                        self.diagnostics.push(
+                            Diagnostic::new(
+                                args.span(),
+                                format!("{user}: args must not set `{key}`"),
+                            )
+                            .with_help("use the radio's `serial`, `master_clock_rate` and `model` fields instead"),
+                        );
+                    }
+                }
+            }
+            for (source, what) in [
+                (d.clock_source, "clock_source"),
+                (d.time_source, "time_source"),
+            ] {
+                if source == ReferenceSource::Gpsdo && !caps.gpsdo {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            d.name.span(),
+                            format!(
+                                "{user}: the {} has no GPSDO, so {what} cannot be `gpsdo`",
+                                model.name()
+                            ),
+                        )
+                        .with_help("use `external` with a shared 10 MHz and PPS, or `internal`"),
+                    );
+                }
+            }
+            if let Some(mcr) = &d.master_clock_rate
+                && !caps.master_clock.allows(mcr.get_ref().as_hz_f64())
+            {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        mcr.span(),
+                        format!(
+                            "{user}: master_clock_rate {} MHz is not available on the {}",
+                            mcr.get_ref().as_hz_f64() / 1e6,
+                            model.name()
+                        ),
+                    )
+                    .with_help(format!("choose {}", caps.master_clock.describe())),
+                );
+            }
+            if let Some(links) = &d.links
+                && !(1..=caps.link.max_links).contains(links.get_ref())
+            {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        links.span(),
+                        format!(
+                            "{user}: links must be 1 to {} (the {} has {} {} link{})",
+                            caps.link.max_links,
+                            model.name(),
+                            caps.link.max_links,
+                            caps.link.kind,
+                            if caps.link.max_links == 1 { "" } else { "s" }
+                        ),
+                    )
+                    .with_help("give the number of host links actually connected"),
+                );
+            }
+            if let Some(delay) = &d.start_delay {
+                let ps = delay.get_ref().get().as_ps();
+                if !(1..=60_000_000_000_000).contains(&ps) {
+                    self.diagnostics.push(
+                        Diagnostic::new(delay.span(), format!("{user}: start_delay must be above 0 and at most 60 s"))
+                            .with_help("the default 500 ms leaves the pipeline time to queue its first blocks before the timed start"),
+                    );
+                }
+            }
+            if let Some(tol) = &d.level_tolerance
+                && !(tol.get_ref().db() > 0.0 && tol.get_ref().db() <= 3.0)
+            {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        tol.span(),
+                        format!("{user}: level_tolerance must be above 0 dB and at most 3 dB"),
+                    )
+                    .with_help("the default 0.25 dB covers the B205mini's 0.25 dB gain step"),
+                );
+            }
+            if d.calibration.get_ref().trim().is_empty() {
+                self.diagnostics.push(
+                    Diagnostic::new(d.calibration.span(), format!("{user}: calibration is empty"))
+                        .with_help("name the file `sim calibrate` wrote for this serial, relative to this scenario"),
+                );
+            }
+            let link_kind = match model {
+                RadioModel::B205mini => ResourceKind::Usb,
+                RadioModel::X410 => ResourceKind::Nic,
+            };
+            for r in &d.resources {
+                if self.reference_ok(names, r, "resource", &user)
+                    && let Some(res) = s.resources.iter().find(|x| x.name.as_str() == r.as_str())
+                    && res.kind != link_kind
+                    && res.kind != ResourceKind::Pcie
+                {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            r.span(),
+                            format!(
+                                "{user}: resource \"{}\" is a {:?} resource, but the {} streams over {}",
+                                r.as_str(),
+                                res.kind,
+                                model.name(),
+                                caps.link.kind
+                            ),
+                        )
+                        .with_help(format!(
+                            "name the host {} the radio is plugged into (or a PCIe root it sits behind)",
+                            if link_kind == ResourceKind::Usb { "USB controller (kind = \"usb\")" } else { "NIC (kind = \"nic\")" }
+                        )),
+                    );
+                }
+            }
+        }
+
+        let mut used: BTreeMap<(&str, u32), Range<usize>> = BTreeMap::new();
+        let mut ports: BTreeMap<&str, Range<usize>> = BTreeMap::new();
+        let mut device_rates: BTreeMap<&str, (u64, u64, Range<usize>)> = BTreeMap::new();
+        for t in &h.tx {
+            let user = format!("hil.tx entry for port \"{}\"", t.port.as_str());
+            let port_ok = self.reference_ok(names, &t.port, "antenna port", &user);
+            if let Some(first) = ports.get(t.port.as_str()) {
+                self.diagnostics.push(
+                    Diagnostic::new(t.port.span(), format!("{user}: the port is already transmitted"))
+                        .with_note(first.clone(), "first mapped here")
+                        .with_help("map each antenna port once; to feed two radios, declare a second antenna port with the same settings"),
+                );
+            } else {
+                ports.insert(t.port.as_str(), t.port.span());
+            }
+            let radio_ok = self.reference_ok(names, &t.device, "radio", &user);
+            for l in &t.losses {
+                if l.loss.is_some() == l.table.is_some() {
+                    self.diagnostics.push(
+                        Diagnostic::new(l.name.span(), format!("{user}: loss \"{}\" needs exactly one of `loss` and `table`", l.name.as_str()))
+                            .with_help("write loss = \"6 dB\" for a fixed element or table = \"cal/cable.json\" for a measured one"),
+                    );
+                }
+                if let Some(path) = &l.table
+                    && path.get_ref().trim().is_empty()
+                {
+                    self.error(
+                        path.span(),
+                        format!(
+                            "{user}: loss \"{}\" has an empty table path",
+                            l.name.as_str()
+                        ),
+                    );
+                }
+                if l.at == LossSide::Device && t.converter.is_none() {
+                    self.diagnostics.push(
+                        Diagnostic::new(l.name.span(), format!("{user}: loss \"{}\" is at the device side, but there is no converter", l.name.as_str()))
+                            .with_help("remove `at = \"device\"`: without a converter both sides are the same frequency"),
+                    );
+                }
+            }
+            let (Some(model), true, true) =
+                (models.get(t.device.as_str()).copied(), port_ok, radio_ok)
+            else {
+                continue;
+            };
+            let caps = model.caps();
+            let Some(port) = s
+                .antenna_ports
+                .iter()
+                .find(|a| a.name.as_str() == t.port.as_str())
+            else {
+                continue;
+            };
+            let channel = *t.channel.get_ref();
+            if channel >= caps.tx_channels {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        t.channel.span(),
+                        format!("{user}: the {} has {} TX channel{}, so channel {channel} does not exist", model.name(), caps.tx_channels, if caps.tx_channels == 1 { "" } else { "s" }),
+                    )
+                    .with_help(format!("use a channel from 0 to {}", caps.tx_channels - 1)),
+                );
+            }
+            if let Some(first) = used.get(&(t.device.as_str(), channel)) {
+                self.diagnostics.push(
+                    Diagnostic::new(t.channel.span(), format!("{user}: channel {channel} of radio \"{}\" is already mapped", t.device.as_str()))
+                        .with_note(first.clone(), "first mapped here")
+                        .with_help("each device channel transmits one antenna port; use another channel or radio"),
+                );
+            } else {
+                used.insert((t.device.as_str(), channel), t.channel.span());
+            }
+            if let Some(a) = &t.antenna
+                && !caps.tx_antennas.contains(&a.get_ref().as_str())
+            {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        a.span(),
+                        format!(
+                            "{user}: the {} has no TX antenna \"{}\"",
+                            model.name(),
+                            a.get_ref()
+                        ),
+                    )
+                    .with_help(format!("use one of: {}", caps.tx_antennas.join(", "))),
+                );
+            }
+            for sink in &port.sinks {
+                if let Some(k) = s.sinks.iter().find(|k| k.name.as_str() == sink.as_str())
+                    && k.format != SampleFormatSpec::Ci16Le
+                {
+                    self.diagnostics.push(
+                        Diagnostic::new(sink.span(), format!("{user}: the port is transmitted as sc16, but its sink \"{}\" asks for cf32_le", sink.as_str()))
+                            .with_help("set format = \"ci16_le\" on that sink (a port has one sample format for every output)"),
+                    );
+                }
+            }
+            // Device (IF) frequency after an optional converter.
+            let port_uhz = port.center_frequency.get_ref().as_micro_hz();
+            let device_uhz = match &t.converter {
+                None => port_uhz,
+                Some(c) => {
+                    let lo = c.lo.get_ref().as_micro_hz();
+                    match c.injection {
+                        Injection::Low => port_uhz - lo,
+                        Injection::High => lo - port_uhz,
+                    }
+                }
+            };
+            let device_hz = device_uhz as f64 / 1e6;
+            if let Some(c) = &t.converter
+                && device_uhz <= 0
+            {
+                self.diagnostics.push(
+                    Diagnostic::new(c.lo.span(), format!("{user}: with this LO and injection the radio frequency would be {} MHz", device_hz / 1e6))
+                        .with_help("low injection needs LO below the port frequency (RF = LO + IF); high injection needs LO above it (RF = LO − IF)"),
+                );
+            } else if device_hz < caps.tune_min_hz || device_hz > caps.tune_max_hz {
+                let span = t
+                    .converter
+                    .as_ref()
+                    .map_or(port.center_frequency.span(), |c| c.lo.span());
+                self.diagnostics.push(
+                    Diagnostic::new(span, format!(
+                        "{user}: the radio would tune to {} MHz, outside the {}'s {} MHz to {} MHz",
+                        device_hz / 1e6, model.name(), caps.tune_min_hz / 1e6, caps.tune_max_hz / 1e6
+                    ))
+                    .with_help("use a radio that covers the frequency, or add a [hil.tx.converter] to translate it"),
+                );
+            }
+            let rate = port.sample_rate.get_ref().get();
+            let rate_hz = rate.num() as f64 / rate.den() as f64;
+            if rate_hz > caps.max_sample_rate {
+                self.diagnostics.push(
+                    Diagnostic::new(port.sample_rate.span(), format!(
+                        "{user}: sample rate {} MS/s exceeds the {}'s {} MS/s",
+                        rate_hz / 1e6, model.name(), caps.max_sample_rate / 1e6
+                    ))
+                    .with_help("lower the antenna port's sample_rate (and bandwidth), or map it to a faster radio"),
+                );
+            }
+            let bw = port.bandwidth.get_ref().as_hz_f64();
+            if bw > caps.max_bandwidth_hz {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        port.bandwidth.span(),
+                        format!(
+                            "{user}: bandwidth {} MHz exceeds the {}'s {} MHz per channel",
+                            bw / 1e6,
+                            model.name(),
+                            caps.max_bandwidth_hz / 1e6
+                        ),
+                    )
+                    .with_help("narrow the antenna port's bandwidth, or map it to a wider radio"),
+                );
+            }
+            let device = h
+                .devices
+                .iter()
+                .find(|d| d.name.as_str() == t.device.as_str());
+            let mcr = device
+                .and_then(|d| d.master_clock_rate.as_ref())
+                .map(|m| m.get_ref().as_micro_hz());
+            let divides = |mcr_uhz: i64| {
+                // MCR / rate = mcr_µHz · den / (10⁶ · num) must be a whole number ≥ 1.
+                let n = u128::try_from(mcr_uhz).unwrap_or(0) * u128::from(rate.den());
+                let d = 1_000_000u128 * u128::from(rate.num());
+                d != 0 && n >= d && n % d == 0
+            };
+            let candidates: Vec<i64> = match (mcr, caps.master_clock) {
+                (Some(m), _) => vec![m],
+                (None, iqsim_contracts::hil::MasterClock::Discrete(list)) => {
+                    list.iter().map(|r| (*r * 1e6) as i64).collect()
+                }
+                (None, _) => Vec::new(),
+            };
+            if !candidates.is_empty() && !candidates.iter().any(|&m| divides(m)) {
+                let span = device
+                    .and_then(|d| d.master_clock_rate.as_ref())
+                    .map_or(port.sample_rate.span(), Spanned::span);
+                self.diagnostics.push(
+                    Diagnostic::new(span, format!(
+                        "{user}: {} MS/s is not a master clock rate divided by a whole number ({})",
+                        rate_hz / 1e6,
+                        candidates.iter().map(|m| format!("{} MHz", *m as f64 / 1e12)).collect::<Vec<_>>().join(", ")
+                    ))
+                    .with_help("choose a sample rate that divides the master clock exactly (the radio would otherwise coerce it), or set master_clock_rate"),
+                );
+            }
+            match device_rates.get(t.device.as_str()) {
+                Some((num, den, first)) if (*num, *den) != (rate.num(), rate.den()) => {
+                    self.diagnostics.push(
+                        Diagnostic::new(port.sample_rate.span(), format!("{user}: every channel of radio \"{}\" streams at one sample rate", t.device.as_str()))
+                            .with_note(first.clone(), "the first port mapped to this radio sets it here")
+                            .with_help("give the ports mapped to one radio the same sample_rate, or use another radio"),
+                    );
+                }
+                Some(_) => {}
+                None => {
+                    device_rates.insert(
+                        t.device.as_str(),
+                        (rate.num(), rate.den(), port.sample_rate.span()),
+                    );
                 }
             }
         }

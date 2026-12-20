@@ -77,6 +77,10 @@ pub struct Scenario {
     /// Editing the file changes its source hash and the manifest hash.
     #[serde(default)]
     pub devices: Vec<Device>,
+    /// Hardware in the loop: radios and which antenna ports they transmit
+    /// (contracts §27). Excluded from nothing: the mapping and calibration identity
+    /// are part of the resolved scenario, but never change IQ bits.
+    pub hil: Option<HilSpec>,
     /// Truth-log settings (privileged output, never consumer-visible).
     #[serde(default)]
     pub truth: TruthSpec,
@@ -1451,4 +1455,157 @@ pub enum ResourceKind {
     Usb,
     /// A PCIe link or root port.
     Pcie,
+}
+
+/// Hardware in the loop (contracts §27): `[[hil.devices]]` and `[[hil.tx]]`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HilSpec {
+    /// The radios.
+    #[serde(default)]
+    pub devices: Vec<HilDevice>,
+    /// Antenna ports transmitted by device channels (SDR TX).
+    #[serde(default)]
+    pub tx: Vec<HilTx>,
+}
+
+/// A radio driven through UHD.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HilDevice {
+    /// Unique entity name (shares the namespace of platforms, sinks, …).
+    pub name: Ident,
+    /// Radio model: `b205mini` or `x410`.
+    #[schemars(with = "String")]
+    pub model: Spanned<String>,
+    /// Motherboard serial (selects the device and its calibration).
+    #[schemars(with = "String")]
+    pub serial: Spanned<String>,
+    /// Extra UHD device arguments (`key=value,…`), appended after `serial=…` and
+    /// `master_clock_rate=…`; for example `addr=192.168.10.2` or `num_send_frames=64`.
+    #[schemars(with = "Option<String>")]
+    pub args: Option<Spanned<String>>,
+    /// 10 MHz reference (default `internal`).
+    #[serde(default)]
+    pub clock_source: ReferenceSource,
+    /// PPS time reference (default `internal`).
+    #[serde(default)]
+    pub time_source: ReferenceSource,
+    /// Master clock rate. Omitted: the model's default, or for the B205mini the rate
+    /// UHD picks for the sample rate (verified exactly before the run starts).
+    #[schemars(with = "Option<Frequency>")]
+    pub master_clock_rate: Option<Spanned<Frequency>>,
+    /// Calibration file (`iqsim-tx-calibration/1`), relative to this file.
+    #[schemars(with = "String")]
+    pub calibration: Spanned<String>,
+    /// Host resources the radio's traffic crosses (a USB controller, a NIC).
+    #[serde(default)]
+    pub resources: Vec<Ident>,
+    /// Host links connected (X410: QSFP28 ports at 100 GbE; default 1).
+    #[schemars(with = "Option<u32>")]
+    pub links: Option<Spanned<u32>>,
+    /// Lead between the first block reaching the radio and its timed start (default
+    /// 500 ms; with an external or GPSDO PPS, rounded up to the next whole second).
+    #[schemars(with = "Option<Duration>")]
+    pub start_delay: Option<Spanned<Duration>>,
+    /// Largest accepted difference between the configured full scale and the level the
+    /// coerced gain achieves at the DUT (default 0.25 dB).
+    #[schemars(with = "Option<Gain>")]
+    pub level_tolerance: Option<Spanned<Gain>>,
+}
+
+/// Where a radio takes its 10 MHz or PPS reference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceSource {
+    /// The radio's own oscillator.
+    #[default]
+    Internal,
+    /// The rear-panel 10 MHz / PPS inputs (a shared house reference).
+    External,
+    /// A GPS-disciplined oscillator in the radio.
+    Gpsdo,
+}
+
+impl ReferenceSource {
+    /// The UHD source name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Internal => "internal",
+            Self::External => "external",
+            Self::Gpsdo => "gpsdo",
+        }
+    }
+}
+
+/// One antenna port transmitted on one device channel.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HilTx {
+    /// The antenna port (`[[antenna_ports]]`) to transmit.
+    pub port: Ident,
+    /// The radio (`[[hil.devices]]`).
+    pub device: Ident,
+    /// Device TX channel (0-based).
+    #[schemars(with = "u32")]
+    pub channel: Spanned<u32>,
+    /// TX antenna port on the radio (default: the model's first, e.g. `TX/RX`).
+    #[schemars(with = "Option<String>")]
+    pub antenna: Option<Spanned<String>>,
+    /// Losses from the radio's port to the device under test, in order.
+    #[serde(default)]
+    pub losses: Vec<PathLossSpec>,
+    /// An external frequency converter between the radio and the DUT.
+    pub converter: Option<ConverterSpec>,
+}
+
+/// A fixed or tabulated loss in the RF path (negative values are gains).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PathLossSpec {
+    /// A label for diagnostics and the manifest (cable, matrix, attenuator).
+    pub name: Ident,
+    /// A fixed loss.
+    #[schemars(with = "Option<Gain>")]
+    pub loss: Option<Spanned<Gain>>,
+    /// A loss table (`iqsim-path-loss/1`), relative to this file.
+    #[schemars(with = "Option<String>")]
+    pub table: Option<Spanned<String>>,
+    /// Which side of a converter the element sits on, so a table is read at that
+    /// frequency (default `port`, the antenna port's frequency).
+    #[serde(default)]
+    pub at: LossSide,
+}
+
+/// Where a path element sits relative to a converter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LossSide {
+    /// Between the converter and the DUT (the antenna port's frequency).
+    #[default]
+    Port,
+    /// Between the radio and the converter (the radio's tuned frequency).
+    Device,
+}
+
+/// An external up-converter: the radio tunes to the IF, the DUT sees RF.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConverterSpec {
+    /// Local-oscillator frequency.
+    #[schemars(with = "Frequency")]
+    pub lo: Spanned<Frequency>,
+    /// `low`: RF = LO + IF (no inversion). `high`: RF = LO − IF (the spectrum is
+    /// inverted, so the sink sends the conjugate).
+    pub injection: Injection,
+}
+
+/// Converter LO side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Injection {
+    /// LO below RF.
+    Low,
+    /// LO above RF (spectral inversion).
+    High,
 }

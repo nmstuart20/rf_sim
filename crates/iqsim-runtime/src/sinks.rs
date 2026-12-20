@@ -501,3 +501,105 @@ pub(crate) fn spawn_preview(plan: &RunPlan) -> Result<Option<PreviewHandle>, Run
         .map_err(|e| RunError::Io(e.to_string()))?;
     Ok(Some((tx, Preview { handle })))
 }
+
+/// The radios of a hardware-in-the-loop run behind the [`BlockSink`] interface
+/// (contracts §27). Attached streams arrive in plan order; the hardware sink takes
+/// them in `[[hil.tx]]` order.
+pub(crate) struct RadioSink {
+    sink: Option<Box<dyn crate::hil::HardwareSink>>,
+    /// For each mapping, its index among the attached streams.
+    order: Vec<usize>,
+    /// For each attached stream: its record path and its first mapping.
+    attached: Vec<(String, usize)>,
+    block: u64,
+    lead: Duration,
+    record: Arc<std::sync::Mutex<Option<iqsim_contracts::hil::HilRecord>>>,
+}
+
+impl RadioSink {
+    /// Wraps the executable's hardware sink.
+    pub fn new(
+        hil: &crate::hil::ResolvedHil,
+        streams: &[StreamMeta],
+        sink: Box<dyn crate::hil::HardwareSink>,
+        record: Arc<std::sync::Mutex<Option<iqsim_contracts::hil::HilRecord>>>,
+    ) -> Result<Self, RunError> {
+        let missing = |id: &str| RunError::Sink {
+            sink: crate::hil::HIL_SINK.to_owned(),
+            message: format!("stream \"{id}\" is not attached"),
+        };
+        let order = hil
+            .tx
+            .iter()
+            .map(|t| {
+                streams
+                    .iter()
+                    .position(|m| m.id == t.stream)
+                    .ok_or_else(|| missing(&t.stream))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let attached = streams
+            .iter()
+            .map(|m| {
+                hil.tx
+                    .iter()
+                    .position(|t| t.stream == m.id)
+                    .map(|k| (crate::hil::record_path(hil, &m.id), k))
+                    .ok_or_else(|| missing(&m.id))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            sink: Some(sink),
+            order,
+            attached,
+            block: 0,
+            lead: Duration::from_nanos(
+                hil.devices
+                    .iter()
+                    .map(|d| d.start_delay_ps as u64 / 1000)
+                    .max()
+                    .unwrap_or_default(),
+            ),
+            record,
+        })
+    }
+}
+
+impl BlockSink for RadioSink {
+    fn deliver(&mut self, streams: &[&Samples], _: Option<Instant>) -> Result<(), RunError> {
+        let sink = self.sink.as_mut().expect("radio sink is open");
+        sink.deliver(crate::hil::HardwareBlock {
+            number: self.block,
+            streams: self.order.iter().map(|&i| streams[i]).collect(),
+        })?;
+        self.block += 1;
+        Ok(())
+    }
+
+    fn finish_timeout(&self) -> Duration {
+        // Short runs can finish queuing before the timed start.
+        self.lead + Duration::from_secs(5)
+    }
+
+    fn finish(mut self: Box<Self>, deadline: Option<Instant>) -> Result<Vec<Recording>, RunError> {
+        let sink = self.sink.take().expect("radio sink is open");
+        let out = sink.finish(deadline)?;
+        if out.recordings.len() != self.order.len() {
+            return Err(sink_err(
+                crate::hil::HIL_SINK,
+                "the radio sink reported a different number of streams",
+            ));
+        }
+        if let Ok(mut slot) = self.record.lock() {
+            *slot = Some(out.record);
+        }
+        Ok(self
+            .attached
+            .iter()
+            .map(|(path, k)| {
+                let (count, sha) = out.recordings[*k].clone();
+                (path.clone(), count, sha)
+            })
+            .collect())
+    }
+}

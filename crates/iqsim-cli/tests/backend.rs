@@ -209,10 +209,11 @@ fn the_default_build_has_no_cuda() {
     );
     assert_eq!(r.status.code(), Some(1));
     assert!(text(&r.stderr).contains("built without the cuda feature"));
-    // auto is the CPU, silently, and the manifest lists no feature.
+    // auto is the CPU, silently, and the manifest lists only enabled features.
     let (_, m, out, stderr) = run("auto", &[], &[]);
     assert!(!stderr.contains("CUDA"), "{stderr}");
-    assert_eq!(m["build"]["features"], serde_json::json!([]));
+    let expected: &[&str] = if cfg!(feature = "uhd") { &["uhd"] } else { &[] };
+    assert_eq!(m["build"]["features"], serde_json::json!(expected));
     assert!(m["build"].get("cuda").is_none());
     let _ = std::fs::remove_dir_all(out);
 }
@@ -228,7 +229,14 @@ fn every_backend_gives_the_same_run_and_replays_on_the_others() {
         .unwrap()
         .to_owned();
     let (reference, m, cpu_out, _) = run("c-cpu", &["--backend", "cpu"], &[]);
-    assert_eq!(m["build"]["features"], serde_json::json!(["cuda"]));
+    assert_eq!(
+        m["build"]["features"],
+        if cfg!(feature = "uhd") {
+            serde_json::json!(["cuda", "uhd"])
+        } else {
+            serde_json::json!(["cuda"])
+        }
+    );
     assert_eq!(m["build"]["cuda"]["fatbin_sha256"], fatbin.as_str());
 
     // No visible device: auto falls back, says so and records it; output unchanged.

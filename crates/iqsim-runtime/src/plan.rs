@@ -669,6 +669,10 @@ pub struct ResolvedScenario {
     /// Network sinks (`zmq_framed`, `vita49`, `zmq_preview`; contracts §7).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub network_sinks: Vec<ResolvedSink>,
+    /// Radios and the antenna ports they transmit (contracts §27; resolver 13).
+    /// Omitted without `[hil]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hil: Option<crate::hil::ResolvedHil>,
     /// The library items the scenario used and the identity of its expanded form
     /// (contracts §20; since resolver 10, absent when no item was used, so a scenario
     /// without library references serializes as before apart from the version).
@@ -710,6 +714,19 @@ impl ResolvedScenario {
             *path = f(path);
         }
         self.world.terrain.map_input_paths(f);
+        if let Some(hil) = &mut self.hil {
+            for d in &mut hil.devices {
+                d.calibration.path = f(&d.calibration.path);
+            }
+            for table in hil
+                .tx
+                .iter_mut()
+                .flat_map(|t| &mut t.losses)
+                .filter_map(|l| l.table.as_mut())
+            {
+                table.path = f(&table.path);
+            }
+        }
         if let Some(r) = self
             .propagation
             .as_mut()
@@ -1161,7 +1178,8 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
                 .saturating_sub(lo.min(0)),
         );
     }
-    let network_sinks = resolve_network_sinks(scenario)?;
+    let mut network_sinks = resolve_network_sinks(scenario)?;
+    let hil = crate::hil::resolve_for_run(scenario, base)?;
     // Behavior's link queries look further (review fix): an emission made before the
     // final behavior horizon (last block end plus a filter lead) is queried at the end
     // of its last pulse plus the light time. With scheduled emitters the trajectories
@@ -1583,6 +1601,42 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             sinks,
         )?);
     }
+    // Every radio of the run is one required sink, `hil.tx` (kind `uhd_tx`; the dot
+    // keeps it apart from scenario names), attached to each transmitted port, so the
+    // ports render and record like any other output (contracts §27).
+    if let Some(h) = &hil {
+        network_sinks.push(ResolvedSink {
+            name: crate::hil::HIL_SINK.to_owned(),
+            kind: "uhd_tx".to_owned(),
+            format: "ci16_le".to_owned(),
+            endpoint: "uhd".to_owned(),
+            consumers: Vec::new(),
+            window_blocks: None,
+            window_bytes: None,
+            startup_timeout_ps: None,
+            operation_timeout_ps: None,
+            mtu: None,
+            bind: None,
+            context_interval_ps: None,
+            queue_blocks: None,
+        });
+        for t in &h.tx {
+            if let Some(stream) = streams
+                .iter_mut()
+                .find(|x| x.tap == "antenna_port" && x.id == t.stream)
+            {
+                if stream.format != "ci16_le" {
+                    return err(format!(
+                        "antenna port \"{}\": a transmitted port streams ci16_le",
+                        t.stream
+                    ));
+                }
+                if !stream.sinks.iter().any(|k| k == crate::hil::HIL_SINK) {
+                    stream.sinks.push(crate::hil::HIL_SINK.to_owned());
+                }
+            }
+        }
+    }
     let consumer_knowledge = scenario.consumer_knowledge.survey_error.as_ref().map(|e| {
         let sigma = e.get_ref().meters();
         ResolvedKnowledge {
@@ -1627,6 +1681,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         consumer_knowledge,
         receiver_clocks,
         network_sinks,
+        hil,
         library: None,
         trajectories,
         grids,
@@ -1642,8 +1697,9 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
 /// prompt 13: consumer knowledge; 8 since prompt 14: latency and delivery bounds; 9
 /// since prompt 15: receiver clock profiles, LO coupling and network sinks; 10 since
 /// prompt 17: library items; 11 since prompt 22: terrain, `world.terrain`;
-/// 12 since prompt 23f: propagation settings and ground materials).
-pub const RESOLVER_VERSION: u32 = 12;
+/// 12 since prompt 23f: propagation settings and ground materials; 13 since prompt 24:
+/// hardware-in-the-loop radios, mappings and calibration).
+pub const RESOLVER_VERSION: u32 = 13;
 
 /// Default pulse rise and fall, ps (50 ns; the scenario's default).
 pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;

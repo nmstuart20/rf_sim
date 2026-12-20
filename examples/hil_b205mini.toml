@@ -1,0 +1,71 @@
+# Hardware in the loop: one CW emitter seen at an antenna port that a B205mini
+# transmits at 915 MHz, conducted through 30 dB of attenuation into a second SDR
+# (docs/hil.md). The calibration file holds example values for a radio with serial
+# EXAMPLE0: calibrate your own unit with `sim calibrate` and set its serial.
+# Lint it with: sim lint examples/hil_b205mini.toml
+# Run it with:  sim-uhd run --hil examples/hil_b205mini.toml --out /tmp/hil
+
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 1
+run_mode = "realtime"
+
+[metadata]
+name = "hil_b205mini"
+description = "A CW emitter at 915 MHz transmitted by a B205mini into a conducted test setup."
+
+[render]
+duration = "500 ms"
+block = "1 ms"
+
+[[platforms]]
+name = "beacon"
+position = { lat = "38°55'00.0\"N", lon = "77°02'11.5\"W", alt = "10 m AGL" }
+mounts = [{ name = "whip", antenna = "isotropic" }]
+
+[[platforms]]
+name = "site"
+position = { mgrs = "18SUJ2337106519", alt = "25 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic" }]
+
+[[emitters]]
+name = "cw"
+platform = "beacon"
+mount = "whip"
+frequency = "915.1 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[antenna_ports]]
+name = "port"
+platform = "site"
+mount = "mast"
+center_frequency = "915 MHz"
+sample_rate = "4 MS/s"
+bandwidth = "3 MHz"
+full_scale = "-40 dBm"
+sinks = []
+
+[[hil.devices]]
+name = "b205"
+model = "b205mini"
+serial = "EXAMPLE0"
+master_clock_rate = "32 MHz"
+calibration = "hil/b205mini_calibration.json"
+resources = ["usb3"]
+
+[[hil.tx]]
+port = "port"
+device = "b205"
+channel = 0
+antenna = "TX/RX"
+losses = [
+  { name = "attenuators", loss = "30 dB" },
+  { name = "cable", table = "hil/sma_cable.json" },
+]
+
+[[resources]]
+name = "usb3"
+kind = "usb"
+capacity = "400 MB/s"

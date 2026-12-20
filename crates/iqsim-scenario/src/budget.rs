@@ -44,6 +44,7 @@
 
 use std::fmt::Write as _;
 
+use iqsim_contracts::hil::{RadioModel, link_bytes_per_second};
 use iqsim_contracts::iqframe::{DATA_HEADER_LEN, Message};
 use iqsim_contracts::vita49::{self, CONTEXT_PACKET_BYTES};
 
@@ -371,14 +372,49 @@ pub struct Budget {
     pub resources: Vec<ResourceLoad>,
     /// Host–device transfers of multi-device rendering (empty on the CPU backend).
     pub transfers: Vec<DeviceTraffic>,
+    /// HIL radios and the TX traffic their host links carry (contracts §27).
+    pub radios: Vec<RadioTraffic>,
+}
+
+/// One HIL radio's TX traffic (contracts §27). A radio drains samples at its own
+/// clock and cannot slow down, so an overload is always an error.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RadioTraffic {
+    /// Index of the radio in `[[hil.devices]]`.
+    pub index: usize,
+    /// Radio name.
+    pub name: String,
+    /// Model.
+    pub model: RadioModel,
+    /// Mapped antenna ports (stream ids), in `[[hil.tx]]` order.
+    pub streams: Vec<String>,
+    /// Complex samples per second over all mapped channels.
+    pub samples_per_second: f64,
+    /// Host links connected.
+    pub links: u32,
+    /// Samples per second those links sustain (built-in table).
+    pub link_capacity: f64,
+    /// Wire traffic host → radio including packet framing, b/s.
+    pub out_bps: f64,
+    /// Host resources crossed (each `via` chain expanded).
+    pub resources: Vec<String>,
+}
+
+impl RadioTraffic {
+    /// Whether the radio's own host links are over their streaming limit.
+    pub fn over_link(&self) -> bool {
+        self.samples_per_second > self.link_capacity * (1.0 + USABLE_TOLERANCE)
+    }
 }
 
 impl Budget {
     /// Whether some resource is over its usable rate.
     pub fn overloaded(&self) -> bool {
-        self.resources
-            .iter()
-            .any(|r| matches!(r.status, ResourceStatus::Over(_)))
+        self.radios.iter().any(RadioTraffic::over_link)
+            || self
+                .resources
+                .iter()
+                .any(|r| matches!(r.status, ResourceStatus::Over(_)))
     }
 }
 
@@ -627,6 +663,7 @@ pub fn budget_with(scenario: &Scenario, realtime: bool, transfers: Vec<DeviceTra
             notes,
         });
     }
+    let radios = radio_traffic(scenario);
     let routes: Vec<_> = transfers
         .iter()
         .map(|t| {
@@ -653,6 +690,11 @@ pub fn budget_with(scenario: &Scenario, realtime: bool, transfers: Vec<DeviceTra
                     // (against sink traffic, host to NIC or radio); a designated
                     // finalizer receives the reduced sum from the host.
                     contributions.push((t.label(), t.out_bps, t.in_bps));
+                }
+            }
+            for radio in &radios {
+                if radio.resources.iter().any(|x| x == r.name.as_str()) {
+                    contributions.push((format!("radio {}", radio.name), radio.out_bps, 0.0));
                 }
             }
             let out_bps = contributions.iter().map(|c| c.1).sum();
@@ -696,7 +738,54 @@ pub fn budget_with(scenario: &Scenario, realtime: bool, transfers: Vec<DeviceTra
         sinks,
         resources,
         transfers,
+        radios,
     }
+}
+
+/// TX traffic of every HIL radio with a known model: the sum of its mapped antenna
+/// ports' rates as sc16, with the model's packet framing.
+fn radio_traffic(scenario: &Scenario) -> Vec<RadioTraffic> {
+    let Some(h) = &scenario.hil else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (index, d) in h.devices.iter().enumerate() {
+        let Some(model) = RadioModel::parse(d.model.get_ref()) else {
+            continue;
+        };
+        let caps = model.caps();
+        let mut streams = Vec::new();
+        let mut samples_per_second = 0.0;
+        for t in h.tx.iter().filter(|t| t.device.as_str() == d.name.as_str()) {
+            let Some(port) = scenario
+                .antenna_ports
+                .iter()
+                .find(|a| a.name.as_str() == t.port.as_str())
+            else {
+                continue;
+            };
+            let rate = port.sample_rate.get_ref().get();
+            samples_per_second += rate.num() as f64 / rate.den() as f64;
+            streams.push(port.name.as_str().to_owned());
+        }
+        if streams.is_empty() {
+            continue;
+        }
+        let links = d.links.as_ref().map_or(1, |l| *l.get_ref()).max(1);
+        let declared: Vec<&str> = d.resources.iter().map(|r| r.as_str()).collect();
+        out.push(RadioTraffic {
+            index,
+            name: d.name.as_str().to_owned(),
+            model,
+            streams,
+            samples_per_second,
+            links,
+            link_capacity: f64::from(links) * caps.link.samples_per_second,
+            out_bps: link_bytes_per_second(&caps.link, samples_per_second) * 8.0,
+            resources: crossed(scenario, &declared),
+        });
+    }
+    out
 }
 
 /// A bit rate with three significant digits: `640 Mb/s`, `1.28 Gb/s`.
@@ -794,6 +883,78 @@ pub fn diagnostics(b: &Budget, scenario: &Scenario) -> Vec<Diagnostic> {
                 .with_help(
                     "add resources = [\"<name>\"] naming the NIC or disk its traffic crosses, and declare that [[resources]] entry with its measured capacity",
                 ),
+            );
+        }
+    }
+    // Validation errors prevent loading. Keep this advisory here so the
+    // resource and calibration checks still run on unsynchronized radios.
+    use crate::model::ReferenceSource;
+    if let Some(h) = &scenario.hil
+        && b.radios.len() > 1
+        && let Some(d) = b.radios.iter().map(|r| &h.devices[r.index]).find(|d| {
+            d.clock_source == ReferenceSource::Internal
+                || d.time_source == ReferenceSource::Internal
+        })
+    {
+        out.push(
+                Diagnostic::warning(
+                    d.name.span(),
+                    format!(
+                        "{} radios transmit, but radio \"{}\" does not take a shared 10 MHz and PPS reference: their sample clocks will drift apart and their timed starts will not align",
+                        b.radios.len(),
+                        d.name.as_str()
+                    ),
+                )
+                .with_help("connect every radio to one 10 MHz and PPS distribution and set clock_source = \"external\" and time_source = \"external\" (or \"gpsdo\")"),
+            );
+    }
+    for radio in &b.radios {
+        let Some(d) = scenario.hil.as_ref().map(|h| &h.devices[radio.index]) else {
+            continue;
+        };
+        let caps = radio.model.caps();
+        if radio.over_link() {
+            out.push(
+                Diagnostic::new(
+                    d.name.span(),
+                    format!(
+                        "radio \"{}\" needs {:.2} MS/s over its host link{}, but {} {} link{} carr{} at most {:.2} MS/s ({}: {})",
+                        radio.name,
+                        radio.samples_per_second / 1e6,
+                        if radio.links == 1 { "" } else { "s" },
+                        radio.links,
+                        caps.link.kind,
+                        if radio.links == 1 { "" } else { "s" },
+                        if radio.links == 1 { "ies" } else { "y" },
+                        radio.link_capacity / 1e6,
+                        radio.model.name(),
+                        radio.streams.join(", ")
+                    ),
+                )
+                .with_help(if radio.links < caps.link.max_links {
+                    format!(
+                        "connect more host links and set links = {} (the {} has {}), lower the ports' sample rates, or spread them over more radios",
+                        caps.link.max_links,
+                        radio.model.name(),
+                        caps.link.max_links
+                    )
+                } else {
+                    "lower the mapped ports' sample rates or spread them over more radios".to_owned()
+                }),
+            );
+        }
+        if radio.resources.is_empty() {
+            out.push(
+                Diagnostic::warning(
+                    d.name.span(),
+                    format!(
+                        "radio \"{}\" names no resources, so its {} of TX traffic is not checked against the host's {} capacity (unverified)",
+                        radio.name,
+                        format_bps(radio.out_bps),
+                        caps.link.kind
+                    ),
+                )
+                .with_help("add resources = [\"<name>\"] naming the USB controller or NIC the radio is on, and declare it in [[resources]] with a measured capacity (the vendor's benchmark_rate)"),
             );
         }
     }
@@ -905,7 +1066,12 @@ pub fn diagnostics(b: &Budget, scenario: &Scenario) -> Vec<Diagnostic> {
                             .map(|k| k.name.as_str())
                     })
                     .collect();
-                let d = if b.realtime {
+                let radio_loaded = r.contributions.iter().any(|(n, _, _)| n.starts_with("radio "));
+                let d = if radio_loaded {
+                    Diagnostic::new(span, message).with_help(format!(
+                        "a radio drains samples at its own clock and cannot be slowed down; {remedies}"
+                    ))
+                } else if b.realtime {
                     Diagnostic::new(span, message).with_help(format!(
                         "{remedies}; or run with --offline, where pacing slows the run instead"
                     ))
@@ -942,10 +1108,27 @@ fn remedies(b: &Budget, r: &ResourceLoad) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let mut ways = vec![format!(
-        "lower the sample rate of the streams on {}",
-        quote(sinks.clone())
-    )];
+    let mut ways = Vec::new();
+    if !sinks.is_empty() {
+        ways.push(format!(
+            "lower the sample rate of the streams on {}",
+            quote(sinks.clone())
+        ));
+    }
+    let radios: Vec<&str> = r
+        .contributions
+        .iter()
+        .filter_map(|(n, _, _)| n.strip_prefix("radio "))
+        .collect();
+    if !radios.is_empty() {
+        ways.push(format!(
+            "lower the sample rate of the ports radio{} {} transmit{}, or plug {} into a host controller of its own",
+            if radios.len() == 1 { "" } else { "s" },
+            radios.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", "),
+            if radios.len() == 1 { "s" } else { "" },
+            if radios.len() == 1 { "it" } else { "one" },
+        ));
+    }
     let wide: Vec<&SinkTraffic> = sinks
         .iter()
         .copied()
@@ -1007,14 +1190,18 @@ impl Budget {
     /// The terminal summary: per-sink rates, per-resource totals and status.
     pub fn summary(&self) -> String {
         let mut out = String::new();
-        let mode = if self.realtime {
+        let mode = if !self.radios.is_empty() {
+            "hardware pacing: a radio overload is an error"
+        } else if self.realtime {
             "real-time pacing: an overload is an error"
         } else {
             "offline: rates at real-time pacing; an overload only slows the run"
         };
         let _ = writeln!(out, "Output budget ({mode})");
         if self.sinks.is_empty() {
-            out.push_str("  no sinks\n");
+            if self.radios.is_empty() {
+                out.push_str("  no sinks\n");
+            }
         } else {
             let mut rows = vec![vec![
                 "sink".to_owned(),
@@ -1107,6 +1294,26 @@ impl Budget {
                     format_bps(t.in_bps)
                 );
             }
+        }
+        for r in &self.radios {
+            let _ = writeln!(
+                out,
+                "  radio {} ({}): {} ({:.2} MS/s sc16, {} on {} host link{}, limit {:.2} MS/s{}){}",
+                r.name,
+                r.model.name(),
+                format_bps(r.out_bps),
+                r.samples_per_second / 1e6,
+                r.streams.join(", "),
+                r.links,
+                if r.links == 1 { "" } else { "s" },
+                r.link_capacity / 1e6,
+                if r.over_link() { ", OVER" } else { "" },
+                if r.resources.is_empty() {
+                    ", host resources unverified".to_owned()
+                } else {
+                    format!(", via {}", r.resources.join(", "))
+                }
+            );
         }
         out
     }

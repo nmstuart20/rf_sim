@@ -6,10 +6,20 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Real radios through libuhd's C API (prompt 24). Off by default: the default build
+# needs no UHD. With it, the build needs libclang, pkg-config and the UHD headers
+# (uhd-devel 4.6.0.0 from EPEL), and the binary links libuhd.so.4.6.0.
+uhd = ["dep:uhd-sys"]
+
 [dependencies]
 iqsim-core.workspace = true
 iqsim-contracts.workspace = true
 iqsim-io.workspace = true
+sha2.workspace = true
+hex.workspace = true
+libm.workspace = true
+uhd-sys = { workspace = true, optional = true }
 
 [lints]
 workspace = true

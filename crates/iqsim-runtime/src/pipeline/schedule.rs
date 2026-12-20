@@ -138,6 +138,20 @@ impl Pacer for Unpaced {
     }
 }
 
+/// Hardware pacing (contracts §27): the radios' sample clocks set the pace. There is
+/// no wall origin and no deadline; the required sink's sends block while the radios'
+/// buffers are full, and a radio that runs dry reports an underflow, which the sink
+/// turns into an error. Never mixed with [`WallClock`].
+pub struct DevicePaced;
+impl Pacer for DevicePaced {
+    fn start(&mut self, _: Duration) -> Option<Instant> {
+        None
+    }
+    fn release(&mut self, _: u64, _: Option<Instant>) -> Result<(), RunError> {
+        Ok(())
+    }
+}
+
 /// Monotonic wall-clock release. Every deadline is relative to one epoch.
 pub struct WallClock;
 impl Pacer for WallClock {

@@ -15,6 +15,7 @@ pub mod clocks;
 pub mod dry_run;
 pub mod exports;
 pub mod geometry;
+pub mod hil;
 pub mod link;
 pub mod offline;
 pub mod partition;
@@ -33,7 +34,8 @@ pub use offline::{
     GeometryLog, LIBRARY_ITEM_FORMAT, LoadedScenario, PathFitSummary, PreparedRun, RayFitSummary,
     ReplayReport, RunBackend, RunError, RunOptions, TRUTH_SCHEMA_VERSION, build_identity,
     check_realtime_budget, load_scenario, load_scenario_with, prepare_run, register_cuda_build,
-    replay, replay_with, run_controlled, run_offline, run_realtime, truth_record,
+    register_uhd_build, replay, replay_with, run_controlled, run_offline, run_realtime,
+    truth_record,
 };
 pub use pipeline::{DeviceSet, Pipeline, PipelineResult, PipelineStatus};
 pub use plan::{
