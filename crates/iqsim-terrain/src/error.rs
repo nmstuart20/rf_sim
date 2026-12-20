@@ -20,6 +20,8 @@ pub enum TerrainError {
     NoData(String),
     /// A query's parameters are invalid (refraction factor, step, endpoints).
     Query(String),
+    /// A numerical geometry calculation failed to converge or lost precision.
+    Numerical(String),
 }
 
 impl fmt::Display for TerrainError {
@@ -27,6 +29,7 @@ impl fmt::Display for TerrainError {
         match self {
             Self::Dted(m) => write!(f, "DTED: {m}"),
             Self::GeoTiff(m) => write!(f, "GeoTIFF: {m}"),
+            Self::Numerical(m) => write!(f, "terrain geometry: {m}"),
             Self::Io(m) | Self::Index(m) | Self::Verify(m) | Self::NoData(m) | Self::Query(m) => {
                 write!(f, "{m}")
             }

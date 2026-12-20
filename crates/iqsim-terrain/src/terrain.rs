@@ -263,11 +263,16 @@ impl Terrain {
         self.locate(lat_deg, lon_deg).is_some()
     }
 
-    fn grid(&self, i: usize) -> Result<Arc<PostGrid>, TerrainError> {
+    pub(crate) fn grid(&self, i: usize) -> Result<Arc<PostGrid>, TerrainError> {
         self.cache.get(i, &self.tiles[i])
     }
 
-    fn geoid_m(&self, i: usize, lat_deg: f64, lon_deg: f64) -> Result<f64, TerrainError> {
+    pub(crate) fn geoid_m(
+        &self,
+        i: usize,
+        lat_deg: f64,
+        lon_deg: f64,
+    ) -> Result<f64, TerrainError> {
         match self.tiles[i].vertical {
             VerticalDatum::Ellipsoid => Ok(0.0),
             VerticalDatum::Msl => self

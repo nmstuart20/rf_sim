@@ -10,7 +10,8 @@
 //!
 //! Prompt 23 (contracts §26): line of sight between two phase centres over the terrain
 //! or the smooth Earth, with an effective-Earth refraction factor ([`los`]).
-//! Diffraction and ground reflection follow.
+//! [Direct-path diffraction](diffraction) uses the resulting profile.
+//! [Specular reflection](specular) checks both legs against the same LOS model.
 //!
 //! [`synth`] writes small synthetic DTED and GeoTIFF files for tests.
 //!
@@ -20,16 +21,19 @@
 #![forbid(unsafe_code)]
 
 pub mod cache;
+pub mod diffraction;
 pub mod dted;
 pub mod error;
 pub mod geotiff;
 pub mod grid;
 pub mod index;
 pub mod los;
+pub mod specular;
 pub mod synth;
 pub mod terrain;
 
 pub use cache::{CacheStats, InputCheck, TileCache};
+pub use diffraction::{DiffractionLoss, diffraction_loss};
 pub use error::TerrainError;
 pub use geotiff::VerticalDatum;
 pub use grid::PostGrid;
@@ -40,6 +44,7 @@ pub use los::{
     Clearance, Coverage, DEFAULT_K_FACTOR, GroundSource, LosParams, PathProfile, PathSample,
     SMOOTH_EARTH_STEP_M, clearance,
 };
+pub use specular::{Reflector, SpecularPath, specular_path};
 pub use terrain::{Elevation, Profile, ProfilePoint, Sample, Terrain, TerrainGround};
 
 /// Default tile-cache limit: 1 GiB of decoded posts (about 20 Level 2 cells).

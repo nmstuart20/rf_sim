@@ -215,7 +215,7 @@ pub struct Clearance {
     pub profile: PathProfile,
 }
 
-fn canonical(a: Ecef, b: Ecef) -> Ordering {
+pub(crate) fn canonical(a: Ecef, b: Ecef) -> Ordering {
     let (a, b) = (a.vec(), b.vec());
     a.x.total_cmp(&b.x)
         .then(a.y.total_cmp(&b.y))

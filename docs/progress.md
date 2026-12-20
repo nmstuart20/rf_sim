@@ -2,12 +2,12 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 23b, 2026-12-19)
+## Current state (after prompt 23d, 2026-12-19)
 
 - **End to end:** `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
 - **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 11, manifest schema 3, truth schema 4, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
 - **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The 4× T1000 target host has not been available. All target-host measurements are still to do.
-- **In progress:** prompt 23 (propagation) is split into 23a–23l in `prompt_23_prompts.md`. 23a (Python P.526 reference) and 23b (LOS decisions and `iqsim-terrain::los`) are done. Runtime wiring of propagation is 23f/23g.
+- **In progress:** prompt 23 (propagation) is split into 23a–23l in `prompt_23_prompts.md`. 23a–23d (reference, LOS, diffraction and specular geometry) are done. Next is 23e (complex reflected field). Runtime evaluation starts in 23g and activation is in 23j.
 
 ## Prompt summaries
 
@@ -40,6 +40,12 @@ Each item says what exists and where, then the deviations or decisions that stil
 - **23 planning** ([history](history/prompt-23-plan.md)). Prompt 23 split into 12 sessions in `prompt_23_prompts.md`.
 - **23a, P.526 reference** ([history](history/prompt-23a.md)). `tests/reference/p526_reference.py` (stdlib Python, ITU-R P.526-16) with 25 fixtures and 18 self-tests. Knife-edge limit (R = 0, user decision), J from eq. 31 (23c must match), 250 m grouping, curvature applied once, grazing counts as clear. Fixture conventions are in `tests/reference/README.md`.
 - **23b, propagation decisions and line of sight** ([history](history/prompt-23b.md)). Decisions in §26.1: LOS and diffraction use the bilinear profile (bicubic stays for heights and ground following), WGS84 ellipsoid heights, aₑ = k·R_α (default k = 4/3), grazing is clear, terminal ground samples are never obstacles, gaps fill at the ellipsoid and are counted. `iqsim-terrain::los::clearance` returns a `PathProfile` in the 23a fixture convention. No runtime wiring yet.
+- **23c, direct diffraction** ([history](history/prompt-23c.md)). `iqsim_terrain::diffraction_loss` returns raw and applied P.526-16 §4.4 knife-edge loss and the direct voltage multiplier (§26.2).
+  All 25 fixtures passed, worst error 7.11·10⁻¹⁵ dB on `multi_ridge_3`. Clear and grazing rays retain unity gain. Obstructed rays remain present.
+  Tests reuse workspace `serde` and `serde_json` (MIT OR Apache-2.0) for typed fixture parsing and round-trip numbers, avoiding a custom parser. No new packages or internal edges.
+- **23d, specular geometry** ([history](history/prompt-23d.md)). `iqsim_terrain::specular_path` returns the shortest visible bounce in a corridor of WGS84 terrain triangles, or on the smooth ellipsoid without terrain (§26.3).
+  `SpecularPath` has ECEF point, outward normal, incident and reflected travel directions, both lengths and reflector identity. Use `same_solution` for transitions across facets. Planar length error ≤ 2.85·10⁻¹⁴ m in tests.
+  Pass both terminals in the bounce frame in 23g. Both legs use §26.1 LOS. Loaded terrain gaps supply no reflectors. No runtime changes.
 
 ## Decisions in force
 
@@ -62,10 +68,11 @@ Questions that need a decision from the user or a later prompt. Each item names 
 
 **Prompt 23 (propagation)**
 
-- Should a clear path ever apply the raw P.526 loss (continuous across the LOS boundary), or stay at unity with a ~6 dB step at every crossing? The design and 23c say unity. (23a)
-- On the smooth Earth or long smooth gaps, the knife-edge method sees one long grouped obstruction whose loss is far below P.526 §3 spherical-Earth diffraction. Should 23c accept, cap, or add §3 later? (23b)
+- ~~Apply raw diffraction loss on clear paths?~~ Unity on clear and grazing paths, with a step at LOS crossings for 23h (23c, 2026-12-19).
+- ~~Cap knife-edge loss or add spherical-Earth diffraction on smooth paths?~~ Keep the uncapped §4.4 method throughout (23c plan approval, 2026-12-19).
 - Gap fill: over seas or coastal voids, should void samples use the run's geoid N (up to ±100 m) instead of the ellipsoid? (23b; related to prompt 7's question of what AGL means with a geoid but no terrain)
 - A 300 km link at DTED Level 2 samples ~10 000 points per query. Geometry-rate evaluation may need caching or a coarser step. (23b, for 23g)
+- How much geometry time does the ±4-cell specular search need on representative links, including repeated solves for light time? Measure before deciding on facet caching. (23d, for 23g)
 - Should `cargo xtask ci` run the Python P.526 self-tests and `check`? That makes python3 a CI requirement. (23a)
 - Should blockage and other gain steps be band-limited (edge-table treatment of amplitude steps) rather than a sample-resolution step? (10)
 
@@ -105,6 +112,8 @@ Declared approximations and gaps that are not bugs. Fix one only when a prompt a
 - **Rates and ranges:** `SampleRate` ≤ 1 GS/s; seeds ≤ 2⁶³−1 (TOML); no polar UPS; geoid grids are held in memory as u16 (EGM2008 1′ is 466 MB).
 - **Trajectories:** wind is constant and horizontal; ground vehicles cannot stop (derived attitude needs ≥ 0.1 m/s); tracks are inline only (no track file asset).
 - **Antennas:** blockage is a hard step with no diffraction around the airframe; velocity aberration is not modelled; patterns are built at the emitter carrier.
+- **Diffraction:** a long smooth obstruction can group into one edge, underestimating loss far beyond the horizon. Closely spaced separate edges can overestimate loss. The single-edge LOS step is about 6.03 dB (§26.2).
+- **Reflection:** distant cross-track bounces can fall outside the search corridor. The facet mesh differs from bilinear LOS inside cells. At a convex crease both faces can miss, even on a constant-height grid (§26.3).
 - **Receiver:** AGC is a simple multiplicative loop; phase noise is a stub (`PhaseNoise::None`).
 - **Sources:** live or generated continuous sources would need stage-1 lookahead in the commit boundary; full-band recordings are attenuated by φ's transition; stage 1 does not decimate.
 - **Performance:** the CPU kernel scans active pulses linearly; every fit interval costs 19 light-time solves; the Doppler table tolerance uses the global max|H′|, so fast movers in long blocks refine heavily; very long runs log a split list every block (no summary-only truth mode); LO phases go host → device at 8 B per sample.

@@ -556,6 +556,8 @@ dependencies = [
  "iqsim-units",
  "libm",
  "proptest",
+ "serde",
+ "serde_json",
  "sha2",
  "tiff",
 ]

@@ -12,7 +12,7 @@ use iqsim_geo::{Ecef, Geoid, WGS84_A_M, WGS84_F};
 use iqsim_terrain::synth::{GeoTiffSpec, RasterType, SampleType, geotiff_bytes};
 use iqsim_terrain::{
     Coverage, DEFAULT_CACHE_BYTES, GroundSource, LosParams, Terrain, TerrainError, TileIndex,
-    clearance,
+    clearance, diffraction_loss,
 };
 
 const DEG: f64 = core::f64::consts::PI / 180.0;
@@ -168,6 +168,24 @@ fn a_raised_endpoint_restores_visibility() {
     let high = clearance(Some(&t), tx, at(LAT, EAST, 320.0), &LosParams::default()).unwrap();
     assert!(high.visible, "{:?}", high.min_clearance_m);
     assert!((high.rx_above_ground_m - 220.0).abs() < 1e-6);
+}
+
+#[test]
+fn diffraction_keeps_the_direct_ray_across_the_ridge() {
+    let t = terrain(100.0);
+    let tx = at(LAT, WEST, 150.0);
+    for (height, blocked) in [(280.0, true), (320.0, false)] {
+        let rx = at(LAT, EAST, height);
+        for (a, b) in [(tx, rx), (rx, tx)] {
+            let c = clearance(Some(&t), a, b, &LosParams::default()).unwrap();
+            let result = diffraction_loss(&c.profile, 1090e6).unwrap();
+            assert_eq!(result.obstructed, blocked);
+            assert_eq!(result.obstructed, !c.visible);
+            assert!(result.voltage_factor > 0.0);
+            assert_eq!(result.voltage_factor == 1.0, c.visible);
+            assert_eq!(result, diffraction_loss(&c.profile, 1090e6).unwrap());
+        }
+    }
 }
 
 #[test]
