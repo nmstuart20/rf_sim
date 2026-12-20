@@ -52,8 +52,9 @@ type Key<'t> = Spanned<Cow<'t, str>>;
 pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
 
 /// The built-in waveforms. Any other plain name is a waveform preset.
-pub const BUILTIN_WAVEFORMS: [&str; 5] = [
+pub const BUILTIN_WAVEFORMS: [&str; 6] = [
     "cw",
+    "sdr_rx",
     "iq_file",
     "pulse",
     "mode_ac_interrogation",

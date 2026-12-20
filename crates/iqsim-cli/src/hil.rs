@@ -484,6 +484,49 @@ pub(crate) fn calibrate(args: &[OsString]) -> ExitCode {
     }
 }
 
+/// Bind a real input only for a live run. Replay never calls this adapter.
+pub fn receive(
+    prepared: iqsim_runtime::PreparedRun,
+    out: &std::path::Path,
+    service: Option<&mut dyn iqsim_contracts::control::ControlService>,
+) -> Result<iqsim_contracts::manifest::RunManifest, iqsim_runtime::RunError> {
+    let Some(config) = prepared.rx_config() else {
+        return prepared.record(out, service);
+    };
+    #[cfg(not(feature = "uhd"))]
+    {
+        let _ = config;
+        Err(iqsim_runtime::RunError::Io(
+            "sdr_rx requires sim-uhd run --realtime".into(),
+        ))
+    }
+    #[cfg(feature = "uhd")]
+    {
+        struct Receiver(iqsim_hil::uhd::Rx);
+        impl iqsim_runtime::rx::Device for Receiver {
+            fn start(
+                &mut self,
+                c: &iqsim_runtime::rx::Config,
+            ) -> Result<(std::time::Instant, i64), String> {
+                self.0.start(c.samples).map_err(|e| e.to_string())
+            }
+            fn receive(&mut self, b: &mut [[i16; 2]]) -> Result<(usize, i64), String> {
+                self.0.receive(b).map_err(|e| e.to_string())
+            }
+        }
+        let dev = iqsim_hil::uhd::Rx::open(
+            config.model,
+            &config.serial,
+            config.channel as usize,
+            config.rate[0] as f64 / config.rate[1] as f64,
+            config.center_uhz as f64 / 1e6,
+            config.gain_db,
+        )
+        .map_err(|e| iqsim_runtime::RunError::Io(e.to_string()))?;
+        prepared.record_rx(out, service, Box::new(Receiver(dev)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

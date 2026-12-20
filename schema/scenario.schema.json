@@ -699,12 +699,16 @@
           "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
           "$ref": "#/$defs/PartialResponderSpec"
         },
+        "sdr_rx": {
+          "description": "Live receiver configuration for the sdr_rx waveform.",
+          "$ref": "#/$defs/PartialSdrRxSpec"
+        },
         "ssr_interrogator": {
           "description": "An SSR interrogator's settings (only with `behavior = \"ssr_interrogator\"`;\nevery field has a default except `prf`, so the table is required).",
           "$ref": "#/$defs/PartialSsrInterrogatorSpec"
         },
         "waveform": {
-          "description": "Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+          "description": "Waveform: `cw`, `sdr_rx` or `iq_file` for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -764,12 +768,16 @@
                 "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
                 "$ref": "#/$defs/ResponderSpec"
               },
+              "sdr_rx": {
+                "description": "Live receiver configuration for the sdr_rx waveform.",
+                "$ref": "#/$defs/SdrRxSpec"
+              },
               "ssr_interrogator": {
                 "description": "An SSR interrogator's settings (only with `behavior = \"ssr_interrogator\"`;\nevery field has a default except `prf`, so the table is required).",
                 "$ref": "#/$defs/SsrInterrogatorSpec"
               },
               "waveform": {
-                "description": "Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+                "description": "Waveform: `cw`, `sdr_rx` or `iq_file` for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
                 "$ref": "#/$defs/LibraryRef"
               }
             },
@@ -1280,12 +1288,16 @@
           "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
           "$ref": "#/$defs/ResponderSpec"
         },
+        "sdr_rx": {
+          "description": "Live receiver configuration for the sdr_rx waveform.",
+          "$ref": "#/$defs/SdrRxSpec"
+        },
         "ssr_interrogator": {
           "description": "An SSR interrogator's settings (only with `behavior = \"ssr_interrogator\"`;\nevery field has a default except `prf`, so the table is required).",
           "$ref": "#/$defs/SsrInterrogatorSpec"
         },
         "waveform": {
-          "description": "Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+          "description": "Waveform: `cw`, `sdr_rx` or `iq_file` for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -2459,12 +2471,16 @@
           "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
           "$ref": "#/$defs/PartialResponderSpec"
         },
+        "sdr_rx": {
+          "description": "Live receiver configuration for the sdr_rx waveform.",
+          "$ref": "#/$defs/PartialSdrRxSpec"
+        },
         "ssr_interrogator": {
           "description": "An SSR interrogator's settings (only with `behavior = \"ssr_interrogator\"`;\nevery field has a default except `prf`, so the table is required).",
           "$ref": "#/$defs/PartialSsrInterrogatorSpec"
         },
         "waveform": {
-          "description": "Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+          "description": "Waveform: `cw`, `sdr_rx` or `iq_file` for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -3012,6 +3028,50 @@
       },
       "additionalProperties": false
     },
+    "PartialSdrRxSpec": {
+      "description": "A timed finite sc16 capture on a single UHD channel.",
+      "type": "object",
+      "properties": {
+        "channel": {
+          "description": "Zero-based RX channel.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "gain": {
+          "description": "Hardware receive gain.",
+          "$ref": "#/$defs/Gain"
+        },
+        "latency": {
+          "description": "Fixed delay from device sampling to output clock.",
+          "$ref": "#/$defs/Duration"
+        },
+        "model": {
+          "description": "Radio model (b205mini or x410).",
+          "type": "string"
+        },
+        "recording_resource": {
+          "description": "Disk storing the required recording.",
+          "$ref": "#/$defs/Ident"
+        },
+        "resources": {
+          "description": "Host links carrying radio input.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ident"
+          }
+        },
+        "sample_rate": {
+          "description": "Native sample rate.",
+          "$ref": "#/$defs/SampleRate"
+        },
+        "serial": {
+          "description": "Device serial number.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "PartialSourceResponseSpec": {
       "description": "The source reconstruction response of an IQ-file emitter (full widths).",
       "type": "object",
@@ -3379,12 +3439,16 @@
           "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
           "$ref": "#/$defs/PartialResponderSpec"
         },
+        "sdr_rx": {
+          "description": "Live receiver configuration for the sdr_rx waveform.",
+          "$ref": "#/$defs/PartialSdrRxSpec"
+        },
         "ssr_interrogator": {
           "description": "An SSR interrogator's settings (only with `behavior = \"ssr_interrogator\"`;\nevery field has a default except `prf`, so the table is required).",
           "$ref": "#/$defs/PartialSsrInterrogatorSpec"
         },
         "waveform": {
-          "description": "Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+          "description": "Waveform: `cw`, `sdr_rx` or `iq_file` for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -3835,6 +3899,58 @@
       ],
       "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:S/s|kS/s|MS/s|GS/s)\\s*$"
     },
+    "SdrRxSpec": {
+      "description": "A timed finite sc16 capture on a single UHD channel.",
+      "type": "object",
+      "properties": {
+        "channel": {
+          "description": "Zero-based RX channel.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "gain": {
+          "description": "Hardware receive gain.",
+          "$ref": "#/$defs/Gain"
+        },
+        "latency": {
+          "description": "Fixed delay from device sampling to output clock.",
+          "$ref": "#/$defs/Duration"
+        },
+        "model": {
+          "description": "Radio model (b205mini or x410).",
+          "type": "string"
+        },
+        "recording_resource": {
+          "description": "Disk storing the required recording.",
+          "$ref": "#/$defs/Ident"
+        },
+        "resources": {
+          "description": "Host links carrying radio input.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ident"
+          }
+        },
+        "sample_rate": {
+          "description": "Native sample rate.",
+          "$ref": "#/$defs/SampleRate"
+        },
+        "serial": {
+          "description": "Device serial number.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "serial",
+        "channel",
+        "sample_rate",
+        "gain",
+        "latency"
+      ]
+    },
     "Sink": {
       "description": "An output sink (placeholder: endpoint and file settings come with the sinks).",
       "type": "object",
@@ -4106,12 +4222,16 @@
                 "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
                 "$ref": "#/$defs/ResponderSpec"
               },
+              "sdr_rx": {
+                "description": "Live receiver configuration for the sdr_rx waveform.",
+                "$ref": "#/$defs/SdrRxSpec"
+              },
               "ssr_interrogator": {
                 "description": "An SSR interrogator's settings (only with `behavior = \"ssr_interrogator\"`;\nevery field has a default except `prf`, so the table is required).",
                 "$ref": "#/$defs/SsrInterrogatorSpec"
               },
               "waveform": {
-                "description": "Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+                "description": "Waveform: `cw`, `sdr_rx` or `iq_file` for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
                 "$ref": "#/$defs/LibraryRef"
               }
             },

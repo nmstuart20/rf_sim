@@ -144,6 +144,7 @@ pub struct Pipeline<'p> {
     owners: Vec<Option<Owner>>,
     budget_ps: i64,
     lookahead_ps: i64,
+    rx_lead_ps: i64,
     next_block: u64,
     nblocks: u64,
 }
@@ -257,7 +258,31 @@ impl<'p> Pipeline<'p> {
         } else {
             lookahead_ps
         };
+        // Stage 1 reads ahead by phi plus the target lead already in the
+        // horizon. Allow four forward Farrow cells, one margin, two kernel
+        // index roundings and the exclusive upper bound at native rate.
+        let mut rx_lead_ps = 0;
+        if crate::rx::config(r).is_some() {
+            for (e, &(index, _)) in plan.emitters.iter().zip(&plan.channels) {
+                if r.emitters[index].waveform == "sdr_rx"
+                    && let crate::scene::StaticWaveform::Continuous(c) = &e.waveform
+                {
+                    let phi = iqsim_waveform::continuous::source_response(c.rate, c.response)
+                        .map_err(|e| behavior(e.to_string()))?;
+                    rx_lead_ps = ceil_ps(
+                        phi.half_width_s() + 8.0 * c.rate.den() as f64 / c.rate.num() as f64,
+                    )
+                    .as_ps();
+                }
+            }
+        }
+        let lookahead_ps = lookahead_ps.checked_add(rx_lead_ps).ok_or_else(overflow)?;
         let minimum = r.block_ps.checked_add(lookahead_ps).ok_or_else(overflow)?;
+        if crate::rx::config(r).is_some_and(|c| c.latency_ps < minimum) {
+            return Err(behavior(format!(
+                "sdr_rx latency must cover a block and lookahead ({minimum} ps)"
+            )));
+        }
         let budget_ps = match r.latency_budget_ps {
             Some(ps) => ps,
             None => minimum
@@ -457,6 +482,7 @@ impl<'p> Pipeline<'p> {
             owners,
             budget_ps,
             lookahead_ps,
+            rx_lead_ps,
             next_block: 0,
             nblocks,
         })
@@ -580,6 +606,12 @@ impl<'p> Pipeline<'p> {
     // Geometry interpolates through the right survey endpoint. A later maneuver
     // must leave that endpoint immutable, even for a block between survey ticks.
     fn dependency_end(&self, until: TruthTime) -> Result<TruthTime, RunError> {
+        let until = TruthTime::from_ps(
+            until
+                .as_ps()
+                .checked_add(self.rx_lead_ps)
+                .ok_or(SceneError::Time(iqsim_core::TimeError::TimeOverflow))?,
+        );
         if self.plan.resolved.propagation.is_none() {
             return Ok(until);
         }

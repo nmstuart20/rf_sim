@@ -60,3 +60,15 @@ The source-tree test below uses a 32 MHz master clock and checks a refused 3 MS/
 IQSIM_B205MINI_SERIAL=SERIAL cargo test --offline --locked -p iqsim-hil \
   --features uhd --test b205mini -- --ignored --nocapture
 ```
+
+## Inject a received signal
+
+Use the UHD build and images described in [the offline kit](install.md#uhd-46-offline-kit). Copy [the RX example](../examples/sdr_rx.toml) to `case.toml`. Replace `REPLACE` with the serial from `sim-uhd hil probe` and set measured USB and disk capacities. This example receives 10 ms at 915 MHz and 1 MS/s, then emits the captured envelope from the simulated beacon. The configured 30 dBm is simulated full-scale power. Hardware gain controls the captured codes. The radio does not transmit.
+
+```sh
+sim-uhd lint case.toml
+sim-uhd run --realtime case.toml --out rx-run
+sim-uhd replay rx-run/run/manifest.json
+```
+
+Use `sim-uhd dry-run case.toml` for geometry and resource estimates without opening the radio. The survey assumes a full-scale tone at the carrier. Allow time for kernel preparation before the device starts. Output block zero is due 500 ms after the first device sample in this example. Choose a latency that covers packet buffering, filter lookahead, a block and rendering. A missed deadline or stream discontinuity fails the run. Check the error and use a fresh output directory after correcting the cause. Replay needs the matching build and the privileged recording under `run/`. It works with the radio disconnected. Keep these files separate from the consumer recordings.

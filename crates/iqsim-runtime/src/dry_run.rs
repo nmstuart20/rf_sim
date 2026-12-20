@@ -608,6 +608,34 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
         &budget,
     ));
     let r = &plan.resolved;
+    // The survey reports a sampled source at its reference power. Build
+    // realistic filter windows for that reference without opening hardware.
+    if let Some(c) = crate::rx::config(r) {
+        struct ReferenceTone(u64);
+        impl iqsim_waveform::ContinuousSource for ReferenceTone {
+            fn len(&self) -> u64 {
+                self.0
+            }
+            fn fill(&mut self, _: u64, out: &mut [[f64; 2]]) -> Result<(), String> {
+                out.fill([1., 0.]);
+                Ok(())
+            }
+        }
+        crate::rx::bind(&plan, ReferenceTone(c.samples));
+        let emitter = parts
+            .scenario
+            .emitters
+            .iter()
+            .find(|e| e.sdr_rx.is_some())
+            .expect("resolved RX");
+        diagnostics.push(
+            Diagnostic::warning(
+                emitter.waveform.span(),
+                "sdr_rx survey uses a full-scale tone at the configured carrier".to_owned(),
+            )
+            .with_help("check actual levels and spectrum in the recorded RX SigMF pair"),
+        );
+    }
     let mut pipeline = Pipeline::new_survey(&plan)?;
     let blocks = pipeline.block_count();
     let bin_ps = options.bin_ps.unwrap_or(DEFAULT_BIN_PS).max(1);
@@ -1035,7 +1063,7 @@ pub fn lint_advisories(
     realtime: bool,
 ) -> Result<Vec<Diagnostic>, RunError> {
     let mut diagnostics = crate::hil::lint_hil(scenario, base);
-    if scenario.devices.is_empty() {
+    if scenario.devices.is_empty() && !scenario.emitters.iter().any(|e| e.sdr_rx.is_some()) {
         diagnostics.extend(crate::propagation::lint_material(scenario, base));
         diagnostics.extend(iqsim_scenario::advise(scenario, len, realtime));
         return Ok(diagnostics);

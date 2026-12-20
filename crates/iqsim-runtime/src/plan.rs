@@ -18,8 +18,7 @@
 //! - A geoid grid is read once here; its file SHA-256, length and header values go
 //!   into the resolved scenario (so a changed grid changes the resolved hash) and the
 //!   manifest registers it as a `geoid_grid` asset.
-//! - Emitters must use `behavior = "always_on"` and the built-in `waveform = "cw"` or
-//!   `waveform = "iq_file"`. Library resolution comes later.
+//! - Always-on waveforms include `cw`, `iq_file` and timed `sdr_rx` input.
 //! - An `iq_file` path is relative to the scenario file. Resolution opens the recording
 //!   (one streaming pass: validation, hashes, peak and mean power) and records its
 //!   native rate (the shortest decimal of `core:sample_rate`, parsed exactly), length,
@@ -242,9 +241,9 @@ pub struct ResolvedEmitter {
     pub power_w: f64,
     /// The mount it radiates from (absent: the platform origin, isotropic).
     pub mount: Option<String>,
-    /// Built-in waveform: `cw`, `iq_file` or `pulse`.
+    /// Built-in waveform name.
     pub waveform: String,
-    /// The recording of an `iq_file` emitter.
+    /// Continuous source settings for `iq_file` or `sdr_rx`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<ResolvedIqSource>,
     /// Built-in behavior: `always_on`, `periodic` or `responder`.
@@ -369,9 +368,14 @@ pub struct ResolvedResponder {
     pub sensitivity_w: f64,
 }
 
-/// A resolved IQ-file source.
+/// A continuous recording or timed input. For live inputs, file paths and
+/// digests are empty until acquisition. The manifest RX record identifies
+/// the finalized recording and its actual length.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ResolvedIqSource {
+    /// Live acquisition settings. The finalized files are run inputs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rx: Option<crate::rx::Config>,
     /// Absolute path of the `.sigmf-meta` file.
     pub meta_path: String,
     /// Absolute path of the `.sigmf-data` file.
@@ -492,6 +496,7 @@ fn resolve_iq(q: &IqFileSpec, base: &Path, owner: &str) -> Result<ResolvedIqSour
         }
     };
     Ok(ResolvedIqSource {
+        rx: None,
         meta_path: meta.display().to_string(),
         data_path: data.display().to_string(),
         datatype: m.datatype.name().to_owned(),
@@ -705,7 +710,9 @@ impl ResolvedScenario {
     /// inside the bundle with the run's record.
     pub(crate) fn map_input_paths(&mut self, f: &mut dyn FnMut(&str) -> String) {
         for e in &mut self.emitters {
-            if let Some(src) = &mut e.source {
+            if let Some(src) = &mut e.source
+                && src.rx.is_none()
+            {
                 src.data_path = f(&src.data_path);
                 src.meta_path = f(&src.meta_path);
             }
@@ -1259,13 +1266,14 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
     };
 
     let mut emitters = Vec::new();
+    let mut live = false;
     for e in &scenario.emitters {
         let owner = format!("emitter \"{}\"", e.name.as_str());
         let waveform = e.waveform.as_str();
         let behavior = e.behavior.as_str();
         let pulsed = matches!(behavior, "periodic" | "responder");
         let known = match behavior {
-            "always_on" => matches!(waveform, "cw" | "iq_file"),
+            "always_on" => matches!(waveform, "cw" | "iq_file" | "sdr_rx"),
             "periodic" | "responder" => waveform == "pulse",
             "ssr_interrogator" => waveform == "mode_ac_interrogation",
             "mode_ac_transponder" => waveform == "mode_ac_reply",
@@ -1277,6 +1285,51 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             ));
         }
         let source = match (&e.iq_file, waveform) {
+            (None, "sdr_rx") => {
+                if live || scenario.hil.is_some() {
+                    return err("use one sdr_rx emitter per run without HIL TX".to_owned());
+                }
+                live = true;
+                let q = e
+                    .sdr_rx
+                    .as_ref()
+                    .ok_or_else(|| ResolveError(format!("{owner}: missing sdr_rx")))?;
+                let rate = q.sample_rate.get();
+                let config = crate::rx::Config::resolve(
+                    q,
+                    e.frequency.get_ref().as_micro_hz(),
+                    e.power.get_ref().watts(),
+                    duration_ps,
+                )?;
+                let hz = rate_uhz(rate);
+                let response = ResolvedResponse {
+                    passband_edge_uhz: hz / 5 * 2,
+                    stopband_edge_uhz: hz / 2,
+                    stopband_atten_mdb: DEFAULT_ATTENUATION_MDB,
+                    group_delay_ps: 0,
+                };
+                source_response(rate, response.spec())
+                    .map_err(|e| ResolveError(format!("{owner}: {e}")))?;
+                Some(ResolvedIqSource {
+                    sample_count: config.samples,
+                    data_byte_len: config.samples * 4,
+                    rx: Some(config),
+                    rate_num: rate.num(),
+                    rate_den: rate.den(),
+                    start_ps: 0,
+                    datatype: "ci16_le".into(),
+                    end: "zero_pad".into(),
+                    normalization: "full_scale".into(),
+                    scale: 1.0,
+                    peak: std::f64::consts::SQRT_2,
+                    response,
+                    meta_path: String::new(),
+                    data_path: String::new(),
+                    meta_byte_len: 0,
+                    data_sha256: String::new(),
+                    meta_sha256: String::new(),
+                })
+            }
             (Some(q), "iq_file") => Some(resolve_iq(q, base, &owner)?),
             (None, "cw" | "pulse" | "mode_ac_interrogation" | "mode_ac_reply") => None,
             _ => {
@@ -1698,8 +1751,9 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
 /// since prompt 15: receiver clock profiles, LO coupling and network sinks; 10 since
 /// prompt 17: library items; 11 since prompt 22: terrain, `world.terrain`;
 /// 12 since prompt 23f: propagation settings and ground materials; 13 since prompt 24:
-/// hardware-in-the-loop radios, mappings and calibration).
-pub const RESOLVER_VERSION: u32 = 13;
+/// hardware-in-the-loop radios, mappings and calibration; 14 since prompt 25:
+/// timed SDR input).
+pub const RESOLVER_VERSION: u32 = 14;
 
 /// Default pulse rise and fall, ps (50 ns; the scenario's default).
 pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;
@@ -2311,9 +2365,9 @@ impl RunPlan {
 }
 
 /// The [`iqsim_waveform::ContinuousSource`] view of an IQ-file reader.
-struct IqFileSource {
-    len: u64,
-    reader: iqsim_io::iq_input::IqFileReader,
+pub(crate) struct IqFileSource {
+    pub(crate) len: u64,
+    pub(crate) reader: iqsim_io::iq_input::IqFileReader,
 }
 
 impl iqsim_waveform::ContinuousSource for IqFileSource {
@@ -2329,15 +2383,23 @@ impl iqsim_waveform::ContinuousSource for IqFileSource {
 /// resolution hashed.
 fn open_source(src: &ResolvedIqSource, name: &str) -> Result<ContinuousSpec, ResolveError> {
     let owner = format!("emitter \"{name}\"");
-    let input = IqInput::open(Path::new(&src.meta_path), Path::new(&src.data_path))
-        .map_err(|e| ResolveError(format!("{owner}: {e}")))?;
-    if hex::encode(input.summary().sha256) != src.data_sha256
-        || hex::encode(input.meta().meta_sha256) != src.meta_sha256
-    {
-        return err(format!(
-            "{owner}: the recording changed since it was resolved"
-        ));
-    }
+    let source = if src.rx.is_some() {
+        SharedSource::new(crate::rx::Unbound(src.sample_count))
+    } else {
+        let input = IqInput::open(Path::new(&src.meta_path), Path::new(&src.data_path))
+            .map_err(|e| ResolveError(format!("{owner}: {e}")))?;
+        if hex::encode(input.summary().sha256) != src.data_sha256
+            || hex::encode(input.meta().meta_sha256) != src.meta_sha256
+        {
+            return err(format!(
+                "{owner}: the recording changed since it was resolved"
+            ));
+        }
+        SharedSource::new(IqFileSource {
+            len: src.sample_count,
+            reader: input.reader(IQ_CACHE_PAGES),
+        })
+    };
     let rate = SampleRate::from_ratio(src.rate_num, src.rate_den)
         .map_err(|e| ResolveError(format!("{owner}: {e}")))?;
     let policy = match src.end.as_str() {
@@ -2347,10 +2409,7 @@ fn open_source(src: &ResolvedIqSource, name: &str) -> Result<ContinuousSpec, Res
         other => return err(format!("{owner}: unknown end policy {other}")),
     };
     Ok(ContinuousSpec {
-        source: SharedSource::new(IqFileSource {
-            len: src.sample_count,
-            reader: input.reader(IQ_CACHE_PAGES),
-        }),
+        source,
         timeline: SourceTimeline {
             len: src.sample_count,
             policy,

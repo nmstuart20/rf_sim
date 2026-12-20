@@ -842,7 +842,7 @@ pub struct Emitter {
     /// `ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`
     /// (with [`Self::mode_ac_transponder`]).
     pub behavior: LibraryRef,
-    /// Waveform: the built-in `cw` or `iq_file` (with [`Self::iq_file`]) for
+    /// Waveform: `cw`, `sdr_rx` or `iq_file` for
     /// `always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,
     /// `mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for
     /// `mode_ac_transponder`.
@@ -850,6 +850,8 @@ pub struct Emitter {
     /// The recording an `iq_file` waveform plays (required exactly when
     /// `waveform = "iq_file"`).
     pub iq_file: Option<IqFileSpec>,
+    /// Live receiver configuration for the sdr_rx waveform.
+    pub sdr_rx: Option<SdrRxSpec>,
     /// The pulse a `pulse` waveform transmits per emission (required exactly when
     /// `waveform = "pulse"`).
     pub pulse: Option<PulseSpec>,
@@ -1025,6 +1027,29 @@ pub struct ResponderSpec {
     pub delay: Spanned<Duration>,
     /// Smallest received power that triggers a reply.
     pub sensitivity: Power,
+}
+
+/// A timed finite sc16 capture on a single UHD channel.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SdrRxSpec {
+    /// Radio model (b205mini or x410).
+    pub model: String,
+    /// Device serial number.
+    pub serial: String,
+    /// Zero-based RX channel.
+    pub channel: u32,
+    /// Native sample rate.
+    pub sample_rate: SampleRate,
+    /// Hardware receive gain.
+    pub gain: Gain,
+    /// Fixed delay from device sampling to output clock.
+    pub latency: Duration,
+    /// Host links carrying radio input.
+    #[serde(default)]
+    pub resources: Vec<Ident>,
+    /// Disk storing the required recording.
+    pub recording_resource: Option<Ident>,
 }
 
 /// An IQ-file emitter: a SigMF ci16_le or cf32_le recording played on the emitter's

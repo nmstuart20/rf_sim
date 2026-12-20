@@ -377,6 +377,21 @@ fn plan_layout(m: &RunManifest, root: Option<&Path>) -> Result<(PathBuf, Vec<Pla
             sha256: log.sha256.clone(),
         });
     }
+    if let Some(rx) = &m.rx {
+        for (name, sha, len) in [
+            ("rx.sigmf-data", &rx.data_sha256, Some(rx.data_bytes)),
+            ("rx.sigmf-meta", &rx.meta_sha256, None),
+        ] {
+            planned.push(Planned {
+                role: BundleRole::Asset,
+                logical_name: name.into(),
+                rel: format!("run/{name}"),
+                recorded: None,
+                byte_len: len,
+                sha256: sha.clone(),
+            });
+        }
+    }
     let mut by_rel: BTreeMap<String, String> = BTreeMap::new();
     for ((role, name, recorded, len, sha), norm) in inputs.into_iter().zip(&normalized) {
         let below = norm.strip_prefix(&root).map_err(|_| {
@@ -538,6 +553,7 @@ pub fn write_bundle(manifest_path: &Path, out: &Path) -> Result<BundleReport, Ru
             _ => p.logical_name.clone(),
         };
         let source = match (&p.recorded, p.role) {
+            (None, BundleRole::Asset) => run_dir.join(&p.logical_name),
             (None, _) => run_dir.join("events.jsonl"),
             // The run's own byte copy first: it is what the run used.
             (Some(recorded), BundleRole::LibraryItem) => {

@@ -509,3 +509,6 @@ impl TxDevice for UhdDevice {
 pub fn opener() -> Box<crate::device::Opener> {
     Box::new(|args: &str| Ok(Box::new(UhdDevice::open(args, args)?) as Box<dyn TxDevice>))
 }
+
+mod rx;
+pub use rx::Rx;

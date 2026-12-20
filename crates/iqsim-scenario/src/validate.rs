@@ -382,7 +382,7 @@ impl Validator {
         let behavior = e.behavior.as_str();
         let waveform = e.waveform.as_str();
         let allowed: &[&str] = match behavior {
-            "always_on" => &["cw", "iq_file"],
+            "always_on" => &["cw", "iq_file", "sdr_rx"],
             "periodic" | "responder" => &["pulse"],
             "ssr_interrogator" => &["mode_ac_interrogation"],
             "mode_ac_transponder" => &["mode_ac_reply"],
@@ -1843,6 +1843,17 @@ impl Validator {
             attachment(self, &e.platform, e.mount.as_ref(), &user);
             self.positive(&e.frequency, "the emitter frequency");
             self.iq_file(e, &user);
+            if let Some(rx) = &e.sdr_rx {
+                for resource in rx.resources.iter().chain(rx.recording_resource.iter()) {
+                    self.reference(&names, resource, "resource", &user);
+                }
+            }
+            if (e.waveform.as_str() == "sdr_rx") != e.sdr_rx.is_some() {
+                self.error(
+                    e.waveform.span(),
+                    format!("{user}: supply sdr_rx exactly for waveform sdr_rx"),
+                );
+            }
             self.behavior(e, &behaviors, &antennas, &user);
         }
         for r in &s.receivers {

@@ -7,6 +7,7 @@
 //! <out>/consumer/<sink>/<stream>.sigmf-meta
 //! <out>/run/manifest.json                      privileged: run manifest
 //! <out>/run/events.jsonl                       privileged: controlled runs only
+//! <out>/run/rx.sigmf-{data,meta}              privileged: captured SDR input only
 //! <out>/run/truth.json                         privileged: canonical truth record
 //! ```
 //!
@@ -1255,6 +1256,9 @@ pub fn asset_registry(resolved: &ResolvedScenario) -> Result<AssetRegistry, RunE
     };
     for e in &resolved.emitters {
         let Some(src) = &e.source else { continue };
+        if src.rx.is_some() {
+            continue;
+        }
         let meta = json!({
             "datatype": src.datatype,
             "rate": [src.rate_num, src.rate_den],
@@ -1613,7 +1617,7 @@ impl PreparedRun {
                 radios.join(", ")
             ))));
         }
-        self.record_with(out, service, None)
+        self.record_with(out, service, None, None)
     }
 
     /// Records a hardware-in-the-loop run (contracts §27): the radios' sink, built by
@@ -1632,7 +1636,22 @@ impl PreparedRun {
                 "`--hil` needs a scenario with [[hil.tx]] mappings".to_owned(),
             )));
         }
-        self.record_with(out, service, Some(factory))
+        self.record_with(out, service, Some(factory), None)
+    }
+
+    /// Expected input device for a live acquisition.
+    pub fn rx_config(&self) -> Option<&crate::rx::Config> {
+        crate::rx::config(&self.plan.resolved)
+    }
+
+    /// Acquire an SDR emitter with a fixed delayed output clock.
+    pub fn record_rx(
+        self,
+        out: &Path,
+        service: Option<&mut dyn iqsim_contracts::control::ControlService>,
+        device: Box<dyn crate::rx::Device>,
+    ) -> Result<RunManifest, RunError> {
+        self.record_with(out, service, None, Some(device))
     }
 
     fn record_with(
@@ -1640,7 +1659,13 @@ impl PreparedRun {
         out: &Path,
         service: Option<&mut dyn iqsim_contracts::control::ControlService>,
         factory: Option<Box<crate::hil::HardwareFactory<'_>>>,
+        device: Option<Box<dyn crate::rx::Device>>,
     ) -> Result<RunManifest, RunError> {
+        if self.rx_config().is_some() != device.is_some() || (device.is_some() && !self.realtime) {
+            return Err(RunError::Io(
+                "sdr_rx requires --realtime and an RX device".into(),
+            ));
+        }
         let start_ms = unix_ms();
         let started = Instant::now();
         let Self {
@@ -1652,7 +1677,7 @@ impl PreparedRun {
             ..
         } = self;
         let mut device_paced = crate::pipeline::DevicePaced;
-        let (mode, pacer): (&str, &mut dyn Pacer) = if factory.is_some() {
+        let (mode, default_pacer): (&str, &mut dyn Pacer) = if factory.is_some() {
             ("hil", &mut device_paced)
         } else if realtime {
             ("realtime", &mut WallClock)
@@ -1671,6 +1696,17 @@ impl PreparedRun {
         let run_dir = out.join("run");
         fs::create_dir_all(&run_dir).map_err(|e| io_err(&run_dir, e))?;
         write_library(&run_dir, &loaded)?;
+        let mut input = crate::rx::InputClock {
+            plan: &plan,
+            dir: &run_dir,
+            device,
+            capture: None,
+        };
+        let pacer: &mut dyn Pacer = if input.device.is_some() {
+            &mut input
+        } else {
+            default_pacer
+        };
         let epoch = (plan.resolved.epoch_unix_seconds, plan.resolved.epoch_nanos);
         let mut factory = factory;
         let hil_record: std::sync::Arc<std::sync::Mutex<Option<iqsim_contracts::hil::HilRecord>>> =
@@ -1725,6 +1761,15 @@ impl PreparedRun {
             service.map_or(Control::None, |service| Control::Live(&run_dir, service)),
         )?;
 
+        let controlled = run.event_log.is_some();
+        let early = controlled
+            && u128::from(run.blocks) * (plan.resolved.block_ps as u128)
+                < plan.resolved.duration_ps as u128;
+        let rx = input
+            .capture
+            .map(|capture| capture.finish(early))
+            .transpose()?;
+        crate::rx::verify(&plan.resolved, &run_dir, rx.as_ref(), early)?;
         let telemetry_path = run_dir.join("telemetry.json");
         fs::write(
             &telemetry_path,
@@ -1772,6 +1817,7 @@ impl PreparedRun {
                 .map(crate::exports::ExportFile::record)
                 .collect(),
             backend: backend_record(&options, partition.as_ref()),
+            rx,
             hil: hil_record.lock().map_or(None, |mut r| r.take()),
             nondeterministic: NondeterministicRecord {
                 wall_clock_start_unix_ms: start_ms,
@@ -1831,6 +1877,7 @@ pub fn replay_with(
 
 /// A run whose every input checked out, ready to re-render.
 pub(crate) struct PreparedReplay {
+    rx: Option<crate::plan::IqFileSource>,
     /// The run's manifest.
     pub(crate) manifest: RunManifest,
     /// The directory holding the manifest (and the event log, if any).
@@ -1892,6 +1939,9 @@ pub(crate) fn prepare_replay(
             "the run was made by a different build ({:?}); this is {:?}. Compare against stored goldens instead",
             m.build, build
         )));
+    }
+    if m.rx.is_some() && m.run_mode != "realtime" {
+        return Err(RunError::Replay("RX recording needs realtime mode".into()));
     }
     if !matches!(m.run_mode.as_str(), "offline" | "realtime" | "hil") {
         return Err(RunError::Replay(format!("unknown run mode {}", m.run_mode)));
@@ -2073,7 +2123,9 @@ pub(crate) fn prepare_replay(
             "the manifest's asset list differs from what the scenario resolves to".to_owned(),
         ));
     }
+    let rx = crate::rx::verify(&loaded.resolved, dir, m.rx.as_ref(), m.event_log.is_some())?;
     Ok(PreparedReplay {
+        rx,
         manifest: m,
         dir: dir.to_path_buf(),
         resolved: loaded.resolved,
@@ -2088,6 +2140,7 @@ pub(crate) fn render_replay(
     options: RunOptions,
 ) -> Result<ReplayReport, RunError> {
     let PreparedReplay {
+        rx,
         manifest: m,
         dir,
         resolved,
@@ -2096,6 +2149,9 @@ pub(crate) fn render_replay(
     let dir = dir.as_path();
     // Every input checks out: re-render into hashing sinks.
     let plan = RunPlan::new(resolved)?;
+    if let Some(input) = rx {
+        crate::rx::bind(&plan, input);
+    }
     // Replay is unpaced: device transfers need no budget check.
     let partition = plan_backend(&plan, &options, &devices, &|_| Default::default())?;
     let (outputs, run, _) = render_all(

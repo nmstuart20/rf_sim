@@ -692,6 +692,33 @@ pub fn budget_with(scenario: &Scenario, realtime: bool, transfers: Vec<DeviceTra
                     contributions.push((t.label(), t.out_bps, t.in_bps));
                 }
             }
+            for e in &scenario.emitters {
+                let Some(rx) = &e.sdr_rx else { continue };
+                let Some(model) = RadioModel::parse(&rx.model) else {
+                    continue;
+                };
+                let rate = rx.sample_rate.get();
+                let hz = rate.num() as f64 / rate.den() as f64;
+                let on_route = |names: &[&str]| {
+                    crossed(scenario, names)
+                        .iter()
+                        .any(|x| x == r.name.as_str())
+                };
+                if on_route(&rx.resources.iter().map(|x| x.as_str()).collect::<Vec<_>>()) {
+                    contributions.push((
+                        format!("RX {}", e.name.as_str()),
+                        0.,
+                        8. * link_bytes_per_second(&model.caps().link, hz),
+                    ));
+                }
+                if rx
+                    .recording_resource
+                    .as_ref()
+                    .is_some_and(|x| on_route(&[x.as_str()]))
+                {
+                    contributions.push((format!("RX recording {}", e.name.as_str()), 32. * hz, 0.));
+                }
+            }
             for radio in &radios {
                 if radio.resources.iter().any(|x| x == r.name.as_str()) {
                     contributions.push((format!("radio {}", radio.name), radio.out_bps, 0.0));
@@ -857,6 +884,24 @@ fn measure_hint(k: ResourceKind) -> &'static str {
 /// warnings offline), unverified resources and sinks, and sinks with no stream.
 pub fn diagnostics(b: &Budget, scenario: &Scenario) -> Vec<Diagnostic> {
     let mut out = Vec::new();
+    for e in &scenario.emitters {
+        if let Some(rx) = &e.sdr_rx
+            && (rx.resources.is_empty() || rx.recording_resource.is_none())
+        {
+            out.push(
+                Diagnostic::warning(
+                    e.name.span(),
+                    format!(
+                        "{}: RX host link or recording disk unverified",
+                        e.name.as_str()
+                    ),
+                )
+                .with_help(
+                    "set sdr_rx.resources and sdr_rx.recording_resource to measured resources",
+                ),
+            );
+        }
+    }
     for k in &b.sinks {
         let sink = &scenario.sinks[k.index];
         if k.streams.is_empty() {

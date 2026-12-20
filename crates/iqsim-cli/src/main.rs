@@ -32,7 +32,7 @@ Commands:
                                          fit splits, render cost and the output budget
   run --offline <FILE> --out <DIR>       Render a scenario as fast as possible into DIR
     [--control ENDPOINT [--telemetry ENDPOINT]]  Wait for a native Start command
-  run --realtime <FILE> --out <DIR>      Pace output on the wall clock with hard deadlines
+  run --realtime <FILE> --out <DIR>      Pace output with hard deadlines (sdr_rx needs sim-uhd)
     [--control ENDPOINT [--telemetry ENDPOINT]]  Wait for a native Start command
   run --hil <FILE> --out <DIR>           Transmit the scenario's [[hil.tx]] antenna ports on
     [--control ENDPOINT [--telemetry ENDPOINT]]  radios (UHD), paced by the radios; other
@@ -527,6 +527,9 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if prepared.rx_config().is_some() && run != Pacing::Realtime {
+        return usage_error("sdr_rx needs --realtime");
+    }
     eprint!("{}", prepared.budget_warnings());
     let result = if let Some(address) = control {
         let mut service = match iqsim_control::Server::bind(address, telemetry) {
@@ -540,12 +543,12 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
             Some((opener, version)) => {
                 hil::record(prepared, out.as_ref(), Some(&mut service), opener, version)
             }
-            None => prepared.record(out.as_ref(), Some(&mut service)),
+            None => hil::receive(prepared, out.as_ref(), Some(&mut service)),
         }
     } else {
         match radios {
             Some((opener, version)) => hil::record(prepared, out.as_ref(), None, opener, version),
-            None => prepared.record(out.as_ref(), None),
+            None => hil::receive(prepared, out.as_ref(), None),
         }
     };
     match result {

@@ -543,8 +543,23 @@ pub struct RunManifest {
     /// hashed; contracts §27). Omitted for runs without hardware.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hil: Option<crate::hil::HilRecord>,
+    /// Finalized privileged SDR input, including the device timing log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx: Option<RxRecord>,
     /// Wall-clock measurements (not hashed).
     pub nondeterministic: NondeterministicRecord,
+}
+
+/// Run-relative SigMF input under run/rx.sigmf-{data,meta}.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RxRecord {
+    /// Exact accepted sc16 byte count.
+    pub data_bytes: u64,
+    /// SHA-256 of accepted samples.
+    pub data_sha256: String,
+    /// SHA-256 of metadata including packet timing and decisions.
+    pub meta_sha256: String,
 }
 
 impl RunManifest {

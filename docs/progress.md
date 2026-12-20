@@ -2,12 +2,12 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 24, 2026-12-20)
+## Current state (after prompt 25, 2026-12-20)
 
 - **End to end:** `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
-- **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 13, manifest schema 3, truth schema 5, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
+- **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 14, manifest schema 3, truth schema 5, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
 - **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The 4× T1000 target host has not been available. All target-host measurements are still to do.
-- **Next:** prompt 25 (SDR RX injection). Prompt 24 passed a B205mini USB 3 smoke test with EPEL UHD 4.6.0.0. Prompt 23 (propagation, 23a–23l) is complete with the permitted ITM deferral. See the [requirements mapping](history/prompt-23l.md#original-prompt-23-coverage).
+- **Next:** prompt 26 (waveform expansion planning). Prompt 24 passed a B205mini USB 3 smoke test with EPEL UHD 4.6.0.0. Prompt 23 (propagation, 23a–23l) is complete with the permitted ITM deferral. See the [requirements mapping](history/prompt-23l.md#original-prompt-23-coverage).
 
 ## Prompt summaries
 
@@ -82,6 +82,10 @@ Each item says what exists and where, then the deviations or decisions that stil
 - **24, open-loop SDR TX** ([history](history/prompt-24.md)). Resolver 13 maps antenna ports to B205mini and X410 radios. `sim-uhd run --hil` uses timed UHD backpressure, calibrated gain, path losses and strict underflow handling (§27). Replay verifies table assets without radio access.
   `sim-uhd hil probe`, `sim-uhd calibrate`, [conducted validation](hil.md) and [offline kit](install.md#uhd-46-offline-kit). The optional uhd-sys 0.1.4 bindings (MIT OR Apache-2.0, 35 transitive build/platform packages) expose TX async events missing from the safe wrapper and avoid handwritten ABI declarations. No internal edge or golden changes.
   CI and both GPU suites passed. Real B205mini accepted timed 1 MS/s, rejected coercion and reported the induced underflow. The digital reference port decoded all three squawks.
+
+- **25, SDR RX injection** ([history](history/prompt-25.md)). Resolver 14 supports a single platform-mounted `sdr_rx` emitter via `sim-uhd run --realtime` ([example](../examples/sdr_rx.toml), §28). The measured first packet maps to truth zero. Stage 1 lookahead is reserved in C.
+  A mandatory private SigMF pair records exact accepted sc16, packet timing, source settings and stop decision. Manifest `rx` binds both hashes. Digital replay and bundles use the same continuous path. Gaps, overruns and late capture fail.
+  Dry-run uses a labeled reference tone. Both GPUs replayed a 10,000-sample B205mini USB 3 capture at 1 MS/s. No new dependencies, graph edges or golden changes.
 
 ## Decisions in force
 
@@ -159,7 +163,7 @@ Declared approximations and gaps that are not bugs. Fix one only when a prompt a
 - **Multipath at listeners (§26.8):** no fading, enhancement or garbling. Bounces more than 1 ms longer than the direct ray are not modelled. Listener transitions are placed to 1 ns.
 - **Reflection:** distant cross-track bounces can fall outside the search corridor. Direct-ray clearance takes TX at its emission Earth frame and RX at reception (≤ ω_E·R·τ, 0.47 m at 300 km, §26.6). The facet mesh differs from bilinear LOS inside cells. At a convex crease both faces can miss, even on a constant-height grid (§26.3). Coherent carrier-frequency model only, with no diffuse scattering or in-band dispersion (§26.4).
 - **Receiver:** AGC is a simple multiplicative loop; phase noise is a stub (`PhaseNoise::None`).
-- **Sources:** live or generated continuous sources would need stage-1 lookahead in the commit boundary; full-band recordings are attenuated by φ's transition; stage 1 does not decimate.
+- **Sources:** SDR RX supports one finite source without simultaneous HIL TX. X410 acquisition and sustained high-rate recording remain unmeasured. The packet index grows with capture duration (25). Full-band recordings are attenuated by the reconstruction transition. Stage 1 does not decimate.
 - **Performance:** held reflected evaluation dominates short reflected links (~0.18 ms CPU per ms of signal at 3 km, 23h); the CPU kernel scans active pulses linearly; every fit interval costs 19 light-time solves; the Doppler table tolerance uses the global max|H′|, so fast movers in long blocks refine heavily; very long runs retain splits and, with propagation, observations per fitted block and terrain piece (no summary-only truth mode); LO phases go host → device at 8 B per sample.
 - **Dry run:** "visible" means above the ¼ LSB cull threshold; the clip check assumes no pulse coincidence; terrain coverage is sampled at bin starts only; the ZMQ preview is budgeted for one subscriber.
 - **Reference scenario:** 1.2 s long, so no burst crosses a 100 ft Mode C boundary (prompt 33's long scenario covers it).

@@ -1,0 +1,87 @@
+# Receive only. Set the B205mini serial and measured resource capacities.
+# sim-uhd run --realtime examples/sdr_rx.toml --out /tmp/rx-run
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 1
+run_mode = "realtime"
+
+[metadata]
+name = "sdr_rx"
+description = "A timed SDR capture on a simulated beacon platform."
+
+[render]
+duration = "10 ms"
+block = "1 ms"
+
+[[platforms]]
+name = "beacon"
+mounts = [{ name = "source", antenna = "isotropic" }]
+position = { lat = "38°55'00.0\"N", lon = "77°02'11.5\"W", alt = "10 m AGL" }
+
+[[platforms]]
+name = "site"
+position = { mgrs = "18SUJ2337106519", alt = "25 m MSL" }
+mounts = [{ name = "mast", antenna = "isotropic" }]
+
+[[emitters]]
+name = "capture"
+platform = "beacon"
+mount = "source"
+frequency = "915 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "sdr_rx"
+
+[emitters.sdr_rx]
+model = "b205mini"
+serial = "REPLACE"
+channel = 0
+gain = "0 dB"
+sample_rate = "1 MS/s"
+latency = "500 ms"
+resources = ["usb3"]
+recording_resource = "scratch_disk"
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "mast"
+
+[[receivers.channels]]
+name = "ch0"
+center_frequency = "915 MHz"
+sample_rate = "1 MS/s"
+bandwidth = "800 kHz"
+front_end = { gain = "30 dB", noise_figure = "5 dB" }
+adc = { full_scale = "-30 dBm", bits = 16 }
+sinks = ["recording"]
+
+[[antenna_ports]]
+name = "port"
+platform = "site"
+mount = "mast"
+center_frequency = "915 MHz"
+sample_rate = "1 MS/s"
+bandwidth = "800 kHz"
+full_scale = "-70 dBm"
+sinks = ["port_recording"]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"
+resources = ["scratch_disk"]
+
+[[sinks]]
+name = "port_recording"
+kind = "sigmf"
+resources = ["scratch_disk"]
+
+[[resources]]
+name = "scratch_disk"
+kind = "disk"
+capacity = "400 MB/s"
+
+[[resources]]
+name = "usb3"
+kind = "usb"
+capacity = "400 MB/s"

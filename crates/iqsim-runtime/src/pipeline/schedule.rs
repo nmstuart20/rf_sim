@@ -120,6 +120,10 @@ impl<T: Send + 'static> Delivery<T> {
 /// Sole release authority. A hardware implementation can return no wall
 /// origin and wait for device backpressure in `release`.
 pub trait Pacer {
+    /// Arm a timed source after kernel and sink setup, before starting the grid.
+    fn arm(&mut self) -> Result<(), RunError> {
+        Ok(())
+    }
     /// Start the output grid. Return the absolute deadline for block zero
     /// when using wall deadlines.
     fn start(&mut self, buffer: Duration) -> Option<Instant>;
@@ -443,6 +447,7 @@ impl<'p> Scheduler<'p> {
         let (done, completions) = sync_channel(depth);
         let (ready, output) = sync_channel(depth);
         let queues = [const { AtomicUsize::new(0) }; 4];
+        pacer.arm()?;
         let epoch = pacer.start(wall(buffer_ps as u128));
         let release = |b: u64| epoch.map(|t| t + wall(u128::from(b) * block_ps as u128));
         let queues = &queues;
