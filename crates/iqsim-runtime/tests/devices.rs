@@ -21,6 +21,9 @@ use iqsim_runtime::partition::{FinalizePolicy, PartitionPolicy};
 use iqsim_runtime::{RunBackend, RunError, RunOptions, replay, run_offline, run_realtime};
 use iqsim_worklist::BlockWorkList;
 
+#[path = "devices/propagation.rs"]
+mod propagation;
+
 fn scratch(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("iqsim-devices-{tag}-{}", std::process::id()));
     fs::create_dir(&d).unwrap();

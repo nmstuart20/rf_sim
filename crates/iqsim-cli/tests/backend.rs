@@ -388,3 +388,69 @@ resources = ["tiny_link"]
     let _ = std::fs::remove_file(file);
     let _ = std::fs::remove_dir_all(cpu_out);
 }
+
+#[cfg(feature = "cuda")]
+#[path = "../../iqsim-runtime/tests/common/propagation.rs"]
+mod propagation;
+
+#[cfg(feature = "cuda")]
+#[test]
+fn replay_propagation_transitions_on_every_gpu() {
+    let r = sim(&["backend", "--json"], &[]);
+    assert!(r.status.success(), "{}", text(&r.stderr));
+    let info: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    let devices: Vec<_> = info["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| format!("cuda:{}", d["ordinal"]))
+        .collect();
+    if devices.is_empty() {
+        eprintln!("skipping CUDA propagation replay: {}", info["unavailable"]);
+        return;
+    }
+    for valley in [false, true] {
+        let (case, file) = propagation::transition(valley);
+        let out = case.0.join("cpu");
+        let r = sim(
+            &[
+                "run",
+                "--offline",
+                file.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+                "--backend",
+                "cpu",
+            ],
+            &[],
+        );
+        assert!(r.status.success(), "{}", text(&r.stderr));
+        let manifest = out.join("run/manifest.json");
+        let check = |backend: &str, partition: &str| {
+            let r = sim(
+                &[
+                    "replay",
+                    manifest.to_str().unwrap(),
+                    "--backend",
+                    backend,
+                    "--partition",
+                    partition,
+                ],
+                &[],
+            );
+            assert!(
+                r.status.success(),
+                "{backend} {partition}: {}",
+                text(&r.stderr)
+            );
+        };
+        for id in &devices {
+            check(id, "channels");
+        }
+        if devices.len() > 1 {
+            let all = devices.join(",");
+            check(&all, "channels");
+            check(&all, "split");
+        }
+    }
+}

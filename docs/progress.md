@@ -2,12 +2,12 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 23k, 2026-12-20)
+## Current state (after prompt 23l, 2026-12-20)
 
 - **End to end:** `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
 - **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 12, manifest schema 3, truth schema 5, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
 - **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The 4× T1000 target host has not been available. All target-host measurements are still to do.
-- **In progress:** prompt 23 (propagation) is split into 23a–23l in `prompt_23_prompts.md`. 23a–23k are done through path diagnostics. Next is 23l (full-chain validation).
+- **Next:** prompt 24 (SDR TX through uhd-rs). Prompt 23 (propagation, 23a–23l) is complete with the permitted ITM deferral. See the [requirements mapping](history/prompt-23l.md#original-prompt-23-coverage).
 
 ## Prompt summaries
 
@@ -71,6 +71,10 @@ Each item says what exists and where, then the deviations or decisions that stil
 - **23k, path diagnostics and ITM deferral** ([history](history/prompt-23k.md)). Dry-run and truth share held path observations at fitted piece starts. Both rays contribute fit statistics. Dry-run link peaks and SNR use the strongest kept ray, while clip estimates sum ray peak voltages (§26.10).
   Truth schema 5 records initial direct and reflected levels and timing, separate fit summaries and listener obstruction and diffraction in JSON and Parquet. Consumer metadata and IQ goldens are unchanged.
   ITM is deferred (§26.11). No active option or excess loss. The proposed hook would apply only the positive excess above P.526 on obstructed direct rays.
+- **23l, full propagation validation** ([history](history/prompt-23l.md)). Runtime `tests/devices/propagation.rs` checks both taps. Nine heights reached 0.003885–1.998 V_ref with worst complex error 1.11 × 10⁻⁷ V_ref, amplitude 8.27 × 10⁻⁷ dB and phase 6.61 × 10⁻⁸ rad.
+  Two generated ridges crossed at samples 1508/4493 and 1493/4508. Worst held-model error was 0.000989 dB. Python self-tests and fixture check passed. `cargo test -p iqsim-terrain --test diffraction -- --nocapture` passed all 25 profiles within 7.11 × 10⁻¹⁵ dB (limit 0.1 dB).
+  Reflection appearance, disappearance and wall switch matched sample and canonical truth hashes on repeated CPU, channel and split runs and CUDA replays on both dev GPUs. Replay rejected changed tiles and tables. No golden, dependency or contract changes.
+  `cargo xtask ci` passed (867 passed, 8 ignored). `cargo xtask gpu-test` passed on the RTX 3060 and GTX 1660 SUPER, including propagation replay and 3000 randomized work lists. The 4× T1000 host remains untested.
 
 ## Decisions in force
 
@@ -98,6 +102,7 @@ Questions that need a decision from the user or a later prompt. Each item names 
 - ~~Cap knife-edge loss or add spherical-Earth diffraction on smooth paths?~~ Keep the uncapped §4.4 method throughout (23c plan approval, 2026-12-19).
 - Gap fill: over seas or coastal voids, should void samples use the run's geoid N (up to ±100 m) instead of the ellipsoid? (23b; related to prompt 7's question of what AGL means with a geoid but no terrain)
 - ~~Geometry cost of LOS and the specular search; facet reuse?~~ Full queries only on a 10 ms grid with held state between, search once per query, faster corridor: 0.44 ms CPU per ms of signal for a 30 km reflected link (23h, user decisions, 2026-12-19).
+- Should a future accuracy mode shorten or adapt the 10 ms terrain interval on steep ridges? The 23l stress case differs from instantaneous loss by 0.58 dB between surveys. The 0.1 dB criterion applies to diffraction on a given profile.
 - Long-range crease flicker: at 300 km on a 1″ grid the bounce disappears briefly at convex curvature creases, and each flicker bisects with ~18 ms full queries (4.2 ms CPU per ms of signal). Bisect with held surfaces and leg checks, or treat sub-update flickers as continuous? (23h)
 - ~~Which ground and roughness defaults, and how to handle uncovered carriers?~~ Dry silty loam and 0 m RMS when reflection is enabled. Reject uncovered carriers at resolution and command admission (23f plan approval, 2026-12-19).
 - Should `cargo xtask ci` run the Python P.526 self-tests and `check`? That makes python3 a CI requirement. (23a)
