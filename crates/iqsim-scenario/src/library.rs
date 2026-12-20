@@ -1192,6 +1192,7 @@ pub fn instantiate_template(
     if let Some(world) = root.get("world").and_then(|w| w.get_ref().as_table()) {
         files.extend(sub_path(world, "geoid"));
     }
+    files.extend(sub_path(root, "terrain"));
     for a in elements(root, "antennas") {
         if let Some(t) = a.get_ref().as_table() {
             files.extend(t.get("path"));

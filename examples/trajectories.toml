@@ -105,8 +105,8 @@ points = [
   { time = "20 s", lat = 51.31750, lon = -0.79740, alt = "2005 m HAE" },
 ]
 
-# A ground vehicle on waypoints at 2 m AGL (the ground is the ellipsoid until
-# terrain exists).
+# A ground vehicle on waypoints at 2 m AGL (this scenario has no [terrain], so the
+# ground is the ellipsoid).
 [[platforms]]
 name = "truck"
 position = { lat = 51.01, lon = -1.01, alt = "2 m AGL" }

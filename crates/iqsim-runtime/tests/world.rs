@@ -13,6 +13,7 @@ use iqsim_contracts::AssetKind;
 use iqsim_geo::{AltitudeModel, Atmosphere, Ecef, Geoid, GeoidGrid};
 use iqsim_runtime::offline::load_scenario;
 use iqsim_runtime::plan::ZERO_GEOID_WARNING;
+use iqsim_runtime::terrain::SMOOTH_EARTH_WARNING;
 use iqsim_runtime::{RunError, RunOptions, replay, run_offline};
 
 fn scratch(tag: &str) -> PathBuf {
@@ -79,8 +80,18 @@ fn zero_geoid_is_explicit_and_warned() {
     fs::write(&file, minimal("")).unwrap();
     let out = dir.join("out");
     let m = run_offline(&file, &out, RunOptions::default()).unwrap();
-    assert_eq!(m.warnings, vec![ZERO_GEOID_WARNING.to_owned()]);
+    assert_eq!(
+        m.warnings,
+        vec![
+            ZERO_GEOID_WARNING.to_owned(),
+            SMOOTH_EARTH_WARNING.to_owned()
+        ]
+    );
     assert_eq!(m.scenario.resolved["world"]["geoid"]["model"], "zero");
+    assert_eq!(
+        m.scenario.resolved["world"]["terrain"]["model"],
+        "smooth_earth"
+    );
     assert_eq!(m.scenario.resolved["world"]["pressure_offset_pa"], 0.0);
     assert!(m.assets.iter().all(|a| a.kind != AssetKind::GeoidGrid));
     let manifest = out.join("run/manifest.json");
@@ -119,8 +130,8 @@ fn geoid_grid_moves_msl_positions_and_replay_checks_it() {
     let want = Ecef::from_geodetic(g.lat_deg(), g.lon_deg(), 25.0 + n);
     assert!(p1.distance(want) < 1e-6, "{}", p1.distance(want));
     assert!((p1.distance(p0) - n.abs()).abs() < 1e-6);
-    // The beacon is "10 m AGL", still taken as ellipsoidal (no terrain yet), so it
-    // does not move.
+    // The beacon is "10 m AGL", over the smooth Earth (no terrain), so it does not
+    // move.
     let l0 = load_scenario(&zero).unwrap();
     let l1 = load_scenario(&file).unwrap();
     assert_eq!(
@@ -130,7 +141,7 @@ fn geoid_grid_moves_msl_positions_and_replay_checks_it() {
 
     let out = dir.join("out");
     let m = run_offline(&file, &out, RunOptions::default()).unwrap();
-    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert_eq!(m.warnings, vec![SMOOTH_EARTH_WARNING.to_owned()]);
     let a = m
         .assets
         .iter()

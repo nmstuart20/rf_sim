@@ -122,7 +122,7 @@ fn json_report_has_every_section_and_counts() {
     assert_eq!(v["targets"].as_array().unwrap().len(), 2);
     // 4 interrogators (with control channels) and 3 transponders, at 2 targets.
     assert_eq!(v["links"].as_array().unwrap().len(), 2 * 11);
-    assert_eq!(v["terrain"]["status"], "not_modeled");
+    assert_eq!(v["terrain"]["status"], "smooth_earth");
     assert_eq!(v["budget"]["resources"][0]["status"], "ok");
     assert_eq!(v["errors"], 0);
     let downlink = v["links"]
@@ -310,4 +310,82 @@ resources = ["root"]
         "{text}"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `sim dry-run` with terrain (prompt 22): a synthetic DTED Level 1 cell the test
+/// writes, the minimal example over it, and a platform outside coverage. The run
+/// happens in a scratch directory with relative paths, so the text holds no
+/// machine-specific path.
+#[test]
+fn terrain_coverage_is_reported() {
+    use iqsim_terrain::synth::{DtedSpec, dted_bytes};
+    let dir = std::env::temp_dir().join(format!("iqsim-cli-terrain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("terrain/w078")).unwrap();
+    std::fs::write(
+        dir.join("terrain/w078/n38.dt1"),
+        dted_bytes(&DtedSpec::new(1, 38, -78), |lat, lon| {
+            Some((100.0 + 40.0 * (lat - 38.0) + 25.0 * (lon + 78.0)) as i16)
+        }),
+    )
+    .unwrap();
+    let minimal = std::fs::read_to_string(root().join("examples/minimal.toml")).unwrap();
+    let scenario = format!(
+        "{minimal}\n[terrain]\npath = \"terrain\"\n\n[[platforms]]\nname = \"far\"\nposition = {{ lat = 40.5, lon = -77.0, alt = \"300 m MSL\" }}\n"
+    );
+    std::fs::write(dir.join("terrain.toml"), scenario).unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_sim"))
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .expect("run sim");
+        (
+            output.status.code().unwrap_or(-1),
+            format!(
+                "$ sim {}\nexit: {}\n--- stdout ---\n{}--- stderr ---\n{}",
+                args.join(" "),
+                output.status.code().unwrap_or(-1),
+                String::from_utf8(output.stdout).unwrap(),
+                String::from_utf8(output.stderr).unwrap()
+            ),
+        )
+    };
+    let (code, text) = run(&["dry-run", "terrain.toml"]);
+    assert_eq!(code, 0, "{text}");
+    iqsim_testkit::assert_golden_text("cli/dry_run_terrain", &text);
+    let (code, text) = run(&["dry-run", "--json", "terrain.toml"]);
+    assert_eq!(code, 0, "{text}");
+    let json = text
+        .split_once("--- stdout ---\n")
+        .and_then(|(_, rest)| rest.split_once("--- stderr ---\n"))
+        .unwrap()
+        .0;
+    let v: serde_json::Value = serde_json::from_str(json).unwrap();
+    let t = &v["terrain"];
+    assert_eq!(t["status"], "loaded");
+    assert_eq!(t["source"], "terrain");
+    assert_eq!(t["formats"], serde_json::json!(["dted1"]));
+    assert_eq!(t["tiles"][0]["rel_path"], "w078/n38.dt1");
+    let platforms = t["platforms"].as_array().unwrap();
+    let far = platforms.iter().find(|p| p["platform"] == "far").unwrap();
+    assert_eq!(far["covered"], 0);
+    assert_eq!(far["outside"], far["samples"]);
+    let beacon = platforms
+        .iter()
+        .find(|p| p["platform"] == "beacon")
+        .unwrap();
+    assert_eq!(beacon["covered"], beacon["samples"]);
+    assert!(
+        v["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["message"]
+                .as_str()
+                .unwrap()
+                .contains("\"far\" is outside terrain coverage")),
+        "{json}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

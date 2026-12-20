@@ -14,7 +14,7 @@ Links (visible: rendered above ¼ LSB, in 0.01 s bins; power at the target's ref
   cw       rx.ch1  stop  +60.000 MHz  never     -           -         -
 
 Emitters in every target's stop band: none
-Terrain coverage: not modeled (terrain arrives with prompt 22: every link is free space, with no terrain or Earth-curvature blockage, diffraction or reflection)
+Terrain coverage: smooth Earth (no [terrain]: AGL heights are above the WGS84 ellipsoid and links are free space)
 
 Geometry fits (per target, all links)
   target  path-blocks  segments  rx_knot  tx_knot  refine  blockage  pattern_region  boundary

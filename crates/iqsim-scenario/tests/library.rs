@@ -928,3 +928,18 @@ fn schema_describes_authored_files() {
         "^[A-Za-z0-9][A-Za-z0-9_-]*$"
     );
 }
+
+/// Prompt 22 (review): a template's relative `[terrain] path` is taken from the
+/// template's directory, like other file paths; an absolute one is kept.
+#[test]
+fn template_terrain_paths_become_absolute() {
+    let dir = scratch("template-terrain");
+    let templates = dir.join("lib/scenarios");
+    fs::create_dir_all(&templates).unwrap();
+    let text = "schema_version = 1\n[terrain]\npath = \"dem\"\ncache_mib = 64\n";
+    let out = instantiate_template(text, &templates, "n").unwrap();
+    let t = templates.display();
+    assert_eq!(out, text.replace("\"dem\"", &format!("'{t}/dem'")));
+    let text = "schema_version = 1\n[terrain]\npath = \"/data/dted\"\n";
+    assert_eq!(instantiate_template(text, &templates, "n").unwrap(), text);
+}

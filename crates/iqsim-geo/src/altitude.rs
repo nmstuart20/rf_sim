@@ -65,9 +65,9 @@ impl AltitudeModel {
 
     /// Ellipsoid height at (φ, λ) radians of a scenario altitude: MSL adds the geoid
     /// height, a flight level resolves through the inverse pressure chain, and
-    /// ellipsoid heights pass through. AGL is taken as height above the ellipsoid until
-    /// terrain exists (contracts §11.4); ground-clamped motion uses
-    /// [`crate::trajectory::Heights`] instead.
+    /// ellipsoid heights pass through. AGL is taken as height above the ellipsoid
+    /// here (the smooth Earth); AGL over terrain (contracts §25.6) and ground-clamped
+    /// motion use [`crate::trajectory::Heights`] with the run's ground instead.
     pub fn ellipsoid_height_m(
         &self,
         lat_rad: f64,

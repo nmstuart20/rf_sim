@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A check every scenario input file must pass before resolution opens it.
-pub(crate) type InputGuard = std::rc::Rc<dyn Fn(&Path) -> Result<(), String>>;
+pub(crate) type InputGuard = std::sync::Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 
 thread_local! {
     /// The input guard of the resolution running on this thread, if any.
@@ -60,6 +60,12 @@ pub(crate) fn with_input_guard<T>(guard: InputGuard, f: impl FnOnce() -> T) -> T
     }
     let _reset = Reset(INPUT_GUARD.with(|g| g.borrow_mut().replace(guard)));
     f()
+}
+
+/// The input guard of the resolution running on this thread, if any (terrain keeps it
+/// for the tiles it loads later, on any thread).
+pub(crate) fn current_input_guard() -> Option<InputGuard> {
+    INPUT_GUARD.with(|g| g.borrow().clone())
 }
 
 /// Asks the current input guard (if any) whether `path` may be opened.
@@ -592,6 +598,9 @@ pub struct ResolvedWorld {
     pub geoid: ResolvedGeoid,
     /// Sea-level pressure offset from 1013.25 hPa, Pa.
     pub pressure_offset_pa: f64,
+    /// Terrain tiles, or the explicit smooth-Earth fallback (since resolver 11,
+    /// contracts §25).
+    pub terrain: crate::terrain::ResolvedTerrain,
 }
 
 /// The run-manifest warning when no geoid grid is configured.
@@ -603,6 +612,9 @@ pub fn resolution_warnings(resolved: &ResolvedScenario) -> Vec<String> {
     let mut w = Vec::new();
     if resolved.world.geoid == ResolvedGeoid::Zero {
         w.push(ZERO_GEOID_WARNING.to_owned());
+    }
+    if resolved.world.terrain == crate::terrain::ResolvedTerrain::SmoothEarth {
+        w.push(crate::terrain::SMOOTH_EARTH_WARNING.to_owned());
     }
     w
 }
@@ -671,6 +683,10 @@ pub struct ResolvedScenario {
     /// serialized: [`Self::world`] identifies it.
     #[serde(skip)]
     pub altitude: AltitudeModel,
+    /// The ground under ground platforms and AGL heights (terrain, or the ellipsoid).
+    /// Not serialized: `world.terrain` identifies it.
+    #[serde(skip)]
+    pub ground: crate::terrain::RunGround,
 }
 
 impl ResolvedScenario {
@@ -690,6 +706,7 @@ impl ResolvedScenario {
         if let ResolvedGeoid::Grid { path, .. } = &mut self.world.geoid {
             *path = f(path);
         }
+        self.world.terrain.map_input_paths(f);
         for a in &mut self.antennas {
             a.model.map_input_paths(f);
         }
@@ -1069,7 +1086,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
     if duration_ps <= 0 || block_ps <= 0 {
         return err("render duration and block must be positive");
     }
-    let (world, model) = resolve_world(scenario, base)?;
+    let (world, model, ground) = resolve_world(scenario, base)?;
     let (antennas, grids) = resolve_antennas(scenario, base)?;
     // Every trajectory, built until the last instant the run evaluates (a plan that
     // ends earlier continues straight and level), with a fingerprint of what it
@@ -1179,7 +1196,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
     let mut trajectories = Trajectories::default();
     for p in &scenario.platforms {
         let name = p.name.as_str().to_owned();
-        let t = crate::trajectory::build_until(p, &model, until)?;
+        let t = crate::trajectory::build_until(p, &model, ground.ground(), until)?;
         let mut rp = resolved_platform(&name, p.trajectory.kind, &*t, until)?;
         rp.mounts = resolve_mounts(p);
         rp.airframe = resolve_airframe(p, base)?;
@@ -1587,6 +1604,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         trajectories,
         grids,
         altitude: model,
+        ground,
     })
 }
 
@@ -1596,8 +1614,8 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
 /// interval; 6 since prompt 12: SSR interrogators and Mode A/C transponders; 7 since
 /// prompt 13: consumer knowledge; 8 since prompt 14: latency and delivery bounds; 9
 /// since prompt 15: receiver clock profiles, LO coupling and network sinks; 10 since
-/// prompt 17: library items).
-pub const RESOLVER_VERSION: u32 = 10;
+/// prompt 17: library items; 11 since prompt 22: terrain, `world.terrain`).
+pub const RESOLVER_VERSION: u32 = 11;
 
 /// Default pulse rise and fall, ps (50 ns; the scenario's default).
 pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;
@@ -1889,11 +1907,11 @@ impl ResolvedTransponder {
     }
 }
 
-/// Reads the geoid grid (if any) and builds the altitude model.
+/// Reads the geoid grid (if any), builds the altitude model and resolves the terrain.
 fn resolve_world(
     scenario: &Scenario,
     base: &Path,
-) -> Result<(ResolvedWorld, AltitudeModel), ResolveError> {
+) -> Result<(ResolvedWorld, AltitudeModel, crate::terrain::RunGround), ResolveError> {
     let pressure_offset_pa = scenario
         .world
         .pressure_offset
@@ -1932,12 +1950,15 @@ fn resolve_world(
             (Geoid::Grid(grid), resolved)
         }
     };
+    let (terrain, ground) = crate::terrain::resolve_terrain(scenario, base, &geoid)?;
     Ok((
         ResolvedWorld {
             geoid: resolved,
             pressure_offset_pa,
+            terrain,
         },
         AltitudeModel::new(geoid, atmosphere),
+        ground,
     ))
 }
 

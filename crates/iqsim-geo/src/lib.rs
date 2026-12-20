@@ -109,6 +109,9 @@ pub enum GeoError {
     Trajectory(String),
     /// A light-time path or time offset is invalid.
     LightTime(String),
+    /// The ground surface could not be evaluated (outside terrain coverage, a void,
+    /// a tile that failed to load or verify; prompt 22).
+    Terrain(String),
 }
 
 impl fmt::Display for GeoError {
@@ -144,6 +147,7 @@ impl fmt::Display for GeoError {
             ),
             Self::Trajectory(m) => write!(f, "trajectory: {m}"),
             Self::LightTime(m) => write!(f, "light time: {m}"),
+            Self::Terrain(m) => write!(f, "terrain: {m}"),
         }
     }
 }

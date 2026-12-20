@@ -1110,6 +1110,24 @@ pub fn asset_registry(resolved: &ResolvedScenario) -> Result<AssetRegistry, RunE
         )
         .map_err(|e| RunError::Io(e.to_string()))?;
     }
+    if let crate::terrain::ResolvedTerrain::Tiles { tiles, .. } = &resolved.world.terrain {
+        let geoid_model = match &resolved.world.geoid {
+            ResolvedGeoid::Zero => "zero".to_owned(),
+            ResolvedGeoid::Grid { sha256, .. } => format!("grid:{sha256}"),
+        };
+        for t in tiles {
+            reg.register_digest(
+                AssetKind::TerrainTile,
+                &format!("terrain/{}", t.rel_path),
+                &t.path,
+                t.byte_len,
+                sha(&t.sha256)?,
+                &t.format,
+                Some(&crate::terrain::tile_metadata(t, &geoid_model)),
+            )
+            .map_err(|e| RunError::Io(e.to_string()))?;
+        }
+    }
     for a in &resolved.antennas {
         register_grids(&mut reg, &a.name, &a.model, &sha)?;
     }
@@ -1646,14 +1664,14 @@ pub(crate) fn prepare_replay(
             // Inside a bundle, resolution may open only the bundle's indexed files:
             // anything else is refused before it is opened (contracts §22.4).
             let r = r.clone();
-            let guard: crate::plan::InputGuard = std::rc::Rc::new(move |path: &Path| {
-                match path.to_str() {
-                    Some(text) if r.is_bundled(text) => Ok(()),
-                    _ => Err(format!(
-                        "{} is not one of the bundle's files; reference inputs by plain paths relative to the scenario so they travel with it",
-                        path.display()
-                    )),
-                }
+            let guard: crate::plan::InputGuard = std::sync::Arc::new(move |path: &Path| match path
+                .to_str()
+            {
+                Some(text) if r.is_bundled(text) => Ok(()),
+                _ => Err(format!(
+                    "{} is not one of the bundle's files; reference inputs by plain paths relative to the scenario so they travel with it",
+                    path.display()
+                )),
             });
             crate::plan::with_input_guard(guard, || load_scenario_with(source, &search))?
         }
@@ -1689,6 +1707,13 @@ pub(crate) fn prepare_replay(
         ));
     }
     if canonical_sha256(&resolved) != m.scenario.resolved_sha256 {
+        // Name the terrain when its selection is what changed (a tile added to, or
+        // re-dated in, the terrain directory).
+        if resolved["world"]["terrain"] != m.scenario.resolved["world"]["terrain"] {
+            return Err(RunError::Replay(
+                "the scenario resolves differently in this build: the terrain directory now selects different tiles (or tile metadata) than the recorded run".to_owned(),
+            ));
+        }
         return Err(RunError::Replay(
             "the scenario resolves differently in this build".to_owned(),
         ));

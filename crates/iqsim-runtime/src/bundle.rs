@@ -123,10 +123,12 @@ pub(crate) struct Relocation {
 
 impl Relocation {
     /// `/rest` of `path` below `root` (component boundary), if it is below it.
+    /// The part of `path` below `root` (`/…`), or `""` for the root itself (a terrain
+    /// directory may be the bundle root, prompt 22).
     fn rest<'a>(path: &'a str, root: &str) -> Option<&'a str> {
         let root = root.trim_end_matches('/');
         let rest = path.strip_prefix(root)?;
-        rest.starts_with('/').then_some(rest)
+        (rest.is_empty() || rest.starts_with('/')).then_some(rest)
     }
 
     /// The bundle file a recorded path is read from. A path whose `..` would climb
@@ -157,10 +159,14 @@ impl Relocation {
 
     /// Whether the file the resolution read at `actual` is one of the bundle's indexed
     /// scenario or asset copies (textually below the files root, without climbing out,
-    /// and canonically an indexed file).
+    /// and canonically an indexed file), or a directory (the terrain directory, since
+    /// prompt 22) that canonically holds one of them.
     pub(crate) fn is_bundled(&self, actual: &str) -> bool {
         Self::rest(actual, &self.actual_root).is_some_and(|rest| !climbs_out(rest))
-            && fs::canonicalize(actual).is_ok_and(|real| self.allowed.contains(&real))
+            && fs::canonicalize(actual).is_ok_and(|real| {
+                self.allowed.contains(&real)
+                    || (real.is_dir() && self.allowed.iter().any(|f| f.starts_with(&real)))
+            })
     }
 
     /// The bundle's files directory, as text.

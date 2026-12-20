@@ -912,3 +912,30 @@ fn network_sink_fields_are_checked() {
         assert_eq!(messages(table), [format!("{user}: {want}")], "{table}");
     }
 }
+
+/// Prompt 22 (review): `[terrain]` checks: a blank path, inverted bounds and a cache
+/// limit outside 1 MiB … 1 TiB are errors at the offending value; a valid table is
+/// clean.
+#[test]
+fn terrain_table_checks() {
+    assert!(errors("[terrain]\npath = \"dted\"\nbounds = { south = 30, north = 31, west = 10, east = 12 }\nvertical_datum = \"msl\"\ncache_mib = 512\n").is_empty());
+    let found = errors(
+        "[terrain]\npath = \"  \"\nbounds = { south = 31, north = 30, west = 12, east = 12 }\ncache_mib = 0\n",
+    );
+    let messages: Vec<&str> = found.iter().map(|(_, _, m)| m.as_str()).collect();
+    assert_eq!(found.len(), 4, "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("path")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("south")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("west")), "{messages:?}");
+    assert!(
+        messages.iter().any(|m| m.contains("cache_mib")),
+        "{messages:?}"
+    );
+    // Each points at its own line.
+    let lines: Vec<usize> = found.iter().map(|(l, _, _)| *l).collect();
+    assert!(lines.iter().all(|&l| l >= 8), "{lines:?}");
+    let found = errors("[terrain]\npath = \"d\"\ncache_mib = 1048577\n");
+    assert_eq!(found.len(), 1, "{found:?}");
+    let found = errors("[terrain]\npath = \"d\"\nvertical_datum = \"navd88\"\n");
+    assert_eq!(found.len(), 1, "{found:?}");
+}

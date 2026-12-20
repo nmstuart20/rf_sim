@@ -22,6 +22,7 @@ pub mod pipeline;
 pub mod plan;
 pub mod scene;
 mod sinks;
+pub mod terrain;
 pub mod trajectory;
 
 pub use bundle::{BundleIndex, BundleReport, replay_bundle, verify_bundle, write_bundle};

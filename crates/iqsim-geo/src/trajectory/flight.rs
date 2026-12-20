@@ -20,6 +20,19 @@
 //! p = point(n, h)    v = V_h d + ḣ n    a = V̇_h d + V_h ḋ + ḧ n + ḣ ṅ
 //! ```
 //!
+//! A ground platform over a ground that is not flat follows it ([`Clamp`], contracts
+//! §13.8): the vertical channel becomes the AGL offset c(t), and with the surface's
+//! slope g = ∇S·d along the track, its cross-track slope τ = ∇S·(d × n) and its
+//! curvature κ = dᵀ∇²S d,
+//!
+//! ```text
+//! h = S(n) + AGL(t)   ḣ = V_h g + c   V² = V_h² + ḣ²  ⇒  V_h = (√((1+g²)V² − c²) − g c)/(1+g²)
+//! ġ = V_h κ + ω τ     V̇_h = (V V̇ − ḣ (V_h ġ + ċ)) / (V_h + ḣ g)     ḧ = V̇_h g + V_h ġ + ċ
+//! ```
+//!
+//! so the commanded speed is the speed along the surface. Nodes and RK4 steps are
+//! also at most one surface resolution (post spacing) apart.
+//!
 //! [`profile`]: crate::trajectory::profile
 
 use iqsim_core::{AcqInstant, TruthDuration, TruthTime};
@@ -29,14 +42,14 @@ use crate::GeoError;
 use crate::geodetic::{Ecef, Geodetic};
 use crate::trajectory::attitude::{AttitudeMode, STANDARD_GRAVITY_M_S2, derive};
 use crate::trajectory::earth::{
-    curvature, direction, normal, normal_of, point, track_angle, wrap_pi,
+    TRACK_MIN_COS, curvature, direction, normal, normal_of, north_east, point, track_angle, wrap_pi,
 };
 use crate::trajectory::piece::{Kinematics, Path, Piece};
 use crate::trajectory::profile::{
     Channel, RampShape, ScurveShape, hold_for, move_by, ramp, scurve,
 };
 use crate::trajectory::spline::CubicSpline3;
-use crate::trajectory::{Heights, Span, State, Trajectory};
+use crate::trajectory::{Ground, Heights, Span, State, Trajectory};
 use crate::vec::Vec3;
 
 /// Largest spacing of Hermite nodes, ps (1 s).
@@ -382,8 +395,18 @@ impl Segment {
             .chain(self.climb.breakpoints())
     }
 
-    /// (V_h, V̇_h, ḣ, ḧ, ω, h) at local seconds `s`.
-    fn channels(&self, s: f64) -> Result<(f64, f64, f64, f64, f64, f64), GeoError> {
+    /// (V_h, V̇_h, ḣ, ḧ, ω, h) at local seconds `s` and ODE state (n, d), following
+    /// the ground when `clamp` is given.
+    fn channels(
+        &self,
+        s: f64,
+        n: Vec3,
+        d: Vec3,
+        clamp: Option<&Clamp<'_>>,
+    ) -> Result<(f64, f64, f64, f64, f64, f64), GeoError> {
+        if let Some(c) = clamp {
+            return self.clamped_channels(s, n, d, c);
+        }
         let (v, vd, _, _) = self.speed.at(s);
         let (hd, hdd, _, dh) = self.climb.at(s);
         let (w, _, _, _) = self.omega.at(s);
@@ -398,17 +421,82 @@ impl Segment {
         Ok((vh, vhd, hd, hdd, w, self.h0 + dh))
     }
 
+    /// The channels of a ground platform that follows the ground (module docs).
+    fn clamped_channels(
+        &self,
+        s: f64,
+        n: Vec3,
+        d: Vec3,
+        clamp: &Clamp<'_>,
+    ) -> Result<(f64, f64, f64, f64, f64, f64), GeoError> {
+        let (v, vd, _, _) = self.speed.at(s);
+        let (c, cd, _, dh) = self.climb.at(s);
+        let (w, _, _, _) = self.omega.at(s);
+        let (north, east) = north_east(n, TRACK_MIN_COS).ok_or_else(|| {
+            GeoError::Trajectory("a ground platform cannot follow the ground at a pole".to_owned())
+        })?;
+        let lat = libm::atan2(n.z, libm::hypot(n.x, n.y));
+        let lon = libm::atan2(n.y, n.x);
+        let sf = clamp.ground.surface(lat, lon)?;
+        let right = d.cross(n);
+        let (dn, de) = (d.dot(north), d.dot(east));
+        let (rn, re) = (right.dot(north), right.dot(east));
+        let g = sf.d_north * dn + sf.d_east * de;
+        let tau = sf.d_north * rn + sf.d_east * re;
+        let kappa = dn * (sf.d_north_north * dn + sf.d_north_east * de)
+            + de * (sf.d_north_east * dn + sf.d_east_east * de);
+        let one_g2 = 1.0 + g * g;
+        let disc = one_g2 * (v * v) - c * c;
+        // √disc = V_h(1 + g²) + g c = V_h + ḣ g, the denominator of V̇_h. A negative
+        // discriminant means no horizontal speed gives the commanded speed with this
+        // AGL rate on this slope (review fix: clamping it to 0 gave a wrong speed and
+        // a vanishing denominator).
+        let root = if disc > 0.0 { libm::sqrt(disc) } else { 0.0 };
+        if !(root.is_finite() && root >= MIN_SPEED_M_S) {
+            return plan_err(format!(
+                "the AGL rate {c} m/s cannot be held at speed {v} m/s on ground slope {g}: lower the AGL rate or raise the speed"
+            ));
+        }
+        let vh = (root - g * c) / one_g2;
+        if !(vh.is_finite() && vh >= MIN_SPEED_M_S) {
+            return plan_err(format!(
+                "the horizontal speed would fall to {vh} m/s (speed {v} m/s, AGL rate {c} m/s, ground slope {g}; minimum {MIN_SPEED_M_S} m/s)"
+            ));
+        }
+        let hd = vh * g + c;
+        let gdot = vh * kappa + w * tau;
+        let vhd = (v * vd - hd * (vh * gdot + cd)) / root;
+        let hdd = vhd * g + vh * gdot + cd;
+        let h = sf.height_m + clamp.agl0_m + dh;
+        if !(hd.is_finite() && vhd.is_finite() && hdd.is_finite() && h.is_finite()) {
+            return Err(GeoError::NonFinite("ground-following kinematics"));
+        }
+        Ok((vh, vhd, hd, hdd, w, h))
+    }
+
     /// ODE right-hand side: (ṅ, ḋ).
-    fn rhs(&self, s: f64, n: Vec3, d: Vec3) -> Result<(Vec3, Vec3), GeoError> {
-        let (vh, _, _, _, w, h) = self.channels(s)?;
+    fn rhs(
+        &self,
+        s: f64,
+        n: Vec3,
+        d: Vec3,
+        clamp: Option<&Clamp<'_>>,
+    ) -> Result<(Vec3, Vec3), GeoError> {
+        let (vh, _, _, _, w, h) = self.channels(s, n, d, clamp)?;
         let ndot = curvature(n, h, d * vh);
         let ddot = -(n.cross(d) * w) - n * d.dot(ndot);
         Ok((ndot, ddot))
     }
 
     /// Position, velocity and acceleration at `s` for ODE state (n, d).
-    fn kinematics(&self, s: f64, n: Vec3, d: Vec3) -> Result<[Vec3; 3], GeoError> {
-        let (vh, vhd, hd, hdd, w, h) = self.channels(s)?;
+    fn kinematics(
+        &self,
+        s: f64,
+        n: Vec3,
+        d: Vec3,
+        clamp: Option<&Clamp<'_>>,
+    ) -> Result<[Vec3; 3], GeoError> {
+        let (vh, vhd, hd, hdd, w, h) = self.channels(s, n, d, clamp)?;
         let ndot = curvature(n, h, d * vh);
         let ddot = -(n.cross(d) * w) - n * d.dot(ndot);
         Ok([
@@ -419,8 +507,24 @@ impl Segment {
     }
 }
 
+/// Ground following for one segment of a ground platform (module docs): the ground
+/// and the AGL offset at the segment start (the vertical channel moves it from there).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Clamp<'a> {
+    pub ground: &'a dyn Ground,
+    pub agl0_m: f64,
+}
+
+impl Clamp<'_> {
+    /// The node and RK4 spacing bound, seconds, at speeds up to `v_max`.
+    fn max_step_s(&self, v_max: f64) -> Option<f64> {
+        let r = self.ground.resolution_m()?;
+        (r.is_finite() && r > 0.0 && v_max > 0.0).then(|| r / v_max)
+    }
+}
+
 /// Node offsets (ps from the segment start) for a segment.
-fn nodes(seg: &Segment) -> Vec<i64> {
+fn nodes(seg: &Segment, clamp: Option<&Clamp<'_>>) -> Vec<i64> {
     let end = seg.duration_ps;
     let mut cand: Vec<i64> = seg
         .breakpoints()
@@ -455,6 +559,18 @@ fn nodes(seg: &Segment) -> Vec<i64> {
     } else {
         MAX_NODE_SPACING_PS
     };
+    // Ground following: at most one surface resolution between nodes.
+    let spacing = match clamp.and_then(|c| c.max_step_s(seg.speed.max_abs())) {
+        Some(s) => {
+            let ps = libm::floor(s * 1.0e12);
+            if ps < spacing as f64 {
+                (ps as i64).max(MIN_NODE_SPACING_PS)
+            } else {
+                spacing
+            }
+        }
+        None => spacing,
+    };
     let mut out = vec![0_i64];
     for w in kept.windows(2) {
         let (a, b) = (w[0], w[1]);
@@ -483,12 +599,15 @@ pub(crate) struct Flown {
 }
 
 /// Flies `seg` from `t0`, ODE state `air`, with exact start kinematics `k0` (the
-/// first piece starts from them, so the join is C2 whatever `air` is).
-pub(crate) fn fly(
+/// first piece starts from them, so the join is C2 whatever `air` is), following the
+/// ground when `clamp` is given. For a clamped segment the end state's `hdot` and
+/// `hddot` are the AGL channel's rate and acceleration.
+fn fly(
     seg: &Segment,
     t0: TruthTime,
     air: &Air,
     k0: [Vec3; 3],
+    clamp: Option<&Clamp<'_>>,
 ) -> Result<Flown, GeoError> {
     let end_time =
         TruthTime::from_ps(t0.as_ps().checked_add(seg.duration_ps).ok_or_else(|| {
@@ -503,12 +622,16 @@ pub(crate) fn fly(
             end_time,
         });
     }
-    let offsets = nodes(seg);
+    let offsets = nodes(seg, clamp);
     let w_max = seg.max_turn_rate();
     let max_step = if w_max > 0.0 {
         MAX_RK_STEP_S.min(MAX_RK_TURN_RAD / w_max)
     } else {
         MAX_RK_STEP_S
+    };
+    let max_step = match clamp.and_then(|c| c.max_step_s(seg.speed.max_abs())) {
+        Some(s) => max_step.min(s),
+        None => max_step,
     };
     let (mut n, mut d) = (air.n, air.d);
     let mut prev = k0;
@@ -520,28 +643,48 @@ pub(crate) fn fly(
         let dt = (sb - sa) / steps;
         for k in 0..steps as u32 {
             let s = sa + dt * f64::from(k);
-            let (n1, d1) = seg.rhs(s, n, d)?;
-            let (n2, d2) = seg.rhs(s + 0.5 * dt, n + n1 * (0.5 * dt), d + d1 * (0.5 * dt))?;
-            let (n3, d3) = seg.rhs(s + 0.5 * dt, n + n2 * (0.5 * dt), d + d2 * (0.5 * dt))?;
-            let (n4, d4) = seg.rhs(s + dt, n + n3 * dt, d + d3 * dt)?;
+            let (n1, d1) = seg.rhs(s, n, d, clamp)?;
+            let (n2, d2) = seg.rhs(
+                s + 0.5 * dt,
+                n + n1 * (0.5 * dt),
+                d + d1 * (0.5 * dt),
+                clamp,
+            )?;
+            let (n3, d3) = seg.rhs(
+                s + 0.5 * dt,
+                n + n2 * (0.5 * dt),
+                d + d2 * (0.5 * dt),
+                clamp,
+            )?;
+            let (n4, d4) = seg.rhs(s + dt, n + n3 * dt, d + d3 * dt, clamp)?;
             let sixth = dt / 6.0;
             n = n + (n1 + n2 * 2.0 + n3 * 2.0 + n4) * sixth;
             d = d + (d1 + d2 * 2.0 + d3 * 2.0 + d4) * sixth;
             (n, d) = renormalize(n, d);
         }
-        let k1 = seg.kinematics(sb, n, d)?;
-        pieces.push(Piece::hermite(
+        let k1 = seg.kinematics(sb, n, d, clamp)?;
+        let (pa, pb) = (
             TruthTime::from_ps(t0.as_ps() + a),
             TruthTime::from_ps(t0.as_ps() + b),
-            prev,
-            k1,
-        )?);
+        );
+        pieces.push(match clamp {
+            None => Piece::hermite(pa, pb, prev, k1)?,
+            Some(_) => Piece::hermite_exact(pa, pb, prev, k1)?,
+        });
         prev = k1;
     }
     let s_end = seg.duration_ps as f64 / 1.0e12;
-    let (vh, _, hd, hdd, w, h) = seg.channels(s_end)?;
+    let (vh, _, hd, hdd, w, h) = seg.channels(s_end, n, d, clamp)?;
     let (v, vd, _, _) = seg.speed.at(s_end);
     let _ = vh;
+    // A clamped segment hands on the AGL channel, not the vertical rate.
+    let (hd, hdd) = match clamp {
+        Some(_) => {
+            let (c, cd, _, _) = seg.climb.at(s_end);
+            (c, cd)
+        }
+        None => (hd, hdd),
+    };
     Ok(Flown {
         pieces,
         end: Air {
@@ -566,7 +709,74 @@ pub(crate) struct Planner<'a> {
     pub heights: Heights<'a>,
 }
 
-impl Planner<'_> {
+impl<'a> Planner<'a> {
+    /// Ground following for a segment starting at `air`, if this is a ground platform
+    /// over a ground that is not flat.
+    pub(crate) fn clamp(&self, air: &Air) -> Result<Option<Clamp<'a>>, GeoError> {
+        if !self.ground || self.heights.ground.is_flat() {
+            return Ok(None);
+        }
+        let (lat, lon) = air.lat_lon();
+        let surface = self.heights.ground.surface(lat, lon)?;
+        Ok(Some(Clamp {
+            ground: self.heights.ground,
+            agl0_m: air.h - surface.height_m,
+        }))
+    }
+
+    /// Flies `seg` from (`t`, `air`, `k`), following the ground where it applies.
+    pub(crate) fn fly(
+        &self,
+        seg: &Segment,
+        t: TruthTime,
+        air: &Air,
+        k: [Vec3; 3],
+    ) -> Result<Flown, GeoError> {
+        let clamp = self.clamp(air)?;
+        fly(seg, t, air, k, clamp.as_ref())
+    }
+
+    /// The AGL height of `air` over the ground (ground following only).
+    pub(crate) fn agl_m(&self, air: &Air) -> Result<f64, GeoError> {
+        let (lat, lon) = air.lat_lon();
+        Ok(air.h - self.heights.ground.surface(lat, lon)?.height_m)
+    }
+
+    /// For a ground-following planner, `air` (from kinematics, so with the true
+    /// vertical rate and acceleration) with `hdot`/`hddot` replaced by the AGL
+    /// channel's rate and acceleration, the inverse of the module-doc formulas.
+    /// Otherwise `air` unchanged.
+    pub(crate) fn channel_air(&self, air: Air) -> Result<Air, GeoError> {
+        if self.clamp(&air)?.is_none() {
+            return Ok(air);
+        }
+        let (north, east) = north_east(air.n, TRACK_MIN_COS).ok_or_else(|| {
+            GeoError::Trajectory("a ground platform cannot follow the ground at a pole".to_owned())
+        })?;
+        let (lat, lon) = air.lat_lon();
+        let sf = self.heights.ground.surface(lat, lon)?;
+        let right = air.d.cross(air.n);
+        let (dn, de) = (air.d.dot(north), air.d.dot(east));
+        let (rn, re) = (right.dot(north), right.dot(east));
+        let g = sf.d_north * dn + sf.d_east * de;
+        let tau = sf.d_north * rn + sf.d_east * re;
+        let kappa = dn * (sf.d_north_north * dn + sf.d_north_east * de)
+            + de * (sf.d_north_east * dn + sf.d_east_east * de);
+        let vh = libm::sqrt((air.speed * air.speed - air.hdot * air.hdot).max(0.0));
+        if !(vh.is_finite() && vh >= MIN_SPEED_M_S) {
+            return plan_err(format!(
+                "cannot follow the ground from a horizontal speed of {vh} m/s"
+            ));
+        }
+        let vhd = (air.speed * air.speed_dot - air.hdot * air.hddot) / vh;
+        let gdot = vh * kappa + air.omega * tau;
+        Ok(Air {
+            hdot: air.hdot - vh * g,
+            hddot: air.hddot - vhd * g - vh * gdot,
+            ..air
+        })
+    }
+
     fn ramp_rate(&self, speed: f64) -> f64 {
         STANDARD_GRAVITY_M_S2 * self.limits.roll_rate_rad_s / speed
     }
@@ -739,7 +949,7 @@ impl Planner<'_> {
                 )?
             }
         };
-        fly(&seg, t, air, k)
+        self.fly(&seg, t, air, k)
     }
 
     /// Turn to a track angle: shooting on the turn angle, because the track also
@@ -777,7 +987,7 @@ impl Planner<'_> {
         for _ in 0..12 {
             let omega = move_by(&self.omega_shape(air), delta, peak)?;
             let seg = Segment::new(omega, speed.clone(), level.clone(), air.h, 0.0)?;
-            let flown = fly(&seg, t, air, k)?;
+            let flown = self.fly(&seg, t, air, k)?;
             let err = wrap_pi(target - flown.end.track()?);
             if err.abs() <= 1.0e-12 {
                 return Ok(flown);
@@ -812,8 +1022,13 @@ impl Flight {
         }
     }
 
-    /// The starting state for maneuvers or a route.
-    fn start_state(start: &Start, track: f64) -> Result<(Air, [Vec3; 3]), GeoError> {
+    /// The starting state for maneuvers or a route (with the ground's slope for a
+    /// ground platform that follows it).
+    fn start_state(
+        start: &Start,
+        track: f64,
+        planner: &Planner<'_>,
+    ) -> Result<(Air, [Vec3; 3]), GeoError> {
         let g = start.position;
         if !(g.lat_rad.is_finite()
             && g.lon_rad.is_finite()
@@ -845,7 +1060,8 @@ impl Flight {
             air.h,
             0.0,
         )?;
-        let k = seg.kinematics(0.0, air.n, air.d)?;
+        let clamp = planner.clamp(&air)?;
+        let k = seg.kinematics(0.0, air.n, air.d, clamp.as_ref())?;
         Ok((air, k))
     }
 
@@ -891,7 +1107,7 @@ impl Flight {
             return plan_err("maneuvers need at least one primitive");
         }
         let mut f = Self::empty(attitude, limits)?;
-        let (air, k) = Self::start_state(&start, track)?;
+        let (air, k) = Self::start_state(&start, track, &f.planner(heights))?;
         f.run(start.time, air, k, primitives, heights)?;
         Ok(f)
     }
@@ -922,8 +1138,8 @@ impl Flight {
                 track_angle(n, rel.normalized())?
             }
         };
-        let (air, k) = Self::start_state(&start, track)?;
         let planner = f.planner(heights);
+        let (air, k) = Self::start_state(&start, track, &planner)?;
         let pieces = crate::trajectory::route::fly_route(&planner, start.time, air, k, waypoints)?;
         f.push_all(pieces);
         Ok(f)
@@ -971,6 +1187,7 @@ impl Flight {
         heights: Heights<'_>,
     ) -> Result<(), GeoError> {
         let (air, k) = self.state_for_append(t)?;
+        let air = self.planner(heights).channel_air(air)?;
         let mut next = self.clone();
         next.path.truncate_at(t);
         next.run(t, air, k, primitives, heights)?;
@@ -990,6 +1207,7 @@ impl Flight {
         let mut next = self.clone();
         next.path.truncate_at(t);
         let planner = next.planner(heights);
+        let air = planner.channel_air(air)?;
         let pieces = crate::trajectory::route::fly_route(&planner, t, air, k, waypoints)?;
         next.push_all(pieces);
         *self = next;

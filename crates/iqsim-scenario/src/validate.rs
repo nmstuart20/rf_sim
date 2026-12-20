@@ -13,6 +13,8 @@
 //! - Render duration and block length are positive.
 //! - A `world.geoid` path is not empty, and `world.pressure_offset` is within
 //!   ±200 hPa.
+//! - A `terrain.path` is not empty, `terrain.bounds` has south < north and
+//!   west < east, and `terrain.cache_mib` is 1 to 1048576 (contracts §25).
 //! - A receiver has at least one channel.
 //! - An emitter has an `iq_file` table exactly when `waveform = "iq_file"`; its start
 //!   is not negative, its path is not empty, and its source response has
@@ -1662,6 +1664,48 @@ impl Validator {
                 p.span(),
                 "world.pressure_offset must be within ±200 hPa".to_owned(),
             );
+        }
+
+        if let Some(t) = &s.terrain {
+            if t.path.get_ref().trim().is_empty() {
+                self.diagnostics.push(
+                    Diagnostic::new(t.path.span(), "terrain.path is empty".to_owned())
+                        .with_help("set path to the directory holding the DTED or GeoTIFF tiles, relative to this file".to_owned()),
+                );
+            }
+            if let Some(b) = &t.bounds {
+                if b.south.get_ref().degrees() >= b.north.get_ref().degrees() {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            b.south.span().start..b.north.span().end,
+                            "terrain.bounds: south must be below north".to_owned(),
+                        )
+                        .with_help("swap south and north, or widen the box".to_owned()),
+                    );
+                }
+                if b.west.get_ref().degrees() >= b.east.get_ref().degrees() {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            b.west.span().start..b.east.span().end,
+                            "terrain.bounds: west must be west of east".to_owned(),
+                        )
+                        .with_help("boxes do not wrap across ±180°: give west < east, splitting the area if it crosses the antimeridian".to_owned()),
+                    );
+                }
+            }
+            if let Some(c) = &t.cache_mib
+                && !(1..=1 << 20).contains(c.get_ref())
+            {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        c.span(),
+                        format!("terrain.cache_mib {} is outside 1 to 1048576", c.get_ref()),
+                    )
+                    .with_help(
+                        "give the tile-cache limit in MiB, e.g. cache_mib = 1024".to_owned(),
+                    ),
+                );
+            }
         }
 
         if let Some(render) = &s.render {

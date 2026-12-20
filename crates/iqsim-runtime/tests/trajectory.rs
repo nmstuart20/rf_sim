@@ -29,7 +29,7 @@ fn every_example_trajectory_builds() {
             .iter()
             .find(|p| p.name.as_str() == name)
             .unwrap();
-        trajectory::build(p, &model).unwrap()
+        trajectory::build(p, &model, &iqsim_geo::trajectory::FlatGround::ELLIPSOID).unwrap()
     };
     let deg = core::f64::consts::PI / 180.0;
 

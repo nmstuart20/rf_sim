@@ -39,6 +39,10 @@ pub struct Scenario {
     /// Mode C altitude).
     #[serde(default)]
     pub world: World,
+    /// Terrain elevation data: DTED Levels 0–2 and GeoTIFF tiles in a directory
+    /// (contracts §25). Without it the Earth is smooth (the ellipsoid): AGL heights are
+    /// above the ellipsoid, and the run manifest carries a warning.
+    pub terrain: Option<TerrainSpec>,
     /// Where library items are looked up.
     #[serde(default)]
     pub library: Library,
@@ -149,6 +153,55 @@ pub struct World {
     /// pressure altitude (Mode C) and the geometric height of flight levels.
     #[schemars(with = "Option<Pressure>")]
     pub pressure_offset: Option<Spanned<Pressure>>,
+}
+
+/// Terrain tiles (contracts §25).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainSpec {
+    /// Directory holding the tiles (searched recursively for `.dt0`, `.dt1`, `.dt2`,
+    /// `.tif` and `.tiff`), relative to the scenario file unless absolute.
+    #[schemars(with = "String")]
+    pub path: Spanned<String>,
+    /// Only tiles overlapping this box are used and registered in the manifest
+    /// (default: every tile in the directory).
+    pub bounds: Option<TerrainBounds>,
+    /// Vertical datum of GeoTIFF tiles that declare none (`msl` or `ellipsoid`).
+    /// DTED is always MSL; a GeoTIFF's own vertical CRS takes precedence.
+    #[schemars(with = "Option<VerticalDatumSpec>")]
+    pub vertical_datum: Option<Spanned<VerticalDatumSpec>>,
+    /// Tile-cache limit in MiB of decoded posts (default 1024, 1 to 1048576). It
+    /// changes memory use and load counts, never a height.
+    #[schemars(with = "Option<u64>")]
+    pub cache_mib: Option<Spanned<u64>>,
+}
+
+/// A latitude/longitude box selecting terrain tiles.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainBounds {
+    /// South edge.
+    #[schemars(with = "Latitude")]
+    pub south: Spanned<Latitude>,
+    /// North edge (greater than `south`).
+    #[schemars(with = "Latitude")]
+    pub north: Spanned<Latitude>,
+    /// West edge.
+    #[schemars(with = "Longitude")]
+    pub west: Spanned<Longitude>,
+    /// East edge (greater than `west`; boxes do not wrap across ±180°).
+    #[schemars(with = "Longitude")]
+    pub east: Spanned<Longitude>,
+}
+
+/// The vertical reference of terrain heights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VerticalDatumSpec {
+    /// Mean sea level (the geoid of `[world] geoid`).
+    Msl,
+    /// The WGS84 ellipsoid.
+    Ellipsoid,
 }
 
 /// A geoid grid file.
@@ -342,8 +395,9 @@ pub enum TrajectoryKind {
     Route,
     /// A recorded track, smoothed to C2.
     Track,
-    /// A ground vehicle, clamped to the ground (the ellipsoid until terrain exists):
-    /// maneuvers without climbs, or waypoints at AGL heights.
+    /// A ground vehicle, clamped to the ground (the `[terrain]` surface, or the
+    /// ellipsoid without terrain): maneuvers without climbs, or waypoints at AGL
+    /// heights.
     Ground,
 }
 

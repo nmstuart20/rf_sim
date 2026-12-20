@@ -20,7 +20,7 @@ use iqsim_core::TruthTime;
 use crate::GeoError;
 use crate::trajectory::STANDARD_GRAVITY_M_S2;
 use crate::trajectory::earth::{normal, point, radii};
-use crate::trajectory::flight::{Air, Planner, Segment, Waypoint, fly, plan_err};
+use crate::trajectory::flight::{Air, Planner, Segment, Waypoint, plan_err};
 use crate::trajectory::piece::Piece;
 use crate::trajectory::profile::move_by;
 use crate::vec::Vec3;
@@ -87,9 +87,18 @@ fn leg(
         .heights
         .ellipsoid_height_m(wp.lat_rad, wp.lon_rad, wp.altitude)?;
     let target = point(normal(wp.lat_rad, wp.lon_rad), h_w);
-    let dh = h_w - air.h;
-    // Ground platforms change height the same way, between the waypoints' AGL
-    // heights over the placeholder ground.
+    // A ground platform that follows the ground changes its AGL offset from the
+    // current one to the waypoint's (its vertical channel is the AGL offset). Over a
+    // flat ground the heights change the same way, between the waypoints' AGL heights.
+    let clamped = planner.clamp(air)?.is_some();
+    let dh = if clamped {
+        if wp.altitude.reference() != iqsim_units::AltitudeRef::Agl {
+            return plan_err("a ground platform's waypoint altitudes must be AGL");
+        }
+        wp.altitude.meters() - planner.agl_m(air)?
+    } else {
+        h_w - air.h
+    };
     let climb = if dh.abs() > 1.0e-9 {
         move_by(&planner.climb_shape(air), dh, planner.limits.climb_rate_m_s)?
     } else {
@@ -101,14 +110,30 @@ fn leg(
     let n_w = normal(wp.lat_rad, wp.lon_rad);
     let (along0, cross0) = miss(air, n_w, target)?;
     let mut delta = libm::atan2(cross0, along0);
-    let mut duration = libm::hypot(along0, cross0) / air.speed;
+    // A ground platform's trials must stay on the terrain: its first guess takes the
+    // faster of the two speeds, so an accelerating leg does not overshoot far past the
+    // waypoint (review fix; aircraft and flat ground keep the start speed).
+    let guess_speed = if clamped {
+        air.speed.max(wp.speed_m_s.unwrap_or(air.speed))
+    } else {
+        air.speed
+    };
+    let mut duration = libm::hypot(along0, cross0) / guess_speed;
     for _ in 0..MAX_ITERATIONS {
         let omega = move_by(&planner.omega_shape(air), delta, omega_max)?;
         let turn_end = omega.duration();
         let min = turn_end.max(climb.duration()).max(speed.duration());
         let used = duration.max(min);
         let seg = Segment::new(omega, speed.clone(), climb.clone(), air.h, used)?;
-        let flown = fly(&seg, t, air, k)?;
+        let flown = match planner.fly(&seg, t, air, k) {
+            // A trial that leaves the terrain is shortened (towards the shortest leg
+            // the maneuvers allow) and tried again; the accepted leg is always covered.
+            Err(GeoError::Terrain(_)) if clamped && used > min => {
+                duration = min + 0.5 * (used - min);
+                continue;
+            }
+            r => r?,
+        };
         let e = &flown.end;
         let (along, cross) = miss(e, n_w, target)?;
         let distance = target.distance(e.position());
@@ -118,7 +143,14 @@ fn leg(
         {
             return Ok(flown);
         }
-        let vh = libm::sqrt((e.speed * e.speed - e.hdot * e.hdot).max(1.0));
+        // The horizontal speed: a ground platform's `hdot` is its AGL rate, so take it
+        // from the end velocity (review fix); others keep the channel formula.
+        let vh = if clamped {
+            let v = flown.end_kin[1];
+            (v - e.n * v.dot(e.n)).norm().max(1.0)
+        } else {
+            libm::sqrt((e.speed * e.speed - e.hdot * e.hdot).max(1.0))
+        };
         if used <= min && along < -ARRIVAL_TOLERANCE_M && duration < min {
             return plan_err(format!(
                 "the waypoint is too close: the turn, climb and speed change need {min} s"

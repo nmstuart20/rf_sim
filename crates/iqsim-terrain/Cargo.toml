@@ -10,6 +10,13 @@ publish.workspace = true
 iqsim-core.workspace = true
 iqsim-units.workspace = true
 iqsim-geo.workspace = true
+libm.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tiff.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true

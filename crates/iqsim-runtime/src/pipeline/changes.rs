@@ -12,7 +12,7 @@ use iqsim_core::{
     BlockSpec, NoiseStream, ResponseSpec, SampleIndex, SampleRate, StreamId, StreamKind,
     TruthDuration, TruthTime,
 };
-use iqsim_geo::trajectory::{FlatGround, Heights, Primitive, TurnEnd, TurnRate};
+use iqsim_geo::trajectory::{Heights, Primitive, TurnEnd, TurnRate};
 use iqsim_waveform::{ContinuousSource, EndPolicy, SourceTimeline};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -131,7 +131,7 @@ fn append(
     };
     let heights = Heights {
         model: &plan.resolved.altitude,
-        ground: &FlatGround::ELLIPSOID,
+        ground: plan.resolved.ground.ground(),
     };
     f.append(at, &[primitive], heights)
         .map_err(|e| e.to_string())?;

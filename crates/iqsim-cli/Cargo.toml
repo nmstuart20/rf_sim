@@ -31,6 +31,7 @@ serde_json.workspace = true
 [dev-dependencies]
 zmq.workspace = true
 iqsim-testkit.workspace = true
+iqsim-terrain.workspace = true
 
 [lints]
 workspace = true

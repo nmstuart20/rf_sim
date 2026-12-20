@@ -3,7 +3,8 @@
 //! [`build`] turns a platform's `[platforms.trajectory]` table into a
 //! [`Trajectory`]: a [`Static`] platform or a [`Flight`]. Scenario altitudes resolve
 //! through the run's [`AltitudeModel`] (geoid, atmosphere), and AGL heights over the
-//! ellipsoid, as everywhere until terrain exists. [`build_until`] also extends a
+//! run's ground: the terrain surface, or the ellipsoid without terrain (contracts
+//! §25.6). Ground platforms follow the ground. [`build_until`] also extends a
 //! flight whose plan ends before the run does, straight and level
 //! ([`Flight::extend_to`]), so every platform is defined for the whole run.
 
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use iqsim_core::TruthTime;
 use iqsim_geo::altitude::AltitudeModel;
 use iqsim_geo::trajectory::{
-    AttitudeMode, ClimbEnd, ClimbRate, FlatGround, Heights, Limits, Primitive, Start, TrackPoint,
+    AttitudeMode, ClimbEnd, ClimbRate, Ground, Heights, Limits, Primitive, Start, TrackPoint,
     TurnDirection, TurnEnd, TurnRate, Waypoint,
 };
 use iqsim_geo::{Flight, Geodetic, Quat, Static, Trajectory, Vec3};
@@ -29,12 +30,12 @@ fn bad(owner: &str, m: &str) -> ResolveError {
     ResolveError(format!("{owner}: {m}"))
 }
 
-fn geodetic(p: &Position, model: &AltitudeModel, owner: &str) -> Result<Geodetic, ResolveError> {
+fn geodetic(p: &Position, heights: &Heights<'_>, owner: &str) -> Result<Geodetic, ResolveError> {
     let (lat, lon) = (
         p.latitude().degrees().to_radians(),
         p.longitude().degrees().to_radians(),
     );
-    let h = model
+    let h = heights
         .ellipsoid_height_m(lat, lon, p.altitude())
         .map_err(geo(owner))?;
     Ok(Geodetic::new(lat, lon, h))
@@ -158,9 +159,14 @@ fn waypoint(lat: f64, lon: f64, alt: Altitude, speed: Option<f64>) -> Waypoint {
     }
 }
 
-/// The platform's trajectory as planned (module docs). Expects a lint-clean scenario.
-pub fn build(p: &Platform, model: &AltitudeModel) -> Result<Arc<dyn Trajectory>, ResolveError> {
-    build_inner(p, model, None)
+/// The platform's trajectory as planned (module docs), over `ground`. Expects a
+/// lint-clean scenario.
+pub fn build(
+    p: &Platform,
+    model: &AltitudeModel,
+    ground: &dyn Ground,
+) -> Result<Arc<dyn Trajectory>, ResolveError> {
+    build_inner(p, model, ground, None)
 }
 
 /// The platform's trajectory, extended straight and level to at least `until` if its
@@ -168,28 +174,27 @@ pub fn build(p: &Platform, model: &AltitudeModel) -> Result<Arc<dyn Trajectory>,
 pub fn build_until(
     p: &Platform,
     model: &AltitudeModel,
+    ground: &dyn Ground,
     until: TruthTime,
 ) -> Result<Arc<dyn Trajectory>, ResolveError> {
-    build_inner(p, model, Some(until))
+    build_inner(p, model, ground, Some(until))
 }
 
 fn build_inner(
     p: &Platform,
     model: &AltitudeModel,
+    ground: &dyn Ground,
     until: Option<TruthTime>,
 ) -> Result<Arc<dyn Trajectory>, ResolveError> {
     let owner = format!("platform \"{}\"", p.name.as_str());
     let owner = owner.as_str();
     let t = &p.trajectory;
-    let heights = Heights {
-        model,
-        ground: &FlatGround::ELLIPSOID,
-    };
+    let heights = Heights { model, ground };
     let position = || {
         p.position
             .as_ref()
             .ok_or_else(|| bad(owner, "needs a position"))
-            .and_then(|pos| geodetic(pos, model, owner))
+            .and_then(|pos| geodetic(pos, &heights, owner))
     };
     let start = || -> Result<Start, ResolveError> {
         Ok(Start {
@@ -252,7 +257,7 @@ fn build_inner(
                 .map(|q| {
                     let q = q.get_ref();
                     let (lat, lon) = (q.lat.degrees().to_radians(), q.lon.degrees().to_radians());
-                    let h = model
+                    let h = heights
                         .ellipsoid_height_m(lat, lon, q.alt)
                         .map_err(geo(owner))?;
                     Ok(TrackPoint {

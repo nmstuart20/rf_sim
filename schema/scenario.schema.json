@@ -97,6 +97,10 @@
         "$ref": "#/$defs/Sink"
       }
     },
+    "terrain": {
+      "description": "Terrain elevation data: DTED Levels 0–2 and GeoTIFF tiles in a directory\n(contracts §25). Without it the Earth is smooth (the ellipsoid): AGL heights are\nabove the ellipsoid, and the run manifest carries a warning.",
+      "$ref": "#/$defs/TerrainSpec"
+    },
     "truth": {
       "description": "Truth-log settings (privileged output, never consumer-visible).",
       "$ref": "#/$defs/TruthSpec"
@@ -3809,6 +3813,63 @@
         }
       ]
     },
+    "TerrainBounds": {
+      "description": "A latitude/longitude box selecting terrain tiles.",
+      "type": "object",
+      "properties": {
+        "east": {
+          "description": "East edge (greater than `west`; boxes do not wrap across ±180°).",
+          "$ref": "#/$defs/Longitude"
+        },
+        "north": {
+          "description": "North edge (greater than `south`).",
+          "$ref": "#/$defs/Latitude"
+        },
+        "south": {
+          "description": "South edge.",
+          "$ref": "#/$defs/Latitude"
+        },
+        "west": {
+          "description": "West edge.",
+          "$ref": "#/$defs/Longitude"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "south",
+        "north",
+        "west",
+        "east"
+      ]
+    },
+    "TerrainSpec": {
+      "description": "Terrain tiles (contracts §25).",
+      "type": "object",
+      "properties": {
+        "bounds": {
+          "description": "Only tiles overlapping this box are used and registered in the manifest\n(default: every tile in the directory).",
+          "$ref": "#/$defs/TerrainBounds"
+        },
+        "cache_mib": {
+          "description": "Tile-cache limit in MiB of decoded posts (default 1024, 1 to 1048576). It\nchanges memory use and load counts, never a height.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "path": {
+          "description": "Directory holding the tiles (searched recursively for `.dt0`, `.dt1`, `.dt2`,\n`.tif` and `.tiff`), relative to the scenario file unless absolute.",
+          "type": "string"
+        },
+        "vertical_datum": {
+          "description": "Vertical datum of GeoTIFF tiles that declare none (`msl` or `ellipsoid`).\nDTED is always MSL; a GeoTIFF's own vertical CRS takes precedence.",
+          "$ref": "#/$defs/VerticalDatumSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ]
+    },
     "TimestampModel": {
       "description": "Timestamp-clock models.",
       "oneOf": [
@@ -3966,7 +4027,7 @@
           "const": "track"
         },
         {
-          "description": "A ground vehicle, clamped to the ground (the ellipsoid until terrain exists):\nmaneuvers without climbs, or waypoints at AGL heights.",
+          "description": "A ground vehicle, clamped to the ground (the `[terrain]` surface, or the\nellipsoid without terrain): maneuvers without climbs, or waypoints at AGL\nheights.",
           "type": "string",
           "const": "ground"
         }
@@ -3982,6 +4043,21 @@
         }
       },
       "additionalProperties": false
+    },
+    "VerticalDatumSpec": {
+      "description": "The vertical reference of terrain heights.",
+      "oneOf": [
+        {
+          "description": "Mean sea level (the geoid of `[world] geoid`).",
+          "type": "string",
+          "const": "msl"
+        },
+        {
+          "description": "The WGS84 ellipsoid.",
+          "type": "string",
+          "const": "ellipsoid"
+        }
+      ]
     },
     "WaypointSpec": {
       "description": "A route waypoint.",

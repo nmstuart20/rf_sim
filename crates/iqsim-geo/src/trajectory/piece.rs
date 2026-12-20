@@ -58,6 +58,32 @@ impl Piece {
         k0: [Vec3; 3],
         k1: [Vec3; 3],
     ) -> Result<Self, GeoError> {
+        Self::hermite_with(start, end, k0, k1, true)
+    }
+
+    /// As [`hermite`](Self::hermite), but always with the actual displacement
+    /// `p₁ − p₀`, so the piece ends exactly (within position rounding) at `p₁` however
+    /// short it is. For terrain following (prompt 22 review fix): the C1 terrain
+    /// surface has acceleration jumps at post boundaries, which the short-piece
+    /// displacement formula (exact only for smooth motion) would turn into position
+    /// jumps of millimetres at knots. The price is rounding noise in the acceleration
+    /// of very short pieces (~6·10⁻² m/s² at 1 ms, ~6·10⁻⁴ m/s² at 10 ms).
+    pub fn hermite_exact(
+        start: TruthTime,
+        end: TruthTime,
+        k0: [Vec3; 3],
+        k1: [Vec3; 3],
+    ) -> Result<Self, GeoError> {
+        Self::hermite_with(start, end, k0, k1, false)
+    }
+
+    fn hermite_with(
+        start: TruthTime,
+        end: TruthTime,
+        k0: [Vec3; 3],
+        k1: [Vec3; 3],
+        allow_short: bool,
+    ) -> Result<Self, GeoError> {
         let span = i128::from(end.as_ps()) - i128::from(start.as_ps());
         if span <= 0 {
             return Err(GeoError::Trajectory(
@@ -67,7 +93,7 @@ impl Piece {
         let t = span as f64 / 1.0e12;
         let (t2, t3) = (t * t, t * t * t);
         let (t4, t5) = (t3 * t, t3 * t2);
-        let short = t < SHORT_PIECE_S;
+        let short = allow_short && t < SHORT_PIECE_S;
         let axis = |f: fn(Vec3) -> f64| {
             let (p0, v0, a0) = (f(k0[0]), f(k0[1]), f(k0[2]));
             let (p1, v1, a1) = (f(k1[0]), f(k1[1]), f(k1[2]));

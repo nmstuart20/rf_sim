@@ -133,13 +133,68 @@ pub(crate) fn seconds_since(t: AcqInstant, t0: TruthTime) -> f64 {
     (ps as f64 + frac) / 1.0e12
 }
 
-/// The ground under a ground-clamped platform: its ellipsoid height at a point.
+/// The ground under a ground-clamped platform, and the surface AGL heights are
+/// measured from (contracts §13.8, §25.6).
 ///
-/// Placeholder until terrain (prompt 22): [`FlatGround`] is a constant height. A
-/// terrain model must be C2 along the path, or the clamped motion is not.
+/// [`FlatGround`] is a constant height, and ground platforms over it keep the
+/// pre-terrain behaviour: the height channel alone moves them. A ground that is not
+/// [flat](Self::is_flat) is followed: a ground platform's ellipsoid height is
+/// `surface(φ, λ) + AGL`, with its vertical rate and acceleration from the surface's
+/// slope and curvature along the track. The surface must be C1 with bounded second
+/// derivatives; the flown path is C2 by construction (quintic Hermite pieces through
+/// node kinematics).
 pub trait Ground: Send + Sync + fmt::Debug {
     /// Ellipsoid height of the ground at (φ, λ) radians, metres.
-    fn height_m(&self, lat_rad: f64, lon_rad: f64) -> f64;
+    fn height_m(&self, lat_rad: f64, lon_rad: f64) -> Result<f64, GeoError>;
+
+    /// The height with its first and second derivatives along local north and east
+    /// (per metre of horizontal displacement). The default has zero slope.
+    fn surface(&self, lat_rad: f64, lon_rad: f64) -> Result<GroundSurface, GeoError> {
+        Ok(GroundSurface::level(self.height_m(lat_rad, lon_rad)?))
+    }
+
+    /// Whether this is a constant-height ground, so ground platforms keep the
+    /// pre-terrain motion (only [`FlatGround`] is).
+    fn is_flat(&self) -> bool {
+        false
+    }
+
+    /// The horizontal scale of the surface's detail (its post spacing), metres, which
+    /// bounds the node and integration spacing of motion that follows it.
+    fn resolution_m(&self) -> Option<f64> {
+        None
+    }
+}
+
+/// A ground height with its slope and curvature in the local horizontal plane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundSurface {
+    /// Ellipsoid height, metres.
+    pub height_m: f64,
+    /// ∂h/∂north (metres per metre).
+    pub d_north: f64,
+    /// ∂h/∂east.
+    pub d_east: f64,
+    /// ∂²h/∂north² (per metre).
+    pub d_north_north: f64,
+    /// ∂²h/∂north∂east.
+    pub d_north_east: f64,
+    /// ∂²h/∂east².
+    pub d_east_east: f64,
+}
+
+impl GroundSurface {
+    /// A level surface at `height_m`.
+    pub const fn level(height_m: f64) -> Self {
+        Self {
+            height_m,
+            d_north: 0.0,
+            d_east: 0.0,
+            d_north_north: 0.0,
+            d_north_east: 0.0,
+            d_east_east: 0.0,
+        }
+    }
 }
 
 /// Ground at a constant ellipsoid height everywhere.
@@ -150,14 +205,18 @@ pub struct FlatGround {
 }
 
 impl FlatGround {
-    /// The ellipsoid itself, which is how AGL heights resolve until terrain exists
-    /// (contracts §11.4).
+    /// The ellipsoid itself: how AGL heights resolve on the smooth Earth, when no
+    /// terrain is loaded (contracts §11.4, §25).
     pub const ELLIPSOID: Self = Self { height_m: 0.0 };
 }
 
 impl Ground for FlatGround {
-    fn height_m(&self, _lat_rad: f64, _lon_rad: f64) -> f64 {
-        self.height_m
+    fn height_m(&self, _lat_rad: f64, _lon_rad: f64) -> Result<f64, GeoError> {
+        Ok(self.height_m)
+    }
+
+    fn is_flat(&self) -> bool {
+        true
     }
 }
 
@@ -180,7 +239,7 @@ impl Heights<'_> {
         alt: Altitude,
     ) -> Result<f64, GeoError> {
         match alt.reference() {
-            AltitudeRef::Agl => Ok(self.ground.height_m(lat_rad, lon_rad) + alt.meters()),
+            AltitudeRef::Agl => Ok(self.ground.height_m(lat_rad, lon_rad)? + alt.meters()),
             _ => self.model.ellipsoid_height_m(lat_rad, lon_rad, alt),
         }
     }

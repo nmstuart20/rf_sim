@@ -1,8 +1,37 @@
 //! Terrain assets and terrain-dependent propagation paths.
-//! Per the plan section "Antennas and propagation", this crate owns DTED/GeoTIFF
-//! elevation loading and tile caching, terrain visibility, diffraction,
-//! and ground-reflection geometry with deterministic path selection.
 //!
-//! Dependencies: iqsim-core, iqsim-units, iqsim-geo.
+//! Per the plan section "Antennas and propagation" (Terrain), this crate owns elevation
+//! data: an in-house DTED reader for Levels 0, 1 and 2 ([`dted`]), a GeoTIFF reader
+//! ([`geotiff`], the TIFF container through the `tiff` crate, GeoKeys parsed here), a
+//! tile index over a directory with selection by bounds ([`index`]), a verified,
+//! size-limited tile cache ([`cache`]), bilinear elevation queries, the bicubic ground
+//! surface that ground platforms follow, and terrain profiles ([`terrain`]). Line of
+//! sight, diffraction and ground reflection follow in prompt 23. Contracts §25.
+//!
+//! [`synth`] writes small synthetic DTED and GeoTIFF files for tests.
+//!
+//! Dependencies: iqsim-core, iqsim-units, iqsim-geo; external `tiff`, `sha2`, `hex`,
+//! `libm`.
 
 #![forbid(unsafe_code)]
+
+pub mod cache;
+pub mod dted;
+pub mod error;
+pub mod geotiff;
+pub mod grid;
+pub mod index;
+pub mod synth;
+pub mod terrain;
+
+pub use cache::{CacheStats, InputCheck, TileCache};
+pub use error::TerrainError;
+pub use geotiff::VerticalDatum;
+pub use grid::PostGrid;
+pub use index::{
+    Bounds, SelectedTile, TileFormat, TileIndex, TileInfo, hash_file, info_from_bytes,
+};
+pub use terrain::{Elevation, Profile, ProfilePoint, Sample, Terrain, TerrainGround};
+
+/// Default tile-cache limit: 1 GiB of decoded posts (about 20 Level 2 cells).
+pub const DEFAULT_CACHE_BYTES: u64 = 1 << 30;

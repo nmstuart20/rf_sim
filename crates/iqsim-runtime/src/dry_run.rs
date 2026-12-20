@@ -10,9 +10,10 @@
 //! it adds the geometry fit's segment and split counts and the render cost: the
 //! work list's path-samples per second of scenario, pulses counted only within their
 //! pulse extents (the CPU kernel skips empty chunks), and dense (every segment
-//! sample). Emitters in every target's stop band, terrain coverage (a stub until
-//! prompt 22), the output budget (contracts §8) and every lint diagnostic complete
-//! it.
+//! sample). Emitters in every target's stop band, terrain coverage (the source,
+//! levels, spacing and tiles, and per platform how many of its sampled positions the
+//! selected tiles cover; contracts §25.8), the output budget (contracts §8) and every
+//! lint diagnostic complete it.
 //!
 //! The received power of a path is its amplitude polynomial's largest magnitude in
 //! the block (volts at the target's reference plane, antenna gains and blockage
@@ -178,13 +179,196 @@ pub struct LinkReport {
     pub fit: FitCounts,
 }
 
-/// Terrain coverage.
+/// Terrain coverage (contracts §25.8).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TerrainReport {
-    /// `not_modeled` until prompt 22.
+    /// `smooth_earth` (no `[terrain]`) or `loaded`.
     pub status: &'static str,
-    /// What that means.
+    /// What terrain affects in this build.
     pub note: &'static str,
+    /// `terrain.path` as written in the scenario.
+    pub source: Option<String>,
+    /// Formats present (`dted0`, `dted1`, `dted2`, `geotiff`).
+    pub formats: Vec<String>,
+    /// Selection box `[south, north, west, east]`, degrees.
+    pub bounds: Option<[f64; 4]>,
+    /// Finest post spacing, metres.
+    pub resolution_m: Option<f64>,
+    /// Total bytes of the selected tiles.
+    pub bytes: u64,
+    /// The selected tiles.
+    pub tiles: Vec<TerrainTileReport>,
+    /// Per platform, coverage of its sampled positions.
+    pub platforms: Vec<PlatformCoverage>,
+}
+
+/// One selected tile in the dry run.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TerrainTileReport {
+    /// Path relative to the terrain directory.
+    pub rel_path: String,
+    /// Format.
+    pub format: String,
+    /// Latitude post spacing, arcseconds.
+    pub lat_spacing_arcsec: f64,
+    /// Longitude post spacing, arcseconds.
+    pub lon_spacing_arcsec: f64,
+    /// `msl` or `ellipsoid`.
+    pub vertical_datum: String,
+    /// File length.
+    pub byte_len: u64,
+}
+
+/// How much of a platform's motion the terrain covers: its position sampled at
+/// every bin start and at the run's end (within its trajectory's span).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PlatformCoverage {
+    /// Platform.
+    pub platform: String,
+    /// Trajectory kind.
+    pub kind: String,
+    /// Positions sampled.
+    pub samples: usize,
+    /// Over a height.
+    pub covered: usize,
+    /// Over a void post.
+    pub void: usize,
+    /// Outside every selected tile.
+    pub outside: usize,
+    /// First sample not over a height, seconds.
+    pub first_gap_s: Option<f64>,
+}
+
+const TERRAIN_NOTE: &str = "AGL heights and ground platforms use the terrain; line of sight, diffraction and ground reflection arrive with prompt 23, so links are still free space";
+const SMOOTH_NOTE: &str =
+    "no [terrain]: AGL heights are above the WGS84 ellipsoid and links are free space";
+
+/// The terrain section, and a warning per platform that leaves coverage.
+fn terrain_report(
+    scenario: &Scenario,
+    r: &crate::plan::ResolvedScenario,
+    bin_ps: i64,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<TerrainReport, RunError> {
+    let crate::terrain::ResolvedTerrain::Tiles {
+        bounds,
+        formats,
+        resolution_m,
+        tiles,
+        ..
+    } = &r.world.terrain
+    else {
+        return Ok(TerrainReport {
+            status: "smooth_earth",
+            note: SMOOTH_NOTE,
+            source: None,
+            formats: Vec::new(),
+            bounds: None,
+            resolution_m: None,
+            bytes: 0,
+            tiles: Vec::new(),
+            platforms: Vec::new(),
+        });
+    };
+    let terrain = r.ground.terrain().ok_or_else(|| {
+        RunError::Resolve(crate::plan::ResolveError(
+            "terrain record without loaded tiles".to_owned(),
+        ))
+    })?;
+    // Bin starts and the run end, in integer picoseconds (review fix: summing float
+    // seconds could land just short of the end and count it twice).
+    let mut times: Vec<i64> = Vec::new();
+    let mut t = 0_i64;
+    while t < r.duration_ps {
+        times.push(t);
+        t = t.saturating_add(bin_ps.max(1));
+    }
+    times.push(r.duration_ps);
+    let mut platforms = Vec::new();
+    for p in &r.platforms {
+        let Some(traj) = r.trajectories.0.get(&p.name) else {
+            continue;
+        };
+        let span = traj.span();
+        let mut c = PlatformCoverage {
+            platform: p.name.clone(),
+            kind: p.kind.clone(),
+            samples: 0,
+            covered: 0,
+            void: 0,
+            outside: 0,
+            first_gap_s: None,
+        };
+        for &tp in &times {
+            let at = iqsim_core::TruthTime::from_ps(tp);
+            let ts = tp as f64 / 1e12;
+            if span.start.is_some_and(|s| at < s) || span.end.is_some_and(|e| at > e) {
+                continue;
+            }
+            let g = traj
+                .state_at(at)
+                .and_then(|st| st.position.to_geodetic())
+                .map_err(|e| {
+                    RunError::Resolve(crate::plan::ResolveError(format!(
+                        "platform \"{}\": {e}",
+                        p.name
+                    )))
+                })?;
+            c.samples += 1;
+            match terrain.elevation(g.lat_deg(), g.lon_deg()).map_err(|e| {
+                RunError::Resolve(crate::plan::ResolveError(format!("terrain: {e}")))
+            })? {
+                iqsim_terrain::Sample::Height(_) => c.covered += 1,
+                iqsim_terrain::Sample::Void => c.void += 1,
+                iqsim_terrain::Sample::Outside => c.outside += 1,
+            }
+            if c.covered < c.samples && c.first_gap_s.is_none() {
+                c.first_gap_s = Some(ts);
+            }
+        }
+        if c.covered < c.samples
+            && let Some(sp) = scenario
+                .platforms
+                .iter()
+                .find(|x| x.name.as_str() == p.name)
+        {
+            diagnostics.push(
+                Diagnostic::warning(
+                    sp.name.span(),
+                    format!(
+                        "platform \"{}\" is outside terrain coverage (or over void posts) in {} of {} sampled positions, from {:.6} s: there it has no terrain",
+                        p.name,
+                        c.samples - c.covered,
+                        c.samples,
+                        c.first_gap_s.unwrap_or(0.0)
+                    ),
+                )
+                .with_help("add tiles that cover it to the terrain directory, or widen [terrain] bounds"),
+            );
+        }
+        platforms.push(c);
+    }
+    Ok(TerrainReport {
+        status: "loaded",
+        note: TERRAIN_NOTE,
+        source: scenario.terrain.as_ref().map(|t| t.path.get_ref().clone()),
+        formats: formats.clone(),
+        bounds: *bounds,
+        resolution_m: Some(*resolution_m),
+        bytes: tiles.iter().map(|t| t.byte_len).sum(),
+        tiles: tiles
+            .iter()
+            .map(|t| TerrainTileReport {
+                rel_path: t.rel_path.clone(),
+                format: t.format.clone(),
+                lat_spacing_arcsec: t.lat_spacing_arcsec,
+                lon_spacing_arcsec: t.lon_spacing_arcsec,
+                vertical_datum: t.vertical_datum.clone(),
+                byte_len: t.byte_len,
+            })
+            .collect(),
+        platforms,
+    })
 }
 
 /// The dry-run report.
@@ -765,6 +949,12 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
             );
         }
     }
+    let terrain = terrain_report(
+        &parts.scenario,
+        r,
+        i64::try_from(bin_blocks.saturating_mul(block_ps)).unwrap_or(i64::MAX),
+        &mut diagnostics,
+    )?;
     diagnostics.sort_by_key(|d| {
         d.span
             .as_ref()
@@ -781,10 +971,7 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
         targets: target_reports,
         links: link_reports,
         out_of_band,
-        terrain: TerrainReport {
-            status: "not_modeled",
-            note: "terrain arrives with prompt 22: every link is free space, with no terrain or Earth-curvature blockage, diffraction or reflection",
-        },
+        terrain,
         budget,
         devices,
         diagnostics,
@@ -945,6 +1132,77 @@ fn opt(x: Option<f64>, f: impl Fn(f64) -> String) -> String {
 }
 
 impl DryRunReport {
+    fn write_terrain(&self, out: &mut String) {
+        let t = &self.terrain;
+        if t.status == "smooth_earth" {
+            let _ = writeln!(out, "Terrain coverage: smooth Earth ({})", t.note);
+            return;
+        }
+        let mut spacings: Vec<String> = t
+            .tiles
+            .iter()
+            .map(|x| {
+                format!(
+                    "{} {}″×{}″",
+                    x.format, x.lat_spacing_arcsec, x.lon_spacing_arcsec
+                )
+            })
+            .collect();
+        spacings.sort();
+        spacings.dedup();
+        let _ = writeln!(
+            out,
+            "Terrain coverage: {} ({} tile{}, {:.1} MiB; {}; finest post spacing {:.1} m){}",
+            t.source.as_deref().unwrap_or("-"),
+            t.tiles.len(),
+            if t.tiles.len() == 1 { "" } else { "s" },
+            t.bytes as f64 / f64::from(1_u32 << 20),
+            spacings.join(", "),
+            t.resolution_m.unwrap_or(0.0),
+            t.bounds.map_or(String::new(), |b| format!(
+                ", bounds {}° to {}° N, {}° to {}° E",
+                b[0], b[1], b[2], b[3]
+            ))
+        );
+        let mut rows = vec![vec![
+            "  tile".to_owned(),
+            "format".to_owned(),
+            "spacing".to_owned(),
+            "vertical".to_owned(),
+        ]];
+        for x in &t.tiles {
+            rows.push(vec![
+                format!("  {}", x.rel_path),
+                x.format.clone(),
+                format!("{}″×{}″", x.lat_spacing_arcsec, x.lon_spacing_arcsec),
+                x.vertical_datum.clone(),
+            ]);
+        }
+        out.push_str(&table(&rows));
+        let mut rows = vec![vec![
+            "  platform".to_owned(),
+            "kind".to_owned(),
+            "samples".to_owned(),
+            "covered".to_owned(),
+            "void".to_owned(),
+            "outside".to_owned(),
+            "first gap".to_owned(),
+        ]];
+        for p in &t.platforms {
+            rows.push(vec![
+                format!("  {}", p.platform),
+                p.kind.clone(),
+                p.samples.to_string(),
+                p.covered.to_string(),
+                p.void.to_string(),
+                p.outside.to_string(),
+                opt(p.first_gap_s, |s| format!("{s:.6} s")),
+            ]);
+        }
+        out.push_str(&table(&rows));
+        let _ = writeln!(out, "  {}", t.note);
+    }
+
     /// The terminal summary.
     pub fn text(&self) -> String {
         let mut out = String::new();
@@ -1047,7 +1305,7 @@ impl DryRunReport {
                 self.out_of_band.join(", ")
             }
         );
-        let _ = writeln!(out, "Terrain coverage: not modeled ({})", self.terrain.note);
+        self.write_terrain(&mut out);
         out.push_str("\nGeometry fits (per target, all links)\n");
         let reasons = [
             "rx_knot",
