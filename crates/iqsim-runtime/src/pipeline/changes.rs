@@ -339,6 +339,13 @@ impl<'p> Changes<'p> {
         }
         let mut links = LinkModel::new();
         links.set_altitude(r.altitude.clone());
+        if let Some(p) = &r.propagation {
+            links.set_propagation(
+                p,
+                r.ground.terrain().cloned(),
+                crate::geometry::TERRAIN_UPDATE_PS,
+            )?;
+        }
         for (i, &(index, _)) in plan.channels.iter().enumerate() {
             let e = &r.emitters[index];
             if e.is_scheduled() {

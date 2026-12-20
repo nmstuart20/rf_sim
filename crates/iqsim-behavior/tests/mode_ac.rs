@@ -67,6 +67,8 @@ impl LinkQuery for Mock {
             shadow: 1.0,
             tx_blocked: false,
             rx_blocked: false,
+            obstructed: false,
+            diffraction_loss_db: 0.0,
             received_power_w: r.power_w * g,
         })
     }

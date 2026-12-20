@@ -55,9 +55,30 @@ pub struct LinkReport {
     pub tx_blocked: bool,
     /// The receive ray is blocked by the receiver's airframe.
     pub rx_blocked: bool,
+    /// The direct ray is obstructed by terrain or the Earth (contracts §26.2). Always
+    /// false without propagation.
+    pub obstructed: bool,
+    /// Applied direct-ray diffraction loss, dB (0 when clear or without
+    /// propagation), as the renderer applies it (contracts §26.8).
+    pub diffraction_loss_db: f64,
     /// Received power at the receive antenna output, W:
-    /// `P_t · free_space · tx_gain · rx_gain · polarization · shadow`.
+    /// `P_t · free_space · tx_gain · rx_gain · polarization · shadow ·
+    /// 10^(−diffraction_loss_db/10)`. A multipath link reports its direct ray only:
+    /// a reflection never changes a listener's timing or sensitivity (§26.8).
     pub received_power_w: f64,
+}
+
+/// When an emission's pulse train can arrive at a receiver, over every modelled
+/// path (contracts §16.2, §26.8).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArrivalSpan {
+    /// Direct-ray arrival of the first pulse start (rounded up to 1 ps, as
+    /// [`LinkReport::arrival`]). No path arrives earlier.
+    pub first: TruthTime,
+    /// Direct-ray light time of the first pulse start, s.
+    pub first_delay_s: f64,
+    /// No path delivers any part of the last pulse end later than this.
+    pub last: TruthTime,
 }
 
 /// Answers link queries. Implementations are pure: the same request gives the same
@@ -66,6 +87,28 @@ pub trait LinkQuery {
     /// What `request.rx` sees from the emission (an error names what failed, for
     /// example a light-time solution or an unknown antenna).
     fn query(&self, request: &LinkRequest) -> Result<LinkReport, String>;
+
+    /// The arrivals of an emission whose first pulse starts at `request.emit_time`
+    /// and whose last pulse ends at `last_emit` (not before it). The default asks
+    /// [`query`](Self::query) at both instants, which is exact for a single path:
+    /// arrival `t + τ(t)` increases with `t`. A model with delayed paths (a
+    /// reflection) must extend `last` to cover them.
+    fn arrival_span(
+        &self,
+        request: &LinkRequest,
+        last_emit: TruthTime,
+    ) -> Result<ArrivalSpan, String> {
+        let first = self.query(request)?;
+        let last = self.query(&LinkRequest {
+            emit_time: last_emit,
+            ..*request
+        })?;
+        Ok(ArrivalSpan {
+            first: first.arrival,
+            first_delay_s: first.delay_s,
+            last: last.arrival,
+        })
+    }
 
     /// The ISA pressure altitude, ft, of the platform carrying `antenna` at `at`
     /// (its origin, through the run's geoid and local pressure: contracts §12.6). A

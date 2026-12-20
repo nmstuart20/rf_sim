@@ -52,7 +52,7 @@ pub use event::{
     Reception,
 };
 pub use library::{Periodic, Responder, single_pulse};
-pub use link::{AntennaId, LinkQuery, LinkReport, LinkRequest};
+pub use link::{AntennaId, ArrivalSpan, LinkQuery, LinkReport, LinkRequest};
 pub use mode_ac::{
     CONTROL_CHANNEL, InterrogatorConfig, ModeAcTransponder, SUM_CHANNEL, SsrInterrogator,
     TransponderConfig, TransponderCounts,

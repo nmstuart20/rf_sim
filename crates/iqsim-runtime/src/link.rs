@@ -8,18 +8,69 @@
 //! received power is `P_t · (λ/(4π·R))² · |c|²`, the power form of the amplitude the
 //! renderer fits (contracts §15.4). A path between two isotropic platform origins
 //! without airframes has gain exactly 1, as in the scene builder.
+//!
+//! With propagation configured ([`LinkModel::set_propagation`], contracts §26.8) a
+//! report still describes the direct ray only: timing is unchanged, and the power
+//! takes the direct ray's diffraction loss as the renderer holds it, from full
+//! queries on the same update grid ([`Surveys`], [`Track`]). Reflections never
+//! change a listener's timing or sensitivity. Arrival windows
+//! ([`LinkQuery::arrival_span`]) extend over a reflection's excess delay limit.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use iqsim_antenna::link::{Installation, LinkAntennas};
-use iqsim_behavior::{AntennaId, LinkQuery, LinkReport, LinkRequest};
-use iqsim_core::{AcqInstant, TruthTime};
+use iqsim_behavior::{AntennaId, ArrivalSpan, LinkQuery, LinkReport, LinkRequest};
+use iqsim_core::{
+    AcqInstant, ChannelTimebase, ClockMap, IdealClockMap, OffsetFrequency, SampleRate, TruthTime,
+};
+use iqsim_geo::light_time::LightTime;
 use iqsim_geo::trajectory::Lookback;
 use iqsim_geo::{AltitudeModel, MAX_LOOKBACK, Mounted, SPEED_OF_LIGHT_M_S, Trajectory, light_time};
+use iqsim_terrain::{DiffractionLoss, Terrain};
 
 use crate::antenna::MountPlan;
+use crate::geometry::{
+    HELD_EXCESS_SLACK_PS, MAX_REFLECTED_EXCESS_PS, PathGeometry, PathModel, Propagation, Surveys,
+    Track,
+};
+use crate::propagation::ResolvedPropagation;
+
+/// How far a reflection can extend an emission's arrival window beyond its direct
+/// arrival, picoseconds (contracts §26.8): the excess limit, the held drift slack,
+/// and the same slack again for the direct delay's change over the excess delay.
+pub const REFLECTED_WINDOW_PS: i64 = MAX_REFLECTED_EXCESS_PS + 2 * HELD_EXCESS_SLACK_PS;
+
+/// Transition resolution of behavior link queries: an ideal 1 GS/s grid on the
+/// truth timeline (contracts §26.8).
+const SURVEY_RATE_HZ: u64 = 1_000_000_000;
+
+/// Update intervals of full queries kept per link behind the latest one asked for.
+/// The caches are pure memos, so this bounds memory and changes no value.
+const SURVEY_KEEP: i64 = 256;
+
+/// One link's held terrain state for behavior queries.
+struct LinkSurvey {
+    geometry: PathGeometry,
+    surveys: Surveys,
+    track: Track,
+    latest: i64,
+}
+
+/// Propagation settings and per-link caches of a link model.
+struct LinkPropagation {
+    /// The run's settings without reflection: listeners hear the direct ray only.
+    direct: ResolvedPropagation,
+    /// Whether the run models a reflection (arrival windows extend for it).
+    reflection: bool,
+    terrain: Option<Arc<Terrain>>,
+    interval_ps: i64,
+    rate: SampleRate,
+    clock: IdealClockMap,
+    /// By (transmit antenna, receive antenna, carrier µHz).
+    links: Mutex<BTreeMap<(u32, u32, i64), LinkSurvey>>,
+}
 
 struct End {
     name: String,
@@ -41,6 +92,8 @@ pub struct LinkModel {
     installs: Mutex<BTreeMap<(u32, i64), Installation>>,
     /// The run's altitude model (Mode C), if set.
     altitude: Option<AltitudeModel>,
+    /// Terrain diffraction and the reflection window (contracts §26.8), if set.
+    propagation: Option<LinkPropagation>,
 }
 
 impl fmt::Debug for LinkModel {
@@ -89,6 +142,141 @@ impl LinkModel {
         self.altitude = Some(model);
     }
 
+    /// Applies the run's propagation (contracts §26.8): direct-ray diffraction in
+    /// every report, from full queries every `interval_ps` of receive time (the
+    /// renderer's [`crate::geometry::TERRAIN_UPDATE_PS`]), and, with reflection,
+    /// arrival windows extended by [`REFLECTED_WINDOW_PS`]. `terrain` is the run's
+    /// loaded terrain, or `None` for the smooth ellipsoid.
+    pub fn set_propagation(
+        &mut self,
+        settings: &ResolvedPropagation,
+        terrain: Option<Arc<Terrain>>,
+        interval_ps: i64,
+    ) -> Result<(), String> {
+        Surveys::new(interval_ps).map_err(|e| e.to_string())?;
+        let rate = SampleRate::from_hz(SURVEY_RATE_HZ).map_err(|e| e.to_string())?;
+        self.propagation = Some(LinkPropagation {
+            direct: ResolvedPropagation {
+                k_factor: settings.k_factor,
+                reflection: None,
+            },
+            reflection: settings.reflection.is_some(),
+            terrain,
+            interval_ps,
+            rate,
+            clock: IdealClockMap::new(ChannelTimebase::new(TruthTime::EPOCH, rate)),
+            links: Mutex::new(BTreeMap::new()),
+        });
+        Ok(())
+    }
+
+    fn end(&self, id: AntennaId) -> Result<&End, String> {
+        self.ends
+            .get(id.0 as usize)
+            .ok_or_else(|| format!("unknown antenna {}", id.0))
+    }
+
+    /// The direct light time of `r` and whether both ends are plain origin mounts.
+    fn light_time(&self, r: &LinkRequest) -> Result<(LightTime, bool), String> {
+        let (tx, rx) = (self.end(r.tx)?, self.end(r.rx)?);
+        if r.carrier_uhz <= 0 || !(r.power_w.is_finite() && r.power_w >= 0.0) {
+            return Err("the carrier must be positive and the power finite".to_owned());
+        }
+        let (rx_traj, tx_traj, plain) = Self::trajectories(tx, rx);
+        let lt = light_time::solve_emit(
+            &**rx_traj,
+            &**tx_traj,
+            AcqInstant::from_truth_time(r.emit_time),
+        )
+        .map_err(|e| format!("{} → {}: {e}", tx.name, rx.name))?;
+        Ok((lt, plain))
+    }
+
+    // As in the scene builder: two origin mounts use the platform trajectories.
+    fn trajectories<'e>(
+        tx: &'e End,
+        rx: &'e End,
+    ) -> (&'e Arc<dyn Trajectory>, &'e Arc<dyn Trajectory>, bool) {
+        let plain = tx.mount.is_origin() && rx.mount.is_origin();
+        if plain {
+            (&rx.platform, &tx.platform_tx, plain)
+        } else {
+            (&rx.mounted, &tx.mounted_tx, plain)
+        }
+    }
+
+    /// The direct ray's diffraction at its receive instant, held between full
+    /// queries exactly as the renderer holds it (contracts §26.7–§26.8).
+    fn diffraction(
+        &self,
+        p: &LinkPropagation,
+        r: &LinkRequest,
+        lt: &LightTime,
+    ) -> Result<DiffractionLoss, String> {
+        let (tx, rx) = (self.end(r.tx)?, self.end(r.rx)?);
+        let fail = |e: &dyn fmt::Display| format!("{} → {}: {e}", tx.name, rx.name);
+        let mut links = p
+            .links
+            .lock()
+            .map_err(|_| "link survey cache lock poisoned".to_owned())?;
+        let link = match links.entry((r.tx.0, r.rx.0, r.carrier_uhz)) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let (rx_traj, tx_traj, _) = Self::trajectories(tx, rx);
+                e.insert(LinkSurvey {
+                    geometry: PathGeometry {
+                        rx: Arc::clone(rx_traj),
+                        tx: Arc::clone(tx_traj),
+                    },
+                    surveys: Surveys::new(p.interval_ps).map_err(|e| fail(&e))?,
+                    track: Track::new(),
+                    latest: i64::MIN,
+                })
+            }
+        };
+        let LinkSurvey {
+            geometry,
+            surveys,
+            track,
+            latest,
+        } = link;
+        let propagation = Propagation {
+            settings: &p.direct,
+            terrain: p.terrain.as_deref(),
+        };
+        // Only the direct ray's terrain state is used; it is independent of the
+        // antennas and of the waveform, so the model is isotropic and bare.
+        let model = PathModel {
+            geometry,
+            carrier_uhz: r.carrier_uhz,
+            offset: OffsetFrequency::from_hz(0).map_err(|e| fail(&e))?,
+            offset_hz: 0.0,
+            target_rate: p.rate,
+            coord: None,
+            offset_uhz: 0,
+            fold: None,
+            filtered: None,
+            volts_m: 1.0,
+            antennas: None,
+            boundaries: &[],
+        };
+        let t = lt.rx.instant;
+        if t < AcqInstant::from_truth_time(TruthTime::EPOCH) {
+            return Err(fail(
+                &"terrain queries need a reception at or after the epoch",
+            ));
+        }
+        // The first grid sample at or after the reception holds its topology, as a
+        // render target's first sample in a new state does.
+        let n = p.clock.index_at_or_after(t).map_err(|e| fail(&e))?;
+        let piece = track
+            .piece_at(surveys, &model, &propagation, &p.clock, n)
+            .map_err(|e| fail(&e))?;
+        *latest = (*latest).max(surveys.interval_of(t));
+        track.prune(surveys, latest.saturating_sub(SURVEY_KEEP));
+        Ok(piece.held.diffraction_at(t))
+    }
+
     /// The display name of `antenna`.
     pub fn name(&self, antenna: AntennaId) -> Option<&str> {
         self.ends.get(antenna.0 as usize).map(|e| e.name.as_str())
@@ -112,30 +300,22 @@ impl LinkModel {
     }
 }
 
+/// `emit_time + τ`, rounded up to the next picosecond.
+fn arrival(emit_time: TruthTime, tau_s: f64) -> Result<TruthTime, String> {
+    let tau_ps = libm::ceil(tau_s * 1e12);
+    if !(0.0..9.0e18).contains(&tau_ps) {
+        return Err(format!("light time {tau_s} s is out of range"));
+    }
+    emit_time
+        .as_ps()
+        .checked_add(tau_ps as i64)
+        .map(TruthTime::from_ps)
+        .ok_or_else(|| "arrival overflows truth time".to_owned())
+}
+
 impl LinkQuery for LinkModel {
     fn query(&self, r: &LinkRequest) -> Result<LinkReport, String> {
-        let end = |id: AntennaId| {
-            self.ends
-                .get(id.0 as usize)
-                .ok_or_else(|| format!("unknown antenna {}", id.0))
-        };
-        let (tx, rx) = (end(r.tx)?, end(r.rx)?);
-        if r.carrier_uhz <= 0 || !(r.power_w.is_finite() && r.power_w >= 0.0) {
-            return Err("the carrier must be positive and the power finite".to_owned());
-        }
-        // As in the scene builder: two origin mounts use the platform trajectories.
-        let plain = tx.mount.is_origin() && rx.mount.is_origin();
-        let (rx_traj, tx_traj) = if plain {
-            (&rx.platform, &tx.platform_tx)
-        } else {
-            (&rx.mounted, &tx.mounted_tx)
-        };
-        let lt = light_time::solve_emit(
-            &**rx_traj,
-            &**tx_traj,
-            AcqInstant::from_truth_time(r.emit_time),
-        )
-        .map_err(|e| format!("{} → {}: {e}", tx.name, rx.name))?;
+        let (lt, plain) = self.light_time(r)?;
         let carrier_hz = r.carrier_uhz as f64 * 1e-6;
         let lambda = SPEED_OF_LIGHT_M_S / carrier_hz;
         let friis = lambda / (4.0 * core::f64::consts::PI * lt.range_m);
@@ -164,20 +344,19 @@ impl LinkQuery for LinkModel {
                 g.gain.norm_sqr(),
             )
         };
-        let tau_ps = libm::ceil(lt.tau_s * 1e12);
-        if !(0.0..9.0e18).contains(&tau_ps) {
-            return Err(format!("light time {} s is out of range", lt.tau_s));
-        }
-        let arrival = r
-            .emit_time
-            .as_ps()
-            .checked_add(tau_ps as i64)
-            .map(TruthTime::from_ps)
-            .ok_or_else(|| "arrival overflows truth time".to_owned())?;
+        // Without propagation the power is exactly the free-space product.
+        let (obstructed, diffraction_loss_db, path) = match &self.propagation {
+            None => (false, 0.0, path),
+            Some(p) => {
+                let d = self.diffraction(p, r, &lt)?;
+                let v = d.voltage_factor;
+                (d.obstructed, d.loss_db, path * (v * v))
+            }
+        };
         Ok(LinkReport {
             emit_time: r.emit_time,
             delay_s: lt.tau_s,
-            arrival,
+            arrival: arrival(r.emit_time, lt.tau_s)?,
             range_m: lt.range_m,
             free_space,
             tx_gain,
@@ -186,7 +365,36 @@ impl LinkQuery for LinkModel {
             shadow,
             tx_blocked,
             rx_blocked,
+            obstructed,
+            diffraction_loss_db,
             received_power_w: r.power_w * free_space * path,
+        })
+    }
+
+    /// Light time alone at both instants (the same arrivals as [`Self::query`]),
+    /// with the end extended by [`REFLECTED_WINDOW_PS`] when reflection is modelled.
+    fn arrival_span(
+        &self,
+        request: &LinkRequest,
+        last_emit: TruthTime,
+    ) -> Result<ArrivalSpan, String> {
+        let (first, _) = self.light_time(request)?;
+        let (last, _) = self.light_time(&LinkRequest {
+            emit_time: last_emit,
+            ..*request
+        })?;
+        let mut end = arrival(last_emit, last.tau_s)?;
+        if self.propagation.as_ref().is_some_and(|p| p.reflection) {
+            end = end
+                .as_ps()
+                .checked_add(REFLECTED_WINDOW_PS)
+                .map(TruthTime::from_ps)
+                .ok_or_else(|| "the reflected arrival overflows truth time".to_owned())?;
+        }
+        Ok(ArrivalSpan {
+            first: arrival(request.emit_time, first.tau_s)?,
+            first_delay_s: first.tau_s,
+            last: end,
         })
     }
 

@@ -26,6 +26,22 @@ use crate::reflection::reflected_gain;
 /// reflected query before it reports no reflection (contracts §26.7).
 pub const FULL_QUERY_ROUNDS: u32 = 3;
 
+/// Largest reflected excess delay τ_r − τ_d a full query accepts, picoseconds
+/// (1 ms, contracts §26.8). A longer bounce is reported as no reflection, so an
+/// emission's arrival window can cover every echo without querying terrain.
+pub const MAX_REFLECTED_EXCESS_PS: i64 = 1_000_000_000;
+
+/// How far a held reflection's excess delay may drift beyond
+/// [`MAX_REFLECTED_EXCESS_PS`] between full queries before the held query fails,
+/// picoseconds (10 µs, contracts §26.8).
+pub const HELD_EXCESS_SLACK_PS: i64 = 10_000_000;
+
+/// The excess delay τ_r − τ_d of a reflected ray over the direct ray of the same
+/// query, seconds.
+fn excess_s(reflected_m: f64, direct: &LightTime) -> f64 {
+    reflected_m / C - direct.tau_s
+}
+
 /// Settings for geometry queries on a link with propagation configured.
 #[derive(Clone, Copy, Debug)]
 pub struct Propagation<'a> {
@@ -344,7 +360,12 @@ impl Propagation<'_> {
         );
         let reflected = match self.ground(carrier_uhz)? {
             None => None,
+            // Beyond the excess limit there is no modelled reflection (§26.8). The
+            // search prefers the shortest bounce, so no other one is shorter.
             Some((ground, roughness)) => full_bounce(geometry, self.terrain, &params, side, &lt)?
+                .filter(|hit| {
+                    excess_s(hit.path.length_m(), &lt) <= MAX_REFLECTED_EXCESS_PS as f64 * 1e-12
+                })
                 .map(|hit| hit.solution(antennas, ground, roughness))
                 .transpose()?,
         };
@@ -434,6 +455,14 @@ impl Propagation<'_> {
                 surface.reflector()
             ))
         })?;
+        let excess = excess_s(hit.path.length_m(), lt);
+        if excess > (MAX_REFLECTED_EXCESS_PS + HELD_EXCESS_SLACK_PS) as f64 * 1e-12 {
+            return Err(GeoError::LightTime(format!(
+                "held reflector {:?} drifted to an excess delay of {excess} s between \
+                 terrain updates, beyond the arrival windows",
+                surface.reflector()
+            )));
+        }
         hit.solution(antennas, ground, roughness).map(Some)
     }
 }

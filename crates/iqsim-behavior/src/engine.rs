@@ -12,7 +12,7 @@ use iqsim_core::{
 
 use crate::emission::{Cause, Emission, EmissionId, EmissionSpec};
 use crate::event::{Command, EntityId, Event, EventKey, EventKind, IngressSeq, Lane, Reception};
-use crate::link::{AntennaId, LinkQuery, LinkReport, LinkRequest};
+use crate::link::{AntennaId, ArrivalSpan, LinkQuery, LinkReport, LinkRequest};
 use crate::truth::{
     AppliedCommand, ArrivalRecord, ReceptionRecord, StateRecord, StateValue, TruthLog,
 };
@@ -416,6 +416,22 @@ fn sat_add(t: TruthTime, d: TruthDuration) -> TruthTime {
 
 fn sat_sub(t: TruthTime, d: TruthDuration) -> TruthTime {
     TruthTime::from_ps(t.as_ps().saturating_sub(d.as_ps()))
+}
+
+/// The receive window of an emission at one render receiver (contracts §16.2):
+/// `[first − lead − margin − 1 ps, last + lag + margin]`. `first` is rounded up, so
+/// one picosecond back covers the rounding.
+fn window(
+    span: ArrivalSpan,
+    r: &RenderReceiver,
+    margin: TruthDuration,
+) -> Result<(TruthTime, TruthTime), TimeError> {
+    let lo = sat_sub(
+        sat_sub(span.first, r.lead),
+        margin.checked_add(TruthDuration::from_ps(1))?,
+    );
+    let hi = sat_add(sat_add(span.last, r.lag), margin);
+    Ok((lo, hi))
 }
 
 impl Engine {
@@ -889,28 +905,22 @@ impl Engine {
             power_w: emission.power_w,
         };
         // Arrival windows: arrival t + τ(t) increases with t, so the first pulse start
-        // and the last pulse end bound every arrival of the emission.
+        // and the last pulse end bound every arrival of the emission; the link model
+        // extends the end over delayed paths (`LinkQuery::arrival_span`).
         let t_first = now.checked_add(emission.extent.0)?;
         let t_last = now.checked_add(emission.extent.1)?;
         let margin = self.config.window_margin;
         let mut windows = Vec::with_capacity(self.receivers.len());
         for (i, r) in self.receivers.iter().enumerate() {
-            let a0 = links
-                .query(&request(r.antenna, t_first))
+            let span = links
+                .arrival_span(&request(r.antenna, t_first), t_last)
                 .map_err(link_err)?;
-            let a1 = links.query(&request(r.antenna, t_last)).map_err(link_err)?;
-            // `arrival` is rounded up; one picosecond back covers the rounding.
-            let lo = sat_sub(
-                sat_sub(a0.arrival, r.lead),
-                margin.checked_add(TruthDuration::from_ps(1))?,
-            );
-            let hi = sat_add(sat_add(a1.arrival, r.lag), margin);
-            windows.push((lo, hi));
+            windows.push(window(span, r, margin)?);
             self.truth.arrivals.push(ArrivalRecord {
                 emission: emission.id,
                 receiver: RxId(i),
-                arrival: a0.arrival,
-                delay_s: a0.delay_s,
+                arrival: span.first,
+                delay_s: span.first_delay_s,
             });
         }
         // Deliveries to listeners at their arrival times.
@@ -958,15 +968,14 @@ impl Engine {
     /// append. No change is installed if any query fails or crosses the horizon.
     /// The emission, event identity and already processed arrivals stay fixed.
     pub fn refresh_links(&mut self, links: &dyn LinkQuery) -> Result<(), String> {
-        let query = |e: &Emission, rx, emit_time| {
-            links.query(&LinkRequest {
-                tx: e.antenna,
-                rx,
-                emit_time,
-                carrier_uhz: e.carrier_uhz,
-                power_w: e.power_w,
-            })
+        let request = |e: &Emission, rx, emit_time| LinkRequest {
+            tx: e.antenna,
+            rx,
+            emit_time,
+            carrier_uhz: e.carrier_uhz,
+            power_w: e.power_w,
         };
+        let query = |e: &Emission, rx, emit_time| links.query(&request(e, rx, emit_time));
         let mut events = Vec::new();
         for (key, event) in &self.queue {
             let EventKind::Reception(rec) = &event.kind else {
@@ -984,31 +993,17 @@ impl Engine {
             let e = &stored.emission;
             for (i, r) in self.receivers.iter().enumerate() {
                 let index = e.id.0 as usize * self.receivers.len() + i;
-                let first = query(
-                    e,
-                    r.antenna,
-                    e.time.checked_add(e.extent.0).map_err(|e| e.to_string())?,
-                )?;
-                let last = query(
-                    e,
-                    r.antenna,
-                    e.time.checked_add(e.extent.1).map_err(|e| e.to_string())?,
-                )?;
+                let first = e.time.checked_add(e.extent.0).map_err(|e| e.to_string())?;
+                let last = e.time.checked_add(e.extent.1).map_err(|e| e.to_string())?;
+                let span = links.arrival_span(&request(e, r.antenna, first), last)?;
                 let old = self.truth.arrivals[index];
-                if (old.arrival < self.processed || first.arrival < self.processed)
-                    && (old.arrival != first.arrival || old.delay_s != first.delay_s)
+                if (old.arrival < self.processed || span.first < self.processed)
+                    && (old.arrival != span.first || old.delay_s != span.first_delay_s)
                 {
                     return Err("maneuver would change a committed arrival".into());
                 }
-                let margin = self.config.window_margin;
-                let lo = sat_sub(
-                    sat_sub(first.arrival, r.lead),
-                    margin
-                        .checked_add(TruthDuration::from_ps(1))
-                        .map_err(|e| e.to_string())?,
-                );
-                let hi = sat_add(sat_add(last.arrival, r.lag), margin);
-                windows.push((k, i, index, first, (lo, hi)));
+                let w = window(span, r, self.config.window_margin).map_err(|e| e.to_string())?;
+                windows.push((k, i, index, span, w));
             }
         }
         for (key, report) in events {
@@ -1019,10 +1014,10 @@ impl Engine {
             }
             self.queue.insert(event.key, event);
         }
-        for (k, i, index, first, window) in windows {
+        for (k, i, index, span, window) in windows {
             self.store[k].windows[i] = window;
-            self.truth.arrivals[index].arrival = first.arrival;
-            self.truth.arrivals[index].delay_s = first.delay_s;
+            self.truth.arrivals[index].arrival = span.first;
+            self.truth.arrivals[index].delay_s = span.first_delay_s;
         }
         Ok(())
     }

@@ -2,12 +2,12 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 23h, 2026-12-19)
+## Current state (after prompt 23i, 2026-12-20)
 
 - **End to end:** `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
 - **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 12, manifest schema 3, truth schema 4, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
 - **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The 4× T1000 target host has not been available. All target-host measurements are still to do.
-- **In progress:** prompt 23 (propagation) is split into 23a–23l in `prompt_23_prompts.md`. 23a–23h are done through fitting direct and reflected paths with transitions and terrain on a 10 ms update grid. Next is 23i (arrival windows for all paths). Public activation is in 23j.
+- **In progress:** prompt 23 (propagation) is split into 23a–23l in `prompt_23_prompts.md`. 23a–23i are done, through fitted direct and reflected paths and behavior links and arrival windows that cover echoes. Next is 23j (render separate paths, public activation).
 
 ## Prompt summaries
 
@@ -60,6 +60,10 @@ Each item says what exists and where, then the deviations or decisions that stil
   Terrain is sampled only by full queries on an absolute 10 ms grid (`Surveys` per link, `Track` per target, pure memos) with bisection at transitions. Between updates, `Held` interpolates direct loss in dB and re-solves the reflector (`iqsim_terrain::Surface`) in closed form.
   A full query searches once (bit-identical corridor 2.9× faster). Cost at 30 km: 0.44 ms CPU per ms of signal with reflection, 0.093 direct-only (23g: ~280 projected).
   Declared: excursions shorter than the update interval are missed; held loss within 4.2·10⁻³ dB of full queries in tests; reflector chosen at the first light-time iterate. Not wired into scenes until 23j.
+- **23i, behavior links and arrival windows** ([history](history/prompt-23i.md)). `LinkQuery::arrival_span` gives windows the earliest and latest arrival over all paths, with the old two direct queries as the default (§26.8). `LinkReport` gains `obstructed` and `diffraction_loss_db`.
+  **Listeners hear the direct ray only** (user decision): free-space timing, power times the held diffraction factor. `LinkModel::set_propagation` keeps per-link `Surveys`/`Track` on the 10 ms grid, with transitions placed on a 1 GS/s truth grid. Reflections never affect behavior.
+  **1 ms excess-delay limit** (user decision): full queries drop longer bounces, and held drift beyond 10 µs past the limit is an error. With reflection, windows (and so retirement) extend by `REFLECTED_WINDOW_PS` = 1 ms + 20 µs, with no terrain work in behavior. `refresh_links` keeps the extension.
+  Wired in `pipeline.rs`/`changes.rs`, still behind the §26.5 guard. Tests compare windowed selection with a brute-force held-model scan over every emission.
 
 ## Decisions in force
 
@@ -75,6 +79,7 @@ Cross-cutting choices that later work could easily break. The contracts hold the
 - **Licenses:** libzmq 4.3.4 LGPL-3.0 with the static-linking exception is accepted (user, after prompt 19).
 - **Terrain:** tiles are read into owned buffers and re-hashed on every load. No mmap (prompt 22). LOS uses the bilinear profile (prompt 23b). Propagation samples terrain only by full queries on an absolute 10 ms grid, with a full corridor search at each (user decisions, prompt 23h).
 - **Lookahead and commands:** commands are admitted at C. Already reserved jobs keep their scene. The engine refreshes unprocessed receptions with the revised link model (prompt 16).
+- **Multipath and behavior:** listeners hear the direct ray only, with its diffraction. Reflections more than 1 ms longer than the direct ray are not modelled, and windows extend by that limit when reflection is on (user decisions, prompt 23i).
 
 ## Open questions
 
@@ -89,6 +94,8 @@ Questions that need a decision from the user or a later prompt. Each item names 
 - Long-range crease flicker: at 300 km on a 1″ grid the bounce disappears briefly at convex curvature creases, and each flicker bisects with ~18 ms full queries (4.2 ms CPU per ms of signal). Bisect with held surfaces and leg checks, or treat sub-update flickers as continuous? (23h)
 - ~~Which ground and roughness defaults, and how to handle uncovered carriers?~~ Dry silty loam and 0 m RMS when reflection is enabled. Reject uncovered carriers at resolution and command admission (23f plan approval, 2026-12-19).
 - Should `cargo xtask ci` run the Python P.526 self-tests and `check`? That makes python3 a CI requirement. (23a)
+- Truth exports: add each reception's `obstructed` and `diffraction_loss_db` (a truth schema bump), in 23k with path reporting? (23i)
+- The 1 ms window extension adds selections. Cheap at Mode A/C rates, but a dense pulse environment may want a tighter per-emission bound. (23i)
 - Should blockage and other gain steps be band-limited (edge-table treatment of amplitude steps) rather than a sample-resolution step? (10)
 
 **Contracts and numerics**
@@ -129,6 +136,7 @@ Declared approximations and gaps that are not bugs. Fix one only when a prompt a
 - **Antennas:** blockage is a hard step with no diffraction around the airframe; velocity aberration is not modelled; patterns are built at the emitter carrier.
 - **Diffraction:** a long smooth obstruction can group into one edge, underestimating loss far beyond the horizon. Closely spaced separate edges can overestimate loss. The single-edge LOS step is about 6.03 dB (§26.2).
 - **Terrain updates (§26.7):** topology changes shorter than the 10 ms update interval are missed; obstructed direct loss is linear in dB between updates; the reflector is chosen at the first light-time iterate of a full query.
+- **Multipath at listeners (§26.8):** no fading, enhancement or garbling. Bounces more than 1 ms longer than the direct ray are not modelled. Listener transitions are placed to 1 ns.
 - **Reflection:** distant cross-track bounces can fall outside the search corridor. Direct-ray clearance takes TX at its emission Earth frame and RX at reception (≤ ω_E·R·τ, 0.47 m at 300 km, §26.6). The facet mesh differs from bilinear LOS inside cells. At a convex crease both faces can miss, even on a constant-height grid (§26.3). Coherent carrier-frequency model only, with no diffuse scattering or in-band dispersion (§26.4).
 - **Receiver:** AGC is a simple multiplicative loop; phase noise is a stub (`PhaseNoise::None`).
 - **Sources:** live or generated continuous sources would need stage-1 lookahead in the commit boundary; full-band recordings are attenuated by φ's transition; stage 1 does not decimate.
@@ -142,4 +150,5 @@ Declared approximations and gaps that are not bugs. Fix one only when a prompt a
 - A receiving platform whose trajectory starts after the epoch fails the behavior link query (no receive-side look-back). Found in prompt 13, not fixed.
 - A maneuvers trajectory whose only maneuver is a zero-length speed change fails to extend. Found in prompt 13, not fixed.
 - `iqsim-cli/tests/quickstart.rs` step 6 sometimes misses the reference consumer's acknowledgement deadline for stream 0 block 0 when the whole workspace's tests run in parallel. Seen in prompts 20, 21 and 23 planning (reproduced alone once). Widen the delivery timeout or run the test serially?
+- `iqsim-cli/tests/control.rs` `live_retry_drain_and_verified_replay` failed once in a full CI run (23i): a command requested at 330 ms got 332.06 ms because the paced run's C had already passed 330 ms under parallel load. It passes alone. Request a time further ahead, or hold the run before admitting?
 - The journal sync-failure path (acks turned into errors) is covered by inspection only. Testing it needs a hook in the journal (16).

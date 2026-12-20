@@ -124,7 +124,8 @@ use iqsim_worklist::AmplitudePoly;
 mod paths;
 mod track;
 pub use paths::{
-    ExactPath, FULL_QUERY_ROUNDS, Held, Interaction, LinkPaths, PathSolution, Propagation,
+    ExactPath, FULL_QUERY_ROUNDS, HELD_EXCESS_SLACK_PS, Held, Interaction, LinkPaths,
+    MAX_REFLECTED_EXCESS_PS, PathSolution, Propagation,
 };
 pub use track::{Piece, Surveys, TERRAIN_UPDATE_PS, Track};
 

@@ -189,16 +189,7 @@ impl Track {
         n: SampleIndex,
     ) -> Result<LinkPaths<ExactPath>, FitError> {
         let t = model.receive_instant(clock, n)?;
-        let k = surveys.interval_of(t);
-        let piece = *self
-            .interval(k, surveys, model, propagation, clock)?
-            .iter()
-            .find(|p| p.first <= n.get() && n.get() < p.end)
-            .ok_or_else(|| {
-                FitError::Geo(iqsim_geo::GeoError::LightTime(
-                    "sample outside its update interval".into(),
-                ))
-            })?;
+        let piece = self.piece_at(surveys, model, propagation, clock, n)?;
         let paths = propagation.solve_held(
             model.geometry,
             model.antennas,
@@ -208,6 +199,35 @@ impl Track {
             &piece.held,
         )?;
         model.exact_rays(t, paths)
+    }
+
+    /// The piece holding channel sample `n`. Unlike [`pieces`](Self::pieces) it
+    /// drops no cache.
+    pub fn piece_at(
+        &mut self,
+        surveys: &mut Surveys,
+        model: &PathModel<'_>,
+        propagation: &Propagation<'_>,
+        clock: &dyn ClockMap,
+        n: SampleIndex,
+    ) -> Result<Piece, FitError> {
+        let k = surveys.interval_of(model.receive_instant(clock, n)?);
+        self.interval(k, surveys, model, propagation, clock)?
+            .iter()
+            .find(|p| p.first <= n.get() && n.get() < p.end)
+            .copied()
+            .ok_or_else(|| {
+                FitError::Geo(iqsim_geo::GeoError::LightTime(
+                    "sample outside its update interval".into(),
+                ))
+            })
+    }
+
+    /// Drops the pieces and full queries of update intervals before `k`. Both are
+    /// pure memos, so this changes no value, only what a later query recomputes.
+    pub fn prune(&mut self, surveys: &mut Surveys, k: i64) {
+        self.pieces = self.pieces.split_off(&k);
+        surveys.prune(k);
     }
 
     fn interval(

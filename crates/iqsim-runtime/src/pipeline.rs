@@ -269,6 +269,15 @@ impl<'p> Pipeline<'p> {
                 .map(|e| EntityId(e.entity_id))
         };
         links.set_altitude(r.altitude.clone());
+        if let Some(p) = &r.propagation {
+            links
+                .set_propagation(
+                    p,
+                    r.ground.terrain().cloned(),
+                    crate::geometry::TERRAIN_UPDATE_PS,
+                )
+                .map_err(behavior)?;
+        }
         // Each scheduled emitter's channels, as link-model antennas (channel order).
         let mut antennas: BTreeMap<usize, Vec<iqsim_behavior::AntennaId>> = BTreeMap::new();
         for (i, se) in plan.emitters.iter().enumerate() {
