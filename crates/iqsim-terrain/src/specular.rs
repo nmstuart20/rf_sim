@@ -10,8 +10,10 @@
 //! The shortest visible path wins, with exact ties ordered by [reflector](Reflector).
 //! Refraction k enters only the two [clearance] tests. All lengths and directions
 //! are geometric, with no effective-radius correction or timing model.
+//!
+//! A [`Surface`] holds one selected reflector fixed, so the caller can re-solve the
+//! same mirror in closed form without searching again (contracts §26.7).
 
-use std::collections::BTreeSet;
 use std::ops::Range;
 
 use iqsim_geo::{Ecef, Geodetic, LocalNed, Vec3, WGS84_A_M, WGS84_F};
@@ -235,12 +237,15 @@ fn window(x: f64, origin: f64, step: f64, count: usize) -> Range<usize> {
     clip(i - 4.0)..clip(i + 5.0)
 }
 
+// The distinct corridor cells, as disjoint column ranges per row in ascending
+// (row, column) order: the cell set and order of a sorted set of (row, col) pairs,
+// built from one range per sample row instead of one insertion per cell.
 fn corridor(
     info: &TileInfo,
     samples: &[PathPoint],
     budget: &mut usize,
-) -> Result<BTreeSet<(usize, usize)>, TerrainError> {
-    let mut cells = BTreeSet::new();
+) -> Result<Vec<(usize, Range<usize>)>, TerrainError> {
+    let mut spans: Vec<(usize, usize, usize)> = Vec::new();
     for p in samples {
         let rows = window(p.lat_deg, info.south_deg, info.dlat_deg, info.rows);
         if rows.is_empty() {
@@ -248,20 +253,89 @@ fn corridor(
         }
         for lon in [p.lon_deg, p.lon_deg - 360.0, p.lon_deg + 360.0] {
             let cols = window(lon, info.west_deg, info.dlon_deg, info.cols);
-            for col in cols {
-                for row in rows.clone() {
-                    if cells.insert((row, col)) {
-                        *budget = budget.checked_sub(1).ok_or_else(|| {
-                            TerrainError::Index("specular corridor exceeds 2^20 cells".into())
-                        })?;
-                    }
-                }
+            if cols.is_empty() {
+                continue;
+            }
+            for row in rows.clone() {
+                spans.push((row, cols.start, cols.end));
             }
         }
     }
-    Ok(cells)
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, Range<usize>)> = Vec::new();
+    for (row, lo, hi) in spans {
+        match merged.last_mut() {
+            Some((r, cols)) if *r == row && lo <= cols.end => cols.end = cols.end.max(hi),
+            _ => merged.push((row, lo..hi)),
+        }
+    }
+    let cells: usize = merged.iter().map(|(_, c)| c.len()).sum();
+    *budget = budget
+        .checked_sub(cells)
+        .ok_or_else(|| TerrainError::Index("specular corridor exceeds 2^20 cells".into()))?;
+    Ok(merged)
 }
 
+// Lazily converted posts of one grid row over the columns `lo..`.
+struct PostRow {
+    row: usize,
+    lo: usize,
+    posts: Vec<Option<Option<Vec3>>>,
+}
+
+impl PostRow {
+    fn new(row: usize, cols: Range<usize>) -> Self {
+        Self {
+            row,
+            lo: cols.start,
+            posts: vec![None; cols.len()],
+        }
+    }
+
+    // Take the already converted posts of the same row over the overlapping columns.
+    fn seed(&mut self, other: &Self) {
+        let lo = self.lo.max(other.lo);
+        let hi = (self.lo + self.posts.len()).min(other.lo + other.posts.len());
+        for col in lo..hi {
+            self.posts[col - self.lo] = other.posts[col - other.lo];
+        }
+    }
+
+    fn get(
+        &mut self,
+        t: &Terrain,
+        tile: usize,
+        g: &PostGrid,
+        col: usize,
+    ) -> Result<Option<Vec3>, TerrainError> {
+        let slot = &mut self.posts[col - self.lo];
+        if let Some(v) = *slot {
+            return Ok(v);
+        }
+        let v = post(t, tile, g, self.row, col)?;
+        *slot = Some(v);
+        Ok(v)
+    }
+}
+
+// ECEF position of one post, or None for a void. The geoid N is added at MSL posts.
+fn post(
+    t: &Terrain,
+    tile: usize,
+    g: &PostGrid,
+    r: usize,
+    c: usize,
+) -> Result<Option<Vec3>, TerrainError> {
+    let Some(h) = g.post(r, c) else {
+        return Ok(None);
+    };
+    let lat = g.south_deg + r as f64 * g.dlat_deg;
+    let lon = g.west_deg + c as f64 * g.dlon_deg;
+    let height = f64::from(h) + t.geoid_m(tile, lat, lon)?;
+    Ok(Some(Ecef::from_geodetic(lat, lon, height).vec()))
+}
+
+// Corners SW, SE, NE, NW of one cell, or None when any post is void.
 fn corners(
     t: &Terrain,
     tile: usize,
@@ -276,13 +350,10 @@ fn corners(
         (row + 1, col + 1),
         (row + 1, col),
     ]) {
-        let Some(h) = g.post(r, c) else {
+        let Some(v) = post(t, tile, g, r, c)? else {
             return Ok(None);
         };
-        let lat = g.south_deg + r as f64 * g.dlat_deg;
-        let lon = g.west_deg + c as f64 * g.dlon_deg;
-        let height = f64::from(h) + t.geoid_m(tile, lat, lon)?;
-        *point = Ecef::from_geodetic(lat, lon, height).vec();
+        *point = v;
     }
     Ok(Some(points))
 }
@@ -301,39 +372,65 @@ fn search(
             continue;
         }
         let grid = terrain.grid(tile)?;
-        for (row, col) in cells {
-            let Some([sw, se, ne, nw]) = corners(terrain, tile, &grid, row, col)? else {
-                continue;
-            };
-            for (northwest, triangle) in [(false, [sw, se, ne]), (true, [sw, ne, nw])] {
-                let id = Reflector::Facet {
-                    tile,
-                    row,
-                    col,
-                    northwest,
+        // Neighbouring cells share posts: convert each once per search, with exactly
+        // the values of an uncached conversion. Rows arrive in ascending order, so
+        // the upper posts of one row are the lower posts of the next.
+        let mut lower: Option<PostRow> = None;
+        for (row, cols) in cells {
+            let span = cols.start..cols.end + 1;
+            let mut below = PostRow::new(row, span.clone());
+            if let Some(prev) = lower.take().filter(|r| r.row == row) {
+                below.seed(&prev);
+            }
+            let mut above = PostRow::new(row + 1, span);
+            for col in cols {
+                let quad = [
+                    below.get(terrain, tile, &grid, col)?,
+                    below.get(terrain, tile, &grid, col + 1)?,
+                    above.get(terrain, tile, &grid, col + 1)?,
+                    above.get(terrain, tile, &grid, col)?,
+                ];
+                let [Some(sw), Some(se), Some(ne), Some(nw)] = quad else {
+                    continue;
                 };
-                if let Some(path) = facet(a, b, triangle, id)? {
-                    let g = path
-                        .point
-                        .to_geodetic()
-                        .map_err(|e| TerrainError::Numerical(e.to_string()))?;
-                    // A coarser tile must not supply a second surface below
-                    // the selected one, even when the latter has a void.
-                    if terrain.locate(g.lat_deg(), g.lon_deg()) == Some(tile) {
+                for (northwest, triangle) in [(false, [sw, se, ne]), (true, [sw, ne, nw])] {
+                    let id = Reflector::Facet {
+                        tile,
+                        row,
+                        col,
+                        northwest,
+                    };
+                    if let Some(path) = facet(a, b, triangle, id, true)?
+                        && located(terrain, &path, tile)?
+                    {
                         consider(path)?;
                     }
                 }
             }
+            lower = Some(above);
         }
     }
     Ok(())
 }
 
+// A coarser tile must not supply a second surface below the selected one, even
+// when the latter has a void.
+fn located(terrain: &Terrain, path: &SpecularPath, tile: usize) -> Result<bool, TerrainError> {
+    let g = path
+        .point
+        .to_geodetic()
+        .map_err(|e| TerrainError::Numerical(e.to_string()))?;
+    Ok(terrain.locate(g.lat_deg(), g.lon_deg()) == Some(tile))
+}
+
+// Mirror solve on the plane of triangle [p, q, r]. With `bounded` the hit must lie
+// inside the triangle; otherwise anywhere on its plane.
 fn facet(
     a: Vec3,
     b: Vec3,
     [p, q, r]: [Vec3; 3],
     id: Reflector,
+    bounded: bool,
 ) -> Result<Option<SpecularPath>, TerrainError> {
     let cross = (q - p).cross(r - p);
     let n = cross.normalized();
@@ -353,17 +450,98 @@ fn facet(
     let x = image + ((b - p) - image) * (ha / (ha + hb));
     let u = q - p;
     let v = r - p;
-    for (edge, offset) in [(u, x), (v - u, x - u), (-v, x - v)] {
-        if n.dot(edge.cross(offset)) < -EPS_M * edge.norm() {
-            return Ok(None);
+    if bounded {
+        for (edge, offset) in [(u, x), (v - u, x - u), (-v, x - v)] {
+            if n.dot(edge.cross(offset)) < -EPS_M * edge.norm() {
+                return Ok(None);
+            }
         }
     }
     ray(a, b, p + x, n, id).map(Some)
 }
 
+/// One reflector's surface, held fixed between terrain updates (contracts §26.7):
+/// the plane of a facet, or the WGS84 ellipsoid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surface {
+    reflector: Reflector,
+    // SW-first vertices in the order the search uses; None for the ellipsoid.
+    triangle: Option<[Vec3; 3]>,
+}
+
+impl Surface {
+    /// The surface of `reflector`, built exactly as the search builds it. A facet
+    /// needs the terrain it came from; the smooth Earth needs none.
+    ///
+    /// A void corner, a tile index outside the selection or a facet without
+    /// terrain gives [TerrainError::Query]. Tile errors propagate.
+    pub fn new(terrain: Option<&Terrain>, reflector: Reflector) -> Result<Self, TerrainError> {
+        let triangle = match reflector {
+            Reflector::SmoothEarth => None,
+            Reflector::Facet {
+                tile,
+                row,
+                col,
+                northwest,
+            } => {
+                let t = terrain
+                    .ok_or_else(|| TerrainError::Query(format!("{reflector:?} needs terrain")))?;
+                if tile >= t.tiles().len() {
+                    return Err(TerrainError::Query(format!("no tile for {reflector:?}")));
+                }
+                let grid = t.grid(tile)?;
+                let Some([sw, se, ne, nw]) = corners(t, tile, &grid, row, col)? else {
+                    return Err(TerrainError::Query(format!(
+                        "{reflector:?} has a void post"
+                    )));
+                };
+                Some(if northwest {
+                    [sw, ne, nw]
+                } else {
+                    [sw, se, ne]
+                })
+            }
+        };
+        Ok(Self {
+            reflector,
+            triangle,
+        })
+    }
+
+    /// The reflector this surface belongs to.
+    pub fn reflector(&self) -> Reflector {
+        self.reflector
+    }
+
+    /// Solve the mirror on this surface for phase centres in its Earth-fixed frame,
+    /// in canonical endpoint order like [specular_path], with no visibility test.
+    /// A facet solves on its whole plane, or with `bounded` only inside its
+    /// triangle. `Ok(None)` means no front-facing solution (or outside the triangle).
+    /// [specular_path]'s geometry errors apply.
+    pub fn reflect(
+        &self,
+        tx: Ecef,
+        rx: Ecef,
+        bounded: bool,
+    ) -> Result<Option<SpecularPath>, TerrainError> {
+        let swapped = canonical(tx, rx).is_gt();
+        let (a, b) = if swapped { (rx, tx) } else { (tx, rx) };
+        let path = match self.triangle {
+            Some(triangle) => facet(a.vec(), b.vec(), triangle, self.reflector, bounded)?,
+            None => smooth(a.vec(), b.vec())?,
+        };
+        Ok(if swapped {
+            path.map(SpecularPath::reverse)
+        } else {
+            path
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TileFormat;
 
     const ID: Reflector = Reflector::Facet {
         tile: 0,
@@ -384,15 +562,98 @@ mod tests {
             (0.1, -0.1, false),
         ] {
             let a = p + Vec3::new(2.0, y, z);
-            let path = facet(a, a, tri, ID).unwrap();
+            let path = facet(a, a, tri, ID, true).unwrap();
             assert_eq!(path.is_some(), inside);
         }
         for h in [-1.0, 0.0] {
-            assert_eq!(facet(p + Vec3::X * h, p + Vec3::X, tri, ID).unwrap(), None);
+            assert_eq!(
+                facet(p + Vec3::X * h, p + Vec3::X, tri, ID, true).unwrap(),
+                None
+            );
         }
         assert!(matches!(
-            facet(p, p, [p; 3], ID),
+            facet(p, p, [p; 3], ID, true),
             Err(TerrainError::Numerical(_))
+        ));
+    }
+
+    // The corridor as one sorted-set insertion per cell, as before prompt 23h.
+    fn corridor_by_cell(info: &TileInfo, samples: &[PathPoint]) -> Vec<(usize, usize)> {
+        let mut cells = std::collections::BTreeSet::new();
+        for p in samples {
+            let rows = window(p.lat_deg, info.south_deg, info.dlat_deg, info.rows);
+            for lon in [p.lon_deg, p.lon_deg - 360.0, p.lon_deg + 360.0] {
+                for col in window(lon, info.west_deg, info.dlon_deg, info.cols) {
+                    for row in rows.clone() {
+                        cells.insert((row, col));
+                    }
+                }
+            }
+        }
+        cells.into_iter().collect()
+    }
+
+    #[test]
+    fn merged_corridor_has_the_cells_and_order_of_a_sorted_set() {
+        let info = TileInfo {
+            rel_path: "t".into(),
+            path: "t".into(),
+            byte_len: 0,
+            format: TileFormat::GeoTiff,
+            south_deg: -1.0,
+            west_deg: 179.0,
+            dlat_deg: 0.01,
+            dlon_deg: 0.01,
+            rows: 201,
+            cols: 201,
+            vertical: None,
+            vertical_source: None,
+            horizontal: String::new(),
+            details: Vec::new(),
+        };
+        // Diagonal, reversed, wrapping across ±180° and partly off the tile.
+        let paths: [((f64, f64), (f64, f64)); 4] = [
+            ((-0.95, 179.05), (0.93, 180.9)),
+            ((0.7, -179.2), (-0.4, 179.3)),
+            ((-1.3, 179.5), (-0.6, 179.5)),
+            ((0.2, 179.4), (0.2003, 179.4001)),
+        ];
+        for (a, b) in paths {
+            let samples: Vec<PathPoint> = (0..=500)
+                .map(|i| {
+                    let f = i as f64 / 500.0;
+                    let lon = a.1 + (b.1 - a.1) * f;
+                    PathPoint {
+                        fraction: f,
+                        distance_m: 0.0,
+                        lat_deg: a.0 + (b.0 - a.0) * f,
+                        lon_deg: if lon > 180.0 { lon - 360.0 } else { lon },
+                    }
+                })
+                .collect();
+            let mut budget = 1 << 20;
+            let merged = corridor(&info, &samples, &mut budget).unwrap();
+            let cells: Vec<(usize, usize)> = merged
+                .iter()
+                .flat_map(|(row, cols)| cols.clone().map(move |col| (*row, col)))
+                .collect();
+            let reference = corridor_by_cell(&info, &samples);
+            assert_eq!(cells, reference);
+            assert_eq!((1 << 20) - budget, reference.len());
+        }
+        let mut tiny = 3;
+        assert!(matches!(
+            corridor(
+                &info,
+                &[PathPoint {
+                    fraction: 0.0,
+                    distance_m: 0.0,
+                    lat_deg: 0.0,
+                    lon_deg: 180.0
+                }],
+                &mut tiny
+            ),
+            Err(TerrainError::Index(_))
         ));
     }
 

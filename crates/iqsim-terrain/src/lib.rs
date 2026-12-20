@@ -47,7 +47,7 @@ pub use los::{
     Clearance, Coverage, DEFAULT_K_FACTOR, GroundSource, LosParams, PathProfile, PathSample,
     SMOOTH_EARTH_STEP_M, clearance,
 };
-pub use specular::{Reflector, SpecularPath, specular_path};
+pub use specular::{Reflector, SpecularPath, Surface, specular_path};
 pub use terrain::{Elevation, Profile, ProfilePoint, Sample, Terrain, TerrainGround};
 
 /// Default tile-cache limit: 1 GiB of decoded posts (about 20 Level 2 cells).

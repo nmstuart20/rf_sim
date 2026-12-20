@@ -1785,3 +1785,71 @@ Require the named fields shown, with no duplicate or unknown fields. Each freque
 **Coverage.** With reflection enabled, check every emitted carrier, including the seeded transponder offset, regardless of receiver band or current bounce visibility. Compare the exact integer µHz against the inclusive limits before querying the material in Hz. Reject uncovered carriers during lint and resolution, and reject uncovered retunes, additions and injections before command installation. Never extrapolate or drop a reflection to compensate for missing data. Without reflection there is no material coverage constraint.
 
 **Identity and replay.** Consult the §22.4 input guard before opening the path. Hash and decode the same owned bytes. Retain the validated knots in memory for the run. The resolved `propagation` record stores `k_factor` and either a null `reflection` or its `roughness_m` and `ground`. An external ground record contains `model = "table"`, absolute path, byte length, SHA-256 and metadata. The `ground_table` asset uses logical name `propagation.reflection.table`, format `iqsim-ground/1` and the canonical metadata hash over `{format, rows, range_uhz}`, where rows is the count and the range contains the first and last frequencies. Replay verifies the bytes, resolved hash and exact asset list before rendering. A bundle carries the file in its relative layout and maps the re-resolved path back to its recorded spelling for these comparisons.
+
+### 26.6 Geometry-time path evaluation (prompt 23g)
+
+`iqsim_runtime::geometry::Propagation { settings, terrain }` holds the run's `ResolvedPropagation` (§26.5) and its loaded terrain (`None` is the smooth ellipsoid). `Propagation::solve(geometry, antennas, carrier_uhz, side, instant)` returns `LinkPaths { direct, reflected: Option<_> }` of `PathSolution`. `PathModel::exact_paths(&Propagation, clock, n)` evaluates both rays at channel sample `n` and returns an `ExactPath` per ray. This is control-plane work for fit nodes and checks. The kernel never queries terrain. Sampled profiles are transient, and only the solution is kept. Through 23i nothing in a public run calls it: fitting is 23h and activation is 23j.
+
+- **Instants.** An inverse query (`BoundarySide::Receive`) fixes reception at the `ClockMap` acquisition instant, or at t − τ_g for CW as in §14. A forward query (`BoundarySide::Emit`) fixes emission. It maps emission events for §§14–16. The trajectories are the §15.4 phase centres, with the §14 transmitter look-back.
+- **Direct ray.** The §14 ECI light time is unchanged (`solve_receive` or `solve_emit`), as are the installed coupling and its shadows (§15). Clearance (§26.1) uses the resolved `k_factor` and the default step. Diffraction (§26.2) is at the emitted carrier in Hz (µHz·10⁻⁶). The complex installed gain is multiplied once by `voltage_factor`. Obstruction changes neither delay, phase nor waveform coordinate, and the direct ray is always present. A clear direct ray's `ExactSample` equals `PathModel::exact` bit for bit. *Declared approximation:* the clearance profile takes TX in Earth-fixed coordinates at emission and RX at reception, so the two frames differ by Earth rotation over τ: at most ω_E·R·τ, 0.47 m on a 300 km link.
+- **Reflected timing.** Fixed-point iteration from the direct solution. Each step:
+  1. Hold the free leg's time from the previous iterate: the return leg v for inverse, the outgoing leg u for forward, starting at τ_direct/2. The bounce instant is t_rx − v or t_tx + u.
+  2. Rotate each endpoint into the Earth-fixed frame at bounce time by the Earth rotation over its own leg. Each rotation is computed from a short positive Q64.64 interval, never as a difference of two large absolute angles.
+  3. Solve the specular geometry (§26.3) in that frame. `Ok(None)` at any step means no reflection. Since 23h a full query runs the corridor search only at its first step and re-solves the selected reflector afterwards, and a held query never searches (§26.7).
+  4. Set τ = (tx_leg + rx_leg)/c and move the free endpoint: TX to t_rx − τ (inverse) or RX to t_tx + τ (forward).
+
+  Stop when both τ and the held leg change by at most max(10⁻¹⁶ s, 4 ulp(τ)), within `LIGHT_TIME_MAX_ITERATIONS` (10). Otherwise return `GeoError::NoConvergence`. The range is the specular path length.
+- **Reflected delay rate.** τ̇ = dτ/dt_rx is analytic, in the bounce frame. With incident and reflected directions i and r, endpoint velocities a and b rotated Earth-relative, and W_X = ω_E ẑ × X: c·τ̇ = r·B′ − i·A′, where A′ = a − (a + W_A)·τ̇ + W_A·v̇ and B′ = b + W_B·v̇. The specular point moves tangentially, so its own terms cancel. On the ellipsoid the v̇ coefficient vanishes. On a facet, v̇ comes from differentiating v/τ = h_B/(h_A + h_B), the heights above the facet plane. Forward queries also report dτ/dt_rx. A non-positive denominator or a nonfinite result is an error.
+- **Reflected gain.** §26.4 `reflected_gain` with TX evaluated at emission and RX at reception, each along its own ray. Each ray carries its own mounted lever arm and airframe shadow. The material is `ground.at(carrier_uhz)` with the resolved roughness. This query runs whenever reflection is enabled, so an uncovered carrier is an error even with no visible bounce (§26.5 coverage). The gain excludes spreading and propagation phase.
+- **Shared exact model.** Each ray goes through the same evaluation as §14 with its own τ, τ̇ and range:
+  - amplitude: `volts_m/range_m · |gain|`, times `|H(f_inst)|` for CW;
+  - phase: φ = f_off·t − f_e·τ + arg(gain);
+  - waveform coordinate: retarded by that ray's τ;
+  - instantaneous offset: f_inst = f_off − f_e·τ̇.
+
+  The reflected ray reports the direct ray's V_ref, so the reference voltage stays per link.
+- **Errors.** Terrain, guard and material errors arrive as `GeoError` (a material failure as `GeoError::Terrain`). The fit wraps them as `FitError`.
+
+### 26.7 Terrain updates, held paths and fitting (prompt 23h)
+
+Prompt 23g evaluated the terrain at every fit evaluation, about 19 per interval. A full reflected query cost 14.6 ms on a 30 km link at 1″ spacing, which projects to about 280 ms of CPU per millisecond of signal. 23h samples terrain only on a fixed grid of update instants. Between them it holds what the queries found.
+
+- **Full query** (`Propagation::solve`). The direct ray is as in §26.6. The reflected ray is solved in rounds, at most `FULL_QUERY_ROUNDS` = 3:
+  1. Search the corridor (`specular_path`, §26.3) once, at the first light-time iterate.
+  2. Converge on that reflector's `Surface` (below) in closed form.
+  3. Require the converged bounce inside its facet, and both legs visible (§26.1). If so, the round's result is final.
+  4. Otherwise search again from the converged geometry. After the last round, report no reflection.
+
+  *Declared approximation:* the reflector is chosen at the first iterate. It can differ from a search at the converged geometry only when two candidates tie to within the endpoint motion over the excess delay (sub-centimetre at aircraft speeds).
+- **Surface** (`iqsim_terrain::Surface`). One reflector held fixed: the plane of a facet, built exactly as the search builds it, or the WGS84 ellipsoid. `reflect(tx, rx, bounded)` solves the mirror in the same canonical endpoint order as the search, with no visibility test. Bounded, a facet's hit must lie inside its triangle, so it equals the search's result bit for bit. Unbounded, the hit may lie anywhere on the plane. A front-facing solution is still required.
+- **Corridor implementation.** Each grid row's cells are built as merged column ranges, and each post's ECEF position is converted once per search. The cell set, its (row, column) order and every value equal those of the 23d implementation (tested against a sorted-set reference, including wrap across ±180°). This made the search 2.9× faster.
+- **Update grid.** `Surveys` caches full queries at T_k = k·Δ, in receive geometry time on the absolute truth timeline. Default Δ = `TERRAIN_UPDATE_PS` = 10 ms (user decision). The grid is independent of block length, so the topology and held values do not depend on how a run is blocked. The cache is per link and shared by its targets.
+- **Pieces** (`Track`, one per target clock). The samples with T_k ≤ t′ < T_{k+1} form one piece when both full queries have the same *topology*. Otherwise the transition is bisected over samples with full queries, down to the first sample in the new state, and the search repeats on the rest of the interval (A → none → B gives two transitions).
+  - Topology means the direct obstruction flag, plus either no reflection or a specular solution compared with `same_solution`.
+  - A change after the interval's last sample starts the next interval.
+  - Both caches are pure memos: every value is a function of the scenario, k and the target clock, and tests compare cached against fresh tracks.
+- **Held query** (`Propagation::solve_held`, `Held`). Within a piece:
+  - **Direct ray:** clear stretches keep exactly unity gain. Obstructed stretches interpolate the raw and applied diffraction loss linearly in dB over time between the piece's two end queries, and multiply the gain by 10^(−L/20).
+  - **Reflected ray:** the piece's starting reflector is re-solved unbounded on its plane (or the ellipsoid) through the §26.6 light-time iteration, with no visibility test. Losing the front-facing solution inside a piece is an error.
+  - **Coplanar facets:** a reflector that `same_solution` keeps across coplanar facets may change its plane at a piece boundary by at most 1 µm and 10⁻⁹ in the normal. The reflected fit takes no cut there.
+  - **Delay and phase** of both rays are exact. Only the direct loss and the reflector's validity are held.
+- **Fitting** (`fit_paths` → `LinkFit { direct, reflected }`). Each ray is fitted independently with §14.3 nodes, checks and refinement and §15.6 gain-state splits (per ray, with its own antenna directions; isotropic ends have none). Both use the direct V_ref at the block start (§2). Cuts are added at:
+  - receiver knots, for both rays;
+  - transmitter knots and emission boundaries, each mapped through that ray's own forward query. The reflected ray uses the held reflector of the stretch where the direct ray lands. A knot where the reflection is absent makes no cut.
+  - `los_crossing` on the direct ray where the obstruction flag changes;
+  - `terrain_update` on the direct ray at any other piece boundary where it is obstructed (the interpolation changes slope there);
+  - `reflection_appears`, `reflection_disappears` and `reflection_switch` on the reflected ray.
+
+  Each transition cut is the first sample in the new state. A transition on a block edge needs no cut. Each sample keeps one split, with the earliest reason in declaration order (knots first). The reflected `PathFit` has segments only where the reflection is present, and none for a block without it. `reflected` is `None` when reflection is disabled.
+- **Detection resolution (declared).** A change that starts and ends between two update instants is not seen. A test shows a 6.6 ms reflection missed with Δ = 10 ms. Transitions that are seen are placed at the exact sample.
+- **Interpolation error (declared).** In tests the held direct loss differs from per-sample full queries by at most 4.2·10⁻³ dB, with 2 m of height change per update near grazing. The error grows roughly with the square of the height change per update.
+- **Cost** (release, i7-9700KF, flat 1″ strip, aircraft at 250 m/s and 5 km, 1 ms blocks, Δ = 10 ms), in ms of CPU per ms of signal:
+
+  | Link | Free space | Direct + diffraction | + reflection |
+  | --- | --- | --- | --- |
+  | 3 km | 0.063 | 0.082 | 0.26 |
+  | 30 km | 0.062 | 0.093 | 0.44 |
+  | 300 km | 0.076 | 0.27 | 4.2 |
+
+  - One full query costs 0.19, 1.8 and 18.5 ms at 3, 30 and 300 km (23g: 14.6 ms at 30 km).
+  - At 300 km the bounce flickers at convex curvature creases (§26.3). It was present in 58 of 100 blocks, and each flicker's bisection of full queries dominates the cost.

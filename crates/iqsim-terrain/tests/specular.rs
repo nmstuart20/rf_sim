@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use iqsim_geo::{Ecef, Geoid, Vec3, WGS84_A_M};
 use iqsim_terrain::synth::{GeoTiffSpec, RasterType, SampleType, geotiff_bytes};
 use iqsim_terrain::{
-    LosParams, Reflector, SpecularPath, Terrain, TerrainError, TileIndex, clearance, specular_path,
+    LosParams, Reflector, SpecularPath, Surface, Terrain, TerrainError, TileIndex, clearance,
+    specular_path,
 };
 
 struct Fixture {
@@ -283,5 +284,68 @@ fn gaps_do_not_reflect_and_errors_are_not_absence() {
     assert!(matches!(
         specular_path(Some(&f.terrain), a, a, &params),
         Err(TerrainError::Verify(_))
+    ));
+}
+
+#[test]
+fn a_held_surface_reproduces_the_search_and_extends_its_plane() {
+    // Prompt 23h (§26.7): re-solving the selected reflector gives the search's
+    // result bit for bit, in either endpoint order. Unbounded, the plane extends
+    // past the triangle; bounded, the triangle limits it like the search.
+    let f = fixture(2, 0.002, |_, _| 0.0);
+    let x = Ecef::from_geodetic(0.002, 0.001, 0.0).x;
+    let a = Ecef::new(x + 30.0, -60.0, 0.0);
+    for y in [60.0, 90.0, 150.0] {
+        let b = Ecef::new(x + 60.0, y, 0.0);
+        let path = solve(&f, a, b);
+        let surface = Surface::new(Some(&f.terrain), path.reflector).unwrap();
+        assert_eq!(surface.reflector(), path.reflector);
+        for bounded in [true, false] {
+            assert_eq!(surface.reflect(a, b, bounded).unwrap(), Some(path));
+            let back = surface.reflect(b, a, bounded).unwrap().unwrap();
+            assert_eq!((back.point, back.tx_leg_m), (path.point, path.rx_leg_m));
+        }
+    }
+    let path = solve(&f, a, Ecef::new(x + 60.0, 60.0, 0.0));
+    let surface = Surface::new(Some(&f.terrain), path.reflector).unwrap();
+    // Far beyond the 222 m tile: no triangle contains the bounce, the plane does.
+    let (far_a, far_b) = (
+        Ecef::new(x + 30.0, 900.0, 0.0),
+        Ecef::new(x + 60.0, 1020.0, 0.0),
+    );
+    assert_eq!(surface.reflect(far_a, far_b, true).unwrap(), None);
+    let far = surface.reflect(far_a, far_b, false).unwrap().unwrap();
+    check_rays(far, far_a, far_b);
+    assert!(far.point.distance(Ecef::new(x, 940.0, 0.0)) < 1e-8);
+    // An endpoint behind the plane has no front-facing solution either way.
+    assert_eq!(
+        surface
+            .reflect(Ecef::new(x - 5.0, 0.0, 0.0), far_b, false)
+            .unwrap(),
+        None
+    );
+    // The ellipsoid needs no terrain; a facet does.
+    let (ea, eb) = (
+        Ecef::from_geodetic(0.0, -0.1, 100.0),
+        Ecef::from_geodetic(0.0, 0.1, 100.0),
+    );
+    let smooth = specular_path(None, ea, eb, &LosParams::default())
+        .unwrap()
+        .unwrap();
+    let ellipsoid = Surface::new(None, Reflector::SmoothEarth).unwrap();
+    assert_eq!(ellipsoid.reflect(ea, eb, true).unwrap(), Some(smooth));
+    assert!(matches!(
+        Surface::new(None, path.reflector),
+        Err(TerrainError::Query(_))
+    ));
+    let missing = Reflector::Facet {
+        tile: 7,
+        row: 0,
+        col: 0,
+        northwest: false,
+    };
+    assert!(matches!(
+        Surface::new(Some(&f.terrain), missing),
+        Err(TerrainError::Query(_))
     ));
 }

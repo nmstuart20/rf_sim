@@ -68,7 +68,8 @@ pub struct PathEnd {
 }
 
 impl PathEnd {
-    fn at(trajectory: &dyn Trajectory, instant: AcqInstant) -> Result<Self, GeoError> {
+    /// Evaluate a phase-centre trajectory and its inertial state at this instant.
+    pub fn at(trajectory: &dyn Trajectory, instant: AcqInstant) -> Result<Self, GeoError> {
         let state = trajectory.state(instant)?;
         let (position_eci, velocity_eci) =
             EarthOrientation::at(instant).state_to_eci(state.position, state.velocity);

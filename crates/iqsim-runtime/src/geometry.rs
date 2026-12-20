@@ -12,8 +12,8 @@
 //! ([`iqsim_geo::light_time::solve_receive`]), with its rate τ̇ = dτ/dt. Then:
 //!
 //! - **delay** `τ·F_s` target samples;
-//! - **phase** `φ = f_off·t − f_e·τ` cycles, plus for CW the response fold
-//!   `−f_inst·τ_g` with the instantaneous offset `f_inst = f_off − f_e·τ̇`. The exact
+//! - **phase** `φ = f_off·t − f_e·τ` cycles, evaluating CW geometry at
+//!   `t − τ_g` with the instantaneous offset `f_inst = f_off − f_e·τ̇`. The exact
 //!   value is computed with modular integers only: [`OffsetFrequency::phase_at`] for
 //!   `f_off·t`, and [`carrier_phase`] (an exact integer product of the µHz carrier and
 //!   τ as Q64.64 ps) for `f_e·τ`. No absolute time or large cycle count ever meets a
@@ -23,6 +23,10 @@
 //!   integer: the interval in exact rational arithmetic minus `F·τ` rounded once;
 //! - **amplitude** `√(P·R₀)·λ/(4π·c·τ)` volts (Friis with unit gains at the light-time
 //!   range), times `|H(f_inst)|` for CW.
+//!
+//! With propagation enabled, [`PathModel::exact_paths`] evaluates the direct
+//! path and an optional reflected path at a geometry query (contracts §26.6).
+//! Each uses its own light time and Doppler in the same exact model.
 //!
 //! # Fit
 //!
@@ -87,12 +91,27 @@
 //! - **Boundaries.** [`PathModel::boundaries`] are effective parameter changes at
 //!   receive or emission time; the latter are mapped to receive time like transmitter
 //!   knots. Each is a split ([`SplitReason::Boundary`]).
+//!
+//! # Propagation paths (prompt 23h, contracts §26.7)
+//!
+//! [`fit_paths`] fits a link's direct ray and its reflection independently, with the
+//! same nodes, checks, refinement and gain-state splits as [`fit_path`], and the
+//! direct V_ref at the block start for both. Terrain is sampled only by full queries
+//! on a fixed grid of update instants ([`Surveys`]); between them each sample uses
+//! the held state of its stretch ([`Track`], [`Held`]): interpolated direct
+//! diffraction and the reflector re-solved in closed form. Topology changes are cut
+//! at their first sample in the new state ([`SplitReason::LosCrossing`],
+//! [`SplitReason::ReflectionAppears`], [`SplitReason::ReflectionDisappears`],
+//! [`SplitReason::ReflectionSwitch`]); an obstructed direct ray is also cut where its
+//! interpolation changes slope ([`SplitReason::TerrainUpdate`]). A reflection has
+//! segments only where it is present. A change that starts and ends between two
+//! update instants is not seen (a declared limit, like the angular step).
 
 use std::fmt;
 use std::sync::Arc;
 
 use iqsim_antenna::C64;
-use iqsim_antenna::link::{GainState, LinkAntennas};
+use iqsim_antenna::link::{GainState, LinkAntennas, LinkGain};
 use iqsim_core::{
     AcqInstant, ClockMap, DelayPoly, NumericError, OffsetFrequency, Phase, PhasePoly, SampleIndex,
     SampleRate, TapResponse, TimeError, TruthTime,
@@ -101,6 +120,13 @@ use iqsim_geo::light_time::{self, LightTime};
 use iqsim_geo::{GeoError, Trajectory, Vec3};
 
 use iqsim_worklist::AmplitudePoly;
+
+mod paths;
+mod track;
+pub use paths::{
+    ExactPath, FULL_QUERY_ROUNDS, Held, Interaction, LinkPaths, PathSolution, Propagation,
+};
+pub use track::{Piece, Surveys, TERRAIN_UPDATE_PS, Track};
 
 /// Delay budget, target samples (contracts §10).
 pub const DELAY_BUDGET_SAMPLES: f64 = 1e-3;
@@ -350,6 +376,17 @@ pub enum SplitReason {
     PatternRegion,
     /// An effective parameter change ([`Boundary`]).
     Boundary,
+    /// The direct ray becomes obstructed or clear (contracts §26.7).
+    LosCrossing,
+    /// A reflection becomes visible: the first sample with it.
+    ReflectionAppears,
+    /// A reflection ends: the first sample without it.
+    ReflectionDisappears,
+    /// The reflection moves to a different specular solution while present.
+    ReflectionSwitch,
+    /// A terrain update instant or stretch end where an obstructed direct ray's
+    /// interpolated diffraction loss changes slope.
+    TerrainUpdate,
 }
 
 impl SplitReason {
@@ -362,6 +399,11 @@ impl SplitReason {
             Self::Blockage => "blockage",
             Self::PatternRegion => "pattern_region",
             Self::Boundary => "boundary",
+            Self::LosCrossing => "los_crossing",
+            Self::ReflectionAppears => "reflection_appears",
+            Self::ReflectionDisappears => "reflection_disappears",
+            Self::ReflectionSwitch => "reflection_switch",
+            Self::TerrainUpdate => "terrain_update",
         }
     }
 }
@@ -618,20 +660,44 @@ impl PathModel<'_> {
         self.carrier_uhz as f64 * 1e-6
     }
 
-    fn eval(&self, clock: &dyn ClockMap, n: SampleIndex) -> Result<Eval, FitError> {
+    fn receive_instant(
+        &self,
+        clock: &dyn ClockMap,
+        n: SampleIndex,
+    ) -> Result<AcqInstant, FitError> {
         let acq = clock.instant(n)?;
         // A linear-phase response delays an in-band tone's whole trajectory by τ_g
         // (review fix: the first-order fold −f_inst·τ_g omitted ½τ_g²·φ̈, 0.03 rad for a
         // 31 GHz LEO pass with τ_g = 1 ms). So CW geometry is evaluated at t − τ_g.
-        let t = match self.fold {
+        Ok(match self.fold {
             Some(h) if h.group_delay_s() > 0.0 => {
                 light_time::instant_offset(acq, -h.group_delay_s())?
             }
             _ => acq,
-        };
+        })
+    }
+
+    fn eval(&self, clock: &dyn ClockMap, n: SampleIndex) -> Result<Eval, FitError> {
+        let t = self.receive_instant(clock, n)?;
         let lt = self.geometry.at(t)?;
-        let tau = lt.tau_s;
-        let f_inst = self.offset_hz - self.carrier_hz() * lt.tau_rate;
+        self.eval_ray(
+            t,
+            lt.tau_s,
+            lt.tau_rate,
+            lt.range_m,
+            self.antennas.map(|a| a.evaluate(&lt)),
+        )
+    }
+
+    fn eval_ray(
+        &self,
+        t: AcqInstant,
+        tau: f64,
+        tau_rate: f64,
+        range_m: f64,
+        coupling: Option<LinkGain>,
+    ) -> Result<Eval, FitError> {
+        let f_inst = self.offset_hz - self.carrier_hz() * tau_rate;
         let gain = self.fold.map_or(1.0, |h| h.magnitude(f_inst));
         let mut phase = self
             .offset
@@ -645,16 +711,15 @@ impl PathModel<'_> {
             }
             None => 0,
         };
-        let v_iso = self.volts_m / lt.range_m;
+        let v_iso = self.volts_m / range_m;
         let mut amplitude = v_iso * gain;
         let (mut v_ref, mut psi, mut state, mut dirs) = (v_iso, 0.0, GainState::default(), None);
-        if let Some(a) = self.antennas {
-            let g = a.evaluate(&lt);
+        if let Some(g) = coupling {
             let c: C64 = g.gain;
             amplitude *= c.abs();
             psi = if c == C64::ZERO { 0.0 } else { c.arg() };
             phase = phase.wrapping_add(cycles_to_phase(psi / (2.0 * core::f64::consts::PI)));
-            v_ref = v_iso * a.reference_gain();
+            v_ref = v_iso * self.antennas.map_or(1.0, LinkAntennas::reference_gain);
             state = g.state;
             dirs = Some((g.tx_dir_ant, g.rx_dir_ant));
         }
@@ -674,14 +739,17 @@ impl PathModel<'_> {
 
     /// The exact model at channel sample `n` (for validation against the fit).
     pub fn exact(&self, clock: &dyn ClockMap, n: SampleIndex) -> Result<ExactSample, FitError> {
-        let e = self.eval(clock, n)?;
-        Ok(ExactSample {
+        Ok(self.sample(&self.eval(clock, n)?))
+    }
+
+    fn sample(&self, e: &Eval) -> ExactSample {
+        ExactSample {
             delay_samples: e.tau * self.target_rate_hz(),
             phase: e.phase,
             amplitude: e.amplitude,
             v_ref: e.v_ref,
             state: e.state,
-        })
+        }
     }
 
     /// The exact waveform coordinate (Q32.32 bits) at channel sample `n`.
@@ -811,15 +879,20 @@ fn state_reason(a: GainState, b: GainState) -> SplitReason {
     }
 }
 
-/// Fits one interval `[first, first + n)` of the block starting at sample `n0`.
+/// The exact model of one ray at a channel sample.
+type EvalFn<'e> = dyn Fn(SampleIndex) -> Result<Eval, FitError> + 'e;
+
+/// Fits one interval `[first, first + n)` of the block starting at sample `n0`,
+/// against the exact model `eval`, with the block's `v_ref` (contracts §2).
 fn fit_interval(
     model: &PathModel<'_>,
-    clock: &dyn ClockMap,
+    eval: &EvalFn<'_>,
+    v_ref: f64,
     n0: SampleIndex,
     first: u64,
     n: u64,
 ) -> Result<Fitted, FitError> {
-    let at = |j: u64| -> Result<Eval, FitError> { model.eval(clock, n0.checked_add(first + j)?) };
+    let at = |j: u64| -> Result<Eval, FitError> { eval(n0.checked_add(first + j)?) };
     // Every check point is evaluated once; the nodes are among them.
     let checks: Vec<(u64, Eval)> = positions(&CHECKS, n)
         .into_iter()
@@ -969,7 +1042,6 @@ fn fit_interval(
 
     // Residuals against the exact model. The null floor and the below-floor bound use
     // V_ref at the block start (contracts §2).
-    let v_ref = model.eval(clock, n0)?.v_ref;
     let mut residuals = Residuals::default();
     let mut prev: Option<&Eval> = None;
     for (j, e) in &checks {
@@ -1045,7 +1117,8 @@ fn fit_interval(
 #[allow(clippy::too_many_arguments)]
 fn fit_refined(
     model: &PathModel<'_>,
-    clock: &dyn ClockMap,
+    eval: &EvalFn<'_>,
+    v_ref: f64,
     n0: SampleIndex,
     first: u64,
     n: u64,
@@ -1053,7 +1126,7 @@ fn fit_refined(
     out: &mut Vec<Segment>,
     splits: &mut Vec<Split>,
 ) -> Result<(), FitError> {
-    let seg = match fit_interval(model, clock, n0, first, n)? {
+    let seg = match fit_interval(model, eval, v_ref, n0, first, n)? {
         Fitted::Segment(seg) => *seg,
         Fitted::Split(at, reason) => {
             splits.push(Split {
@@ -1062,8 +1135,28 @@ fn fit_refined(
                 residuals: None,
                 interval: Some((first, n)),
             });
-            fit_refined(model, clock, n0, first, at - first, depth, out, splits)?;
-            return fit_refined(model, clock, n0, at, first + n - at, depth, out, splits);
+            fit_refined(
+                model,
+                eval,
+                v_ref,
+                n0,
+                first,
+                at - first,
+                depth,
+                out,
+                splits,
+            )?;
+            return fit_refined(
+                model,
+                eval,
+                v_ref,
+                n0,
+                at,
+                first + n - at,
+                depth,
+                out,
+                splits,
+            );
         }
     };
     if seg.residuals.accepted() {
@@ -1084,10 +1177,11 @@ fn fit_refined(
         residuals: Some(seg.residuals),
         interval: Some((first, n)),
     });
-    fit_refined(model, clock, n0, first, half, depth + 1, out, splits)?;
+    fit_refined(model, eval, v_ref, n0, first, half, depth + 1, out, splits)?;
     fit_refined(
         model,
-        clock,
+        eval,
+        v_ref,
         n0,
         first + half,
         n - half,
@@ -1100,7 +1194,9 @@ fn fit_refined(
 /// The fitted segments of one path over one block, in sample order, and its splits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathFit {
-    /// Segments tiling `[0, len)`.
+    /// Segments in sample order, tiling the samples where the path is present:
+    /// all of `[0, len)` for a free-space or direct path, possibly none for a
+    /// reflection ([`fit_paths`]).
     pub segments: Vec<Segment>,
     /// Every split: knots and boundaries first, then state splits and refinements in
     /// the order they happened.
@@ -1126,13 +1222,53 @@ pub fn fit_path(
     n0: SampleIndex,
     len: u64,
 ) -> Result<PathFit, FitError> {
+    let geo = model.geometry;
+    let span = acquisition_span(clock, n0, len)?;
+    let emit = (geo.at(span.0)?.tx.instant, geo.at(span.1)?.tx.instant);
+    let map = |e: AcqInstant| -> Result<Option<AcqInstant>, FitError> {
+        Ok(Some(
+            light_time::solve_emit(&*geo.rx, &*geo.tx, e)?.rx.instant,
+        ))
+    };
+    let cuts = knot_cuts(model, clock, n0, len, emit, &map)?;
+    let v_ref = model.eval(clock, n0)?.v_ref;
+    let eval = |n: SampleIndex| model.eval(clock, n);
+    let (segments, splits) = fit_ranges(model, &eval, v_ref, n0, &[(0, len)], cuts)?;
+    Ok(PathFit {
+        segments,
+        splits,
+        v_ref,
+    })
+}
+
+// Acquisition instants of a block's first and last samples.
+fn acquisition_span(
+    clock: &dyn ClockMap,
+    n0: SampleIndex,
+    len: u64,
+) -> Result<(AcqInstant, AcqInstant), FitError> {
+    let last = n0.checked_add(len - 1)?;
+    Ok((clock.instant(n0)?, clock.instant(last)?))
+}
+
+/// Cuts at the receiver's knots, the transmitter's knots and the boundaries
+/// (module docs). `emit` spans the emission instants of the block's first and last
+/// samples on this path; `map` takes an emission instant to its receive instant on
+/// this path (`None`: the path is absent then).
+fn knot_cuts(
+    model: &PathModel<'_>,
+    clock: &dyn ClockMap,
+    n0: SampleIndex,
+    len: u64,
+    emit: (AcqInstant, AcqInstant),
+    map: &dyn Fn(AcqInstant) -> Result<Option<AcqInstant>, FitError>,
+) -> Result<Vec<(u64, SplitReason)>, FitError> {
     let mut cuts: Vec<(u64, SplitReason)> = Vec::new();
     let local = |t: AcqInstant| -> Result<Option<u64>, FitError> {
         let idx = clock.index_at_or_after(t)?.get();
         Ok(idx.checked_sub(n0.get()).filter(|&k| k > 0 && k < len))
     };
-    let last = n0.checked_add(len - 1)?;
-    let (t_lo, t_hi) = (clock.instant(n0)?, clock.instant(last)?);
+    let (t_lo, t_hi) = acquisition_span(clock, n0, len)?;
     let geo = model.geometry;
     let hi_ps =
         |t: AcqInstant| TruthTime::from_ps(t.ps().as_ps().saturating_add(i64::from(t.frac() > 0)));
@@ -1141,10 +1277,11 @@ pub fn fit_path(
             cuts.push((c, SplitReason::ReceiverKnot));
         }
     }
-    let (e_lo, e_hi) = (geo.at(t_lo)?.tx.instant, geo.at(t_hi)?.tx.instant);
+    let (e_lo, e_hi) = emit;
     for k in geo.tx.knots(e_lo.ps(), hi_ps(e_hi)) {
-        let lt = light_time::solve_emit(&*geo.rx, &*geo.tx, AcqInstant::from_truth_time(k))?;
-        if let Some(c) = local(lt.rx.instant)? {
+        if let Some(t) = map(AcqInstant::from_truth_time(k))?
+            && let Some(c) = local(t)?
+        {
             cuts.push((c, SplitReason::TransmitterKnot));
         }
     }
@@ -1155,9 +1292,7 @@ pub fn fit_path(
             // instant before the receiver clock's start has no sample (review fix).
             BoundarySide::Receive if t_lo < at && at <= t_hi => Some(at),
             BoundarySide::Receive => None,
-            BoundarySide::Emit if e_lo <= at && at <= e_hi => {
-                Some(light_time::solve_emit(&*geo.rx, &*geo.tx, at)?.rx.instant)
-            }
+            BoundarySide::Emit if e_lo <= at && at <= e_hi => map(at)?,
             BoundarySide::Emit => None,
         };
         if let Some(t) = rx_at
@@ -1166,6 +1301,21 @@ pub fn fit_path(
             cuts.push((c, SplitReason::Boundary));
         }
     }
+    Ok(cuts)
+}
+
+/// Fits the block-local `ranges` (sorted, disjoint), cut at every cut strictly
+/// inside a range. Every cut is logged as a split, at most one per sample (the
+/// earliest reason in declaration order), then state splits and refinements in
+/// the order they happen.
+fn fit_ranges(
+    model: &PathModel<'_>,
+    eval: &EvalFn<'_>,
+    v_ref: f64,
+    n0: SampleIndex,
+    ranges: &[(u64, u64)],
+    mut cuts: Vec<(u64, SplitReason)>,
+) -> Result<(Vec<Segment>, Vec<Split>), FitError> {
     cuts.sort_by_key(|&(c, r)| (c, r as u8));
     cuts.dedup_by_key(|c| c.0);
     let mut splits: Vec<Split> = cuts
@@ -1177,27 +1327,184 @@ pub fn fit_path(
             interval: None,
         })
         .collect();
-    let mut bounds: Vec<u64> = vec![0];
-    bounds.extend(cuts.iter().map(|c| c.0));
-    bounds.push(len);
     let mut segments = Vec::new();
-    for w in bounds.windows(2) {
-        fit_refined(
-            model,
-            clock,
-            n0,
-            w[0],
-            w[1] - w[0],
-            0,
-            &mut segments,
-            &mut splits,
-        )?;
+    for &(a, b) in ranges {
+        let mut bounds: Vec<u64> = vec![a];
+        bounds.extend(cuts.iter().map(|c| c.0).filter(|&c| a < c && c < b));
+        bounds.push(b);
+        for w in bounds.windows(2) {
+            fit_refined(
+                model,
+                eval,
+                v_ref,
+                n0,
+                w[0],
+                w[1] - w[0],
+                0,
+                &mut segments,
+                &mut splits,
+            )?;
+        }
     }
+    Ok((segments, splits))
+}
+
+/// The direct and reflected fits of one link over one block ([`fit_paths`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkFit {
+    /// The direct ray, always present, with diffraction.
+    pub direct: PathFit,
+    /// The reflection, when enabled: segments only where it is present, none when
+    /// it is absent for the whole block. `None` when reflection is disabled.
+    pub reflected: Option<PathFit>,
+}
+
+/// Fits a link's direct and reflected rays over the block of `len` samples
+/// starting at channel sample `n0`, each independently, with terrain from
+/// `surveys` and `track` (contracts §26.7). Both use the direct V_ref at the block
+/// start. Topology transitions cut at their first sample in the new state;
+/// transmitter knots and emission boundaries map through each ray's own light time.
+/// `track` must belong to this link and `clock`; `surveys` to this link.
+#[allow(clippy::too_many_arguments)]
+pub fn fit_paths(
+    model: &PathModel<'_>,
+    propagation: &Propagation<'_>,
+    surveys: &mut Surveys,
+    track: &mut Track,
+    clock: &dyn ClockMap,
+    n0: SampleIndex,
+    len: u64,
+) -> Result<LinkFit, FitError> {
+    let pieces = track.pieces(surveys, model, propagation, clock, n0, len)?;
+    let geo = model.geometry;
     let v_ref = model.eval(clock, n0)?.v_ref;
-    Ok(PathFit {
+    let piece_at = |n: u64| -> Result<&Piece, FitError> {
+        let i = pieces.partition_point(|p| p.first <= n);
+        i.checked_sub(1)
+            .map(|i| &pieces[i])
+            .filter(|p| n < p.end)
+            .ok_or_else(|| {
+                FitError::Geo(GeoError::LightTime(format!(
+                    "no terrain stretch for sample {n}"
+                )))
+            })
+    };
+    let local = |n: u64| n.checked_sub(n0.get()).filter(|&k| k > 0 && k < len);
+
+    // Direct ray: knots as in free space, plus its topology and slope changes.
+    let span = acquisition_span(clock, n0, len)?;
+    let emit = (geo.at(span.0)?.tx.instant, geo.at(span.1)?.tx.instant);
+    let map = |e: AcqInstant| -> Result<Option<AcqInstant>, FitError> {
+        Ok(Some(
+            light_time::solve_emit(&*geo.rx, &*geo.tx, e)?.rx.instant,
+        ))
+    };
+    let mut cuts = knot_cuts(model, clock, n0, len, emit, &map)?;
+    for w in pieces.windows(2) {
+        let reason = if w[0].obstructed != w[1].obstructed {
+            Some(SplitReason::LosCrossing)
+        } else if w[0].obstructed {
+            Some(SplitReason::TerrainUpdate)
+        } else {
+            None
+        };
+        if let (Some(r), Some(c)) = (reason, local(w[1].first)) {
+            cuts.push((c, r));
+        }
+    }
+    let direct_eval = |n: SampleIndex| -> Result<Eval, FitError> {
+        let t = model.receive_instant(clock, n)?;
+        let held = &piece_at(n.get())?.held;
+        let s = propagation.held_direct(geo, model.antennas, BoundarySide::Receive, t, held)?;
+        model.eval_solution(t, &s)
+    };
+    let (segments, splits) = fit_ranges(model, &direct_eval, v_ref, n0, &[(0, len)], cuts)?;
+    let direct = PathFit {
         segments,
         splits,
         v_ref,
+    };
+    if propagation.settings.reflection.is_none() {
+        return Ok(LinkFit {
+            direct,
+            reflected: None,
+        });
+    }
+
+    // Reflected ray: present ranges, transitions, and knots through its own path.
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    for p in pieces.iter().filter(|p| p.reflection.is_some()) {
+        let a = p.first.max(n0.get()) - n0.get();
+        let b = p.end.min(n0.get() + len) - n0.get();
+        if a >= b {
+            continue;
+        }
+        match ranges.last_mut() {
+            Some(r) if r.1 == a => r.1 = b,
+            _ => ranges.push((a, b)),
+        }
+    }
+    let mut cuts: Vec<(u64, SplitReason)> = Vec::new();
+    for w in pieces.windows(2) {
+        let reason = match (w[0].reflection, w[1].reflection) {
+            (None, Some(_)) => Some(SplitReason::ReflectionAppears),
+            (Some(_), None) => Some(SplitReason::ReflectionDisappears),
+            (Some(a), Some(b)) if !a.same_solution(&b) => Some(SplitReason::ReflectionSwitch),
+            _ => None,
+        };
+        if let (Some(r), Some(c)) = (reason, local(w[1].first)) {
+            cuts.push((c, r));
+        }
+    }
+    let reflected_at = |side: BoundarySide, t: AcqInstant, piece: &Piece| {
+        propagation.held_reflection(geo, model.antennas, model.carrier_uhz, side, t, &piece.held)
+    };
+    if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
+        let at = |j: u64| -> Result<AcqInstant, FitError> {
+            let n = n0.checked_add(j)?;
+            let t = clock.instant(n)?;
+            reflected_at(BoundarySide::Receive, t, piece_at(n.get())?)?
+                .map(|s| s.tx.instant)
+                .ok_or_else(|| FitError::Geo(GeoError::LightTime("held reflection absent".into())))
+        };
+        let emit = (at(first.0)?, at(last.1 - 1)?);
+        // Through the reflected path of the stretch the direct ray lands in.
+        let map = |e: AcqInstant| -> Result<Option<AcqInstant>, FitError> {
+            let r0 = light_time::solve_emit(&*geo.rx, &*geo.tx, e)?.rx.instant;
+            let n = clock.index_at_or_after(r0)?.get();
+            let n = n.clamp(n0.get(), n0.get() + len - 1);
+            let Ok(piece) = piece_at(n) else {
+                return Ok(None);
+            };
+            if piece.held.surface.is_none() {
+                return Ok(None);
+            }
+            Ok(reflected_at(BoundarySide::Emit, e, piece)?.map(|s| s.rx.instant))
+        };
+        for c in knot_cuts(model, clock, n0, len, emit, &map)? {
+            if ranges.iter().any(|&(a, b)| a < c.0 && c.0 < b) {
+                cuts.push(c);
+            }
+        }
+    }
+    let reflected_eval = |n: SampleIndex| -> Result<Eval, FitError> {
+        let t = model.receive_instant(clock, n)?;
+        let s = reflected_at(BoundarySide::Receive, t, piece_at(n.get())?)?.ok_or_else(|| {
+            FitError::Geo(GeoError::LightTime(format!(
+                "no held reflection at present sample {}",
+                n.get()
+            )))
+        })?;
+        model.eval_solution(t, &s)
+    };
+    let (segments, splits) = fit_ranges(model, &reflected_eval, v_ref, n0, &ranges, cuts)?;
+    Ok(LinkFit {
+        direct,
+        reflected: Some(PathFit {
+            segments,
+            splits,
+            v_ref,
+        }),
     })
 }
 
