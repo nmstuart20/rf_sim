@@ -2,12 +2,12 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 23e, 2026-12-19)
+## Current state (after prompt 23f, 2026-12-19)
 
 - **End to end:** `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
-- **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 11, manifest schema 3, truth schema 4, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
+- **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 12, manifest schema 3, truth schema 4, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
 - **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The 4× T1000 target host has not been available. All target-host measurements are still to do.
-- **In progress:** prompt 23 (propagation) is split into 23a–23l in `prompt_23_prompts.md`. 23a–23e are done through the complex reflected field. Next is 23f (settings and ground assets). Geometry-time evaluation starts in 23g and activation is in 23j.
+- **In progress:** prompt 23 (propagation) is split into 23a–23l in `prompt_23_prompts.md`. 23a–23f are done through settings and verified ground assets. Next is 23g (geometry-time evaluation). Public activation is in 23j.
 
 ## Prompt summaries
 
@@ -49,12 +49,15 @@ Each item says what exists and where, then the deviations or decisions that stil
 - **23e, complex reflected field** ([history](history/prompt-23e.md)). `iqsim_terrain` has four P.527-6 presets (100 MHz–1 THz) and validated external tables of ε′ and effective conductivity. Interpolate linearly in Hz without extrapolation (§26.4).
   `iqsim_runtime::reflection::reflected_gain` combines 23d geometry with installed Jones fields, complex Fresnel coefficients, Gaussian roughness and shadows. Use even for isotropic pairs (horizontal). Add only spreading and propagation phase in 23g.
   An independent Snell-law sweep over 24,600 cases agreed within 5.67 × 10⁻¹⁶. No settings, graph or golden changes.
+- **23f, settings and verified ground assets** ([history](history/prompt-23f.md)). Resolver 12 records optional `propagation` (§26.5). Omitting it preserves free-space behavior with or without terrain. Lint checks the settings and warns. `RunPlan::new` rejects configured propagation until 23j.
+  `[propagation]` selects direct diffraction with k = 4/3 by default. `[propagation.reflection]` adds a bounce with dry silty loam and 0 m RMS roughness by default. Presets record the P.527-6 identity. External `iqsim-ground/1` JSON tables are verified `ground_table` assets.
+  Use `ResolvedMaterial::at(carrier_uhz)` in 23g. Resolution and command admission reject uncovered carriers. Bundle and replay input checks pass. Full propagation IQ replay awaits 23j.
 
 ## Decisions in force
 
 Cross-cutting choices that later work could easily break. The contracts hold the details.
 
-- **Bit-identical when off:** a scenario that does not use a newer feature (antennas, receiver clocks, libraries, control, `[terrain]`) renders the same bits as before the feature existed. Every prompt since 10 has kept this, and goldens move only through `cargo xtask bless` with the reason in the history entry.
+- **Bit-identical when off:** a scenario that does not use a newer feature (antennas, receiver clocks, libraries, control, `[terrain]`, `[propagation]`) renders the same bits as before the feature existed. Every prompt since 10 has kept this, and goldens move only through `cargo xtask bless` with the reason in the history entry.
 - **Replay** rejects any difference in the asset list, not only changed bytes (prompt 7). Bundles index exactly the files the manifest's layout determines (prompt 19).
 - **Truth stays out of consumer files:** SigMF `core:description` is the stream id only, and scenario names never reach consumer files (prompt 13).
 - **Determinism exceptions are declared**, never implicit: CPU and GPU assignments never change output (prompt 21), and telemetry and wall-clock data stay out of canonical hashes (prompt 14).
@@ -76,7 +79,7 @@ Questions that need a decision from the user or a later prompt. Each item names 
 - Gap fill: over seas or coastal voids, should void samples use the run's geoid N (up to ±100 m) instead of the ellipsoid? (23b; related to prompt 7's question of what AGL means with a geoid but no terrain)
 - A 300 km link at DTED Level 2 samples ~10 000 points per query. Geometry-rate evaluation may need caching or a coarser step. (23b, for 23g)
 - How much geometry time does the ±4-cell specular search need on representative links, including repeated solves for light time? Measure before deciding on facet caching. (23d, for 23g)
-- Which ground preset and roughness should be the defaults, and how should resolution and retunes handle carriers outside material coverage? The 23e queries reject extrapolation. (23f)
+- ~~Which ground and roughness defaults, and how to handle uncovered carriers?~~ Dry silty loam and 0 m RMS when reflection is enabled. Reject uncovered carriers at resolution and command admission (23f plan approval, 2026-12-19).
 - Should `cargo xtask ci` run the Python P.526 self-tests and `check`? That makes python3 a CI requirement. (23a)
 - Should blockage and other gain steps be band-limited (edge-table treatment of amplitude steps) rather than a sample-resolution step? (10)
 

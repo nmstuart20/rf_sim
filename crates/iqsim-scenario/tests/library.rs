@@ -943,3 +943,18 @@ fn template_terrain_paths_become_absolute() {
     let text = "schema_version = 1\n[terrain]\npath = \"/data/dted\"\n";
     assert_eq!(instantiate_template(text, &templates, "n").unwrap(), text);
 }
+
+#[test]
+fn template_ground_table_path_is_relative_to_the_template() {
+    let dir = scratch("template-ground");
+    let text =
+        "schema_version = 1\n[propagation.reflection]\ntable = { path = 'data/soil.json' }\n";
+    let out = instantiate_template(text, &dir, "n").unwrap();
+    assert_eq!(
+        out,
+        text.replace(
+            "data/soil.json",
+            &format!("{}/data/soil.json", dir.display())
+        )
+    );
+}

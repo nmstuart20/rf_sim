@@ -8,8 +8,8 @@
 //!   geoid height N(φ, λ) from `[world] geoid` (N = 0 without a grid, with a manifest
 //!   warning). A flight level is a pressure altitude: it goes through the inverse ISA
 //!   chain with `[world] pressure_offset`, then the geoid (contracts §12.6). AGL
-//!   heights are still taken as heights above the ellipsoid, because there is no
-//!   terrain model yet (phase 8).
+//!   heights use the terrain or the smooth ellipsoid (§25). Optional propagation
+//!   settings and verified ground materials resolve separately (§26.5).
 //! - Antennas, mounts and airframes (prompt 10, [`crate::antenna`]): `[[antennas]]`
 //!   resolve with SI parameters (a pattern grid is read and hashed), each platform
 //!   records its mounts and airframe, and emitters and streams name their mount. An
@@ -643,6 +643,9 @@ pub struct ResolvedScenario {
     pub delivery_timeout_ps: i64,
     /// Earth model.
     pub world: ResolvedWorld,
+    /// Absent for legacy free-space propagation, with or without terrain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub propagation: Option<crate::propagation::ResolvedPropagation>,
     /// Antenna definitions, in file order.
     pub antennas: Vec<ResolvedAntenna>,
     /// Platforms, in file order, with their trajectory fingerprints, mounts and
@@ -707,6 +710,14 @@ impl ResolvedScenario {
             *path = f(path);
         }
         self.world.terrain.map_input_paths(f);
+        if let Some(r) = self
+            .propagation
+            .as_mut()
+            .and_then(|p| p.reflection.as_mut())
+            && let crate::propagation::ResolvedMaterial::Table { path, .. } = &mut r.ground
+        {
+            *path = f(path);
+        }
         for a in &mut self.antennas {
             a.model.map_input_paths(f);
         }
@@ -1087,6 +1098,8 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         return err("render duration and block must be positive");
     }
     let (world, model, ground) = resolve_world(scenario, base)?;
+    let propagation = crate::propagation::resolve_propagation(scenario, base)
+        .map_err(|d| ResolveError(d.message))?;
     let (antennas, grids) = resolve_antennas(scenario, base)?;
     // Every trajectory, built until the last instant the run evaluates (a plan that
     // ends earlier continues straight and level), with a fingerprint of what it
@@ -1353,6 +1366,11 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             Some(x) => x.nominal_carrier_uhz + x.carrier_offset_uhz,
             None => e.frequency.get_ref().as_micro_hz(),
         };
+        if let Some(r) = propagation.as_ref().and_then(|p| p.reflection.as_ref()) {
+            r.ground
+                .at(carrier_uhz)
+                .map_err(|e| ResolveError(format!("{owner}: {e}")))?;
+        }
         if let Some(other) = emitters
             .iter()
             .find(|x: &&ResolvedEmitter| x.entity_id == entity)
@@ -1588,6 +1606,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             .as_ref()
             .map_or(50_000_000_000, |d| d.get_ref().get().as_ps()),
         world,
+        propagation,
         antennas,
         platforms,
         emitters,
@@ -1614,8 +1633,9 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
 /// interval; 6 since prompt 12: SSR interrogators and Mode A/C transponders; 7 since
 /// prompt 13: consumer knowledge; 8 since prompt 14: latency and delivery bounds; 9
 /// since prompt 15: receiver clock profiles, LO coupling and network sinks; 10 since
-/// prompt 17: library items; 11 since prompt 22: terrain, `world.terrain`).
-pub const RESOLVER_VERSION: u32 = 11;
+/// prompt 17: library items; 11 since prompt 22: terrain, `world.terrain`;
+/// 12 since prompt 23f: propagation settings and ground materials).
+pub const RESOLVER_VERSION: u32 = 12;
 
 /// Default pulse rise and fall, ps (50 ns; the scenario's default).
 pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;
@@ -1760,6 +1780,44 @@ impl ResolvedInterrogator {
     }
 }
 
+/// Nominal carrier, spread and actual offset in µHz. Lint must check the
+/// same per-unit carrier as resolution, even for a single-row material table.
+pub(crate) fn transponder_carrier(
+    seed: u64,
+    entity: u32,
+    e: &iqsim_scenario::Emitter,
+    x: &iqsim_scenario::ModeAcTransponderSpec,
+    owner: &str,
+) -> Result<(i64, i64, i64), ResolveError> {
+    use iqsim_waveform::mode_ac as ac;
+    let nominal = e.frequency.get_ref().as_micro_hz();
+    let spread = x
+        .carrier_spread
+        .as_ref()
+        .map_or(DEFAULT_CARRIER_SPREAD_UHZ, |f| f.get_ref().as_micro_hz());
+    let tol = (ac::REPLY_CARRIER_TOLERANCE_HZ * 1e6) as i64;
+    let center = (ac::REPLY_CARRIER_HZ * 1e6) as i64;
+    if spread < 0
+        || nominal.saturating_sub(spread) < center - tol
+        || nominal.saturating_add(spread) > center + tol
+    {
+        return err(format!(
+            "{owner}: the frequency ± mode_ac_transponder.carrier_spread must stay within 1090 ± 3 MHz"
+        ));
+    }
+    // The per-unit offset: one draw from the unit's own stream (contracts §17.4).
+    let stream = iqsim_core::PhiloxStream::new(
+        seed,
+        entity,
+        iqsim_core::StreamId::new(
+            iqsim_core::StreamKind::Behavior,
+            iqsim_behavior::mode_ac::STREAM_CARRIER_OFFSET,
+        ),
+    );
+    let carrier_offset_uhz = iqsim_behavior::mode_ac::uniform_symmetric(stream, 0, spread);
+    Ok((nominal, spread, carrier_offset_uhz))
+}
+
 fn resolve_transponder(
     seed: u64,
     entity: u32,
@@ -1796,31 +1854,7 @@ fn resolve_transponder(
             "{owner}: mode_ac_transponder.squawk must be four octal digits"
         ));
     }
-    let nominal = e.frequency.get_ref().as_micro_hz();
-    let spread = x
-        .carrier_spread
-        .as_ref()
-        .map_or(DEFAULT_CARRIER_SPREAD_UHZ, |f| f.get_ref().as_micro_hz());
-    let tol = (ac::REPLY_CARRIER_TOLERANCE_HZ * 1e6) as i64;
-    let center = (ac::REPLY_CARRIER_HZ * 1e6) as i64;
-    if spread < 0
-        || nominal.saturating_sub(spread) < center - tol
-        || nominal.saturating_add(spread) > center + tol
-    {
-        return err(format!(
-            "{owner}: the frequency ± mode_ac_transponder.carrier_spread must stay within 1090 ± 3 MHz"
-        ));
-    }
-    // The per-unit offset: one draw from the unit's own stream (contracts §17.4).
-    let stream = iqsim_core::PhiloxStream::new(
-        seed,
-        entity,
-        iqsim_core::StreamId::new(
-            iqsim_core::StreamKind::Behavior,
-            iqsim_behavior::mode_ac::STREAM_CARRIER_OFFSET,
-        ),
-    );
-    let carrier_offset_uhz = iqsim_behavior::mode_ac::uniform_symmetric(stream, 0, spread);
+    let (nominal, spread, carrier_offset_uhz) = transponder_carrier(seed, entity, e, x, owner)?;
     let mut ident_ps = Vec::new();
     for w in &x.ident {
         let w = w.get_ref();
@@ -2077,8 +2111,17 @@ impl RunPlan {
 }
 
 impl RunPlan {
-    /// Builds runtime objects from a resolved scenario.
+    /// Builds runtime objects from a resolved scenario. Until prompt 23j,
+    /// reject propagation before constructing any free-space scenes.
     pub fn new(resolved: ResolvedScenario) -> Result<Self, ResolveError> {
+        if resolved.propagation.is_some() {
+            return err(crate::propagation::VALIDATION_ONLY);
+        }
+        Self::for_lint(resolved)
+    }
+
+    /// Construct stream and device loads for lint without enabling a run.
+    pub(crate) fn for_lint(resolved: ResolvedScenario) -> Result<Self, ResolveError> {
         let trajectory = |name: &str, owner: &str| {
             resolved.trajectories.0.get(name).cloned().ok_or_else(|| {
                 ResolveError(format!("{owner}: platform \"{name}\" has no trajectory"))

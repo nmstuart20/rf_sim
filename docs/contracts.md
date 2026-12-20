@@ -453,7 +453,7 @@ A versioned document written alongside every run. It is never part of consumer-v
 - `seed`, run mode (offline or real time), block length and pipeline depth.
 - **backend and partitioning:** recorded for diagnostics. By contract they cannot change sample or truth hashes.
 - **event log:** path, SHA-256, record count, first and last ingress sequence, final C.
-- **assets:** one entry per external input: `{kind, logical name, resolved path, byte length, SHA-256, format/version}`. Kinds: library item, terrain tile, geoid grid, antenna pattern, IQ input, calibration table, live recording, live timing/gap record. Live recordings and their timing/gap records become assets when finalized.
+- **assets:** one entry per external input: `{kind, logical name, resolved path, byte length, SHA-256, format/version}`. Kinds: library item, terrain tile, ground table, geoid grid, antenna pattern, IQ input, calibration table, live recording, live timing/gap record. Live recordings and their timing/gap records become assets when finalized.
 - **outputs:** per stream: stream id, tap, sample format, first and last sample index, sample count, SHA-256 of the sample bytes, finalization status. Also the canonical truth-record SHA-256.
 - **nondeterministic section** (excluded from every deterministic hash): wall-clock start and end, host, telemetry summary, performance counters, container-file metadata.
 
@@ -473,6 +473,7 @@ A versioned document written alongside every run. It is never part of consumer-v
 - **Since prompt 14 (resolver 8).** The resolved scenario includes `latency_budget_ps` (null selects automatic sizing) and `delivery_timeout_ps`. The actual mode is `offline` or `realtime`. Replay verifies either mode through the unpaced pipeline. The effective queue capacity and wall measurements are in `run/telemetry.json` (§19), outside the manifest, consumer files and deterministic hashes.
 - **Since prompt 17 (resolver 10; manifest and truth schemas unchanged).** Every library item a scenario uses is an asset of kind `library_item`, logical name `<kind dir>/<name>` (e.g. `platforms/generic_transport`), format `iqsim-library/1`, no metadata (§20). The resolved scenario may record `library`: `items` (kind directory, name, byte length, SHA-256, sorted by directory and name; **not** the path, so a bundle with the same bytes resolves to the same scenario) and `expanded_sha256`, the SHA-256 of the canonical JSON of the expanded scenario. It is omitted when no item is used, so other resolved scenarios change only in `resolver_version`. A run that uses the library also writes `run/expanded_scenario.json` (that canonical JSON) and `run/library/<kind dir>/<name>.toml`, a byte copy of every item laid out as a library root. Both are privileged. Every earlier sample, truth and behavior golden is unchanged, and the converted reference scenario keeps its hashes.
 - **Since prompt 22 (resolver 11; manifest and truth schemas unchanged).** The resolved scenario's `world` gains `terrain`: `{model: "smooth_earth"}` without `[terrain]` (and the warning `no terrain loaded: smooth Earth …` in `warnings`), or `{model: "tiles", path, bounds, default_vertical_datum, cache_mib, formats, resolution_m, tiles}` with, per selected tile, its relative and absolute path, format, length, SHA-256, post extent, spacing, shape, vertical datum and its source, and horizontal CRS. Each selected tile is an asset of kind `terrain_tile`, logical name `terrain/<relative path>`, format `dted0`/`dted1`/`dted2`/`geotiff`, metadata = the canonical JSON of its format, extent, spacing, shape, datums and (for MSL tiles) the run's geoid identity (§25.3). Replay verifies every tile's bytes before rendering, re-scans the directory and requires the same selection, so a changed, removed or newly selected tile is rejected; every load during the run re-verifies the hash (§25.4).
+- **Since prompt 23f (resolver 12).** The optional resolved `propagation` record holds the effective k, reflection settings and material identity (§26.5). A built-in preset records the P.527 edition and preset name. An external table registers one `ground_table` asset with canonical format and coverage metadata. This appends an asset kind as in prompt 10 and extends the resolved JSON. Manifest schema 3, truth schema 4, scenario schema version 1 and numeric contract 0 remain unchanged. Older scenarios omit the new record and change only in resolver version within the resolved JSON.
 - **Since prompt 20 (manifest schema unchanged).** `build.features` is `["cuda"]` and `build.cuda` is `{toolkit, fatbin_sha256, architectures}` when the binary was built with the CUDA backend, whichever backend the run used. `backend.name` may be `cuda`, and `backend` may hold `device` and `fallback` (§23.6). Every new field is omitted when absent, so default-build manifests are unchanged.
 - `backend` (name, threads, device, fallback) and `nondeterministic` (wall-clock start/end, host, render seconds) are excluded from `deterministic_sha256`.
 - **Canonical JSON (decided, prompt 6):** "iqsim canonical JSON v1": no whitespace, object keys sorted by UTF-8 bytes, serde_json string escaping, decimal integers and serde_json's shortest round-trip floats (`float_roundtrip` is enabled so parsing gives the same bits back). It is RFC 8785 except for float formatting outside 10⁻⁶..10²¹; exact quantities are integers, so they never reach that difference.
@@ -1369,7 +1370,7 @@ The layout is a function of the manifest and the recorded root alone. The index 
 `sim replay --bundle <DIR>` (`replay_bundle`) checks, in order:
 
 1. The tree and the index. The bundle may hold only directories and regular files: no symbolic link, no special file. The index lists exactly the files present, each once, as plain relative UTF-8 paths, with the right length and hash. The format is right and the recorded root normalized. Exactly one manifest sits at `run/manifest.json`. Every other entry, the scenario entry included, is exactly the file, role and record that the manifest's layout under the recorded root determines.
-2. The manifest replay as §6, with inputs mapped by text. A recorded path `<recorded root>/<rest>` is read from `<bundle>/files/<rest>`, so `.` and `..` keep their meaning, but `<rest>` may not climb above the root. Library items come only from `<bundle>/library` (`LibrarySearch::Only`). While the scenario resolves, an input guard refuses to open any file that is not one of the bundle's indexed scenario or asset files, after canonicalization. An absolute path, a `..` out of `files/` or an unindexed file therefore fails before it is opened. Since prompt 22 a directory is accepted where it canonically holds indexed files (the terrain directory, which may also be the files root itself), and the terrain keeps the guard (now thread-safe) for every tile it loads later in the run. The scenario resolved inside the bundle is compared under its recorded paths: `ResolvedScenario::map_input_paths` maps the IQ data and metadata, geoid, pattern-grid, airframe and terrain directory and tile paths back. The resolved-scenario hash, warnings and asset list are then checked unchanged, and a bundle path (`<bundle>/files/…`) left anywhere in the mapped scenario is an error.
+2. The manifest replay as §6, with inputs mapped by text. A recorded path `<recorded root>/<rest>` is read from `<bundle>/files/<rest>`, so `.` and `..` keep their meaning, but `<rest>` may not climb above the root. Library items come only from `<bundle>/library` (`LibrarySearch::Only`). While the scenario resolves, an input guard refuses to open any file that is not one of the bundle's indexed scenario or asset files, after canonicalization. An absolute path, a `..` out of `files/` or an unindexed file therefore fails before it is opened. Since prompt 22 a directory is accepted where it canonically holds indexed files (the terrain directory, which may also be the files root itself), and the terrain keeps the guard (now thread-safe) for every tile it loads later in the run. The scenario resolved inside the bundle is compared under its recorded paths: `ResolvedScenario::map_input_paths` maps the IQ data and metadata, geoid, pattern-grid, airframe, ground-table and terrain directory and tile paths back. The resolved-scenario hash, warnings and asset list are then checked unchanged, and a bundle path (`<bundle>/files/…`) left anywhere in the mapped scenario is an error.
 3. The manifest's deterministic hash equals the index's.
 4. The re-render, compared output by output with truth and exports (§6). Rendering uses the bundle paths; no path enters a sample, truth or export hash.
 
@@ -1641,7 +1642,7 @@ Direct-path line of sight, diffraction and ground reflection over the terrain of
 
 ### 26.1 Line of sight (prompt 23b)
 
-`iqsim_terrain::clearance(terrain: Option<&Terrain>, tx: Ecef, rx: Ecef, &LosParams) -> Clearance`, for two antenna phase centres. Not yet called by the runtime: geometry-time evaluation is prompt 23g, scenario settings prompt 23f.
+`iqsim_terrain::clearance(terrain: Option<&Terrain>, tx: Ecef, rx: Ecef, &LosParams) -> Clearance`, for two antenna phase centres. Geometry-time evaluation starts in prompt 23g. See §26.5 for settings.
 
 - **Interpolation.** Line of sight and diffraction use the **bilinear** elevations of `Terrain::profile` (§25.5). The bicubic surface (§25.6) stays the ground of AGL heights and ground platforms only.
   - Bilinear never exceeds a cell's highest post, so it creates no false ridge obstructions.
@@ -1721,7 +1722,7 @@ The control plane evaluates a single coherent reflection from air onto a locally
 Both soils use 30.63% sand, 13.48% clay, specific gravity 2.59 and bulk density 1.5750 g/cm³. Use eqs. 8–13 for the free-water relaxation parameters. These are example conditions. Site-specific data can use an external table.
 
 - Each `GroundConstants::new(frequency_hz, epsilon_r, sigma_s_m)` row requires finite frequency f > 0 in Hz, dimensionless ε′ ≥ 1 and total effective conductivity σ ≥ 0 in S/m. Require finite wavelength and loss. The complex relative permittivity is ε = ε′ − jε″ with ε″ = σ/(2πf ε₀) and ε₀ fixed at 8.8541878128 × 10⁻¹² F/m. Preset values of ε″ are converted to σ by the inverse relation. This includes dielectric loss once.
-- `GroundTable::new` requires at least one validated row and strictly increasing frequencies in input order. `at` returns exact knots unchanged and linearly interpolates ε′ and σ separately in Hz between adjacent rows. Convert σ to ε″ at the query frequency. No extrapolation. One row covers just its carrier. Invalid inputs or uncovered frequencies give `TerrainError::Query`. File decoding, settings and guarded asset registration belong to 23f.
+- `GroundTable::new` requires at least one validated row and strictly increasing frequencies in input order. `at` returns exact knots unchanged and linearly interpolates ε′ and σ separately in Hz between adjacent rows. Convert σ to ε″ at the query frequency. No extrapolation. One row covers just its carrier. Invalid inputs or uncovered frequencies give `TerrainError::Query`. See §26.5 for file decoding, settings and guarded asset registration.
 
 #### Surface interaction
 
@@ -1739,3 +1740,48 @@ Both soils use 30.63% sand, 13.48% clay, specific gravity 2.59 and bulk density 
 - Project each installed complex field onto its horizontal and vertical axes to get H and V. The voltage coupling before shadows is R (ΓH H_tx H_rx + ΓV V_tx V_rx), bilinear without conjugation. Both gains are already in the fields.
 - With two polarization-agnostic ends choose horizontal and use R ΓH A_tx A_rx. With one, match the partner before applying the surface coefficients. Transport between the two antenna look directions preserves the horizontal axis and reverses the travel-basis vertical axis. Use R A (ΓH |H|² − ΓV |V|²)/√G, where A is the agnostic end's complex amplitude and G the partner's gain. A partner null gives zero. As in §15.4 the partner's overall pattern phase drops out.
 - `LinkGain.polarization` on this ray is the squared magnitude of the above coupling divided by G_tx G_rx, or zero for zero product. It includes the coherent surface transfer. `LinkGain.gain` is the complex coupling times each blocked end's voltage factor once. The remaining range loss, delay and propagation phase belong to 23g. Never bypass the reflection for a trivial antenna pair.
+
+### 26.5 Propagation settings and ground assets (prompt 23f)
+
+**Activation.** Through 23i, `sim lint` checks the settings and material coverage and warns that the model is available for validation only. Resolution and replay input verification work. `RunPlan::new` refuses a configured `[propagation]` before a run, dry run or replay can construct free-space scenes. Remove that guard and the lint warning in 23j when the paths reach work lists. The following table defines the behavior at activation.
+
+| Scenario | Without terrain | With terrain |
+| --- | --- | --- |
+| Omit `[propagation]` | Existing direct free-space path | Existing direct free-space path. Terrain still supplies AGL and ground following. |
+| `[propagation]` alone | Direct path with smooth-Earth clearance and diffraction | Direct path with bilinear terrain clearance and diffraction |
+| Add `[propagation.reflection]` | Also seek one WGS84 ellipsoid bounce | Also seek one visible terrain-facet bounce |
+
+The smooth-Earth warning remains in force without terrain. With terrain, gaps use ellipsoid height for clearance and supply no reflector. The direct path stays present with unity diffraction gain for clear or grazing rays and §26.2 loss for obstructed rays. Both reflection legs must be clear (§26.3). Selecting a surface material does not change the geometry.
+
+```toml
+[propagation]
+k_factor = 1.3333333333333333   # optional, default 4/3
+
+[propagation.reflection]         # omit this subtable to disable reflection
+roughness = "0.01 m"            # optional RMS height, default 0 m
+preset = "dry_silty_loam"       # optional, default when no table is given
+# To supply measured data, remove preset and use the next line.
+# table = { path = "materials/soil.json" }
+```
+
+- `k_factor` is a positive finite number. It controls clearance on the direct ray and both reflected legs. It leaves geometric path lengths unchanged. Roughness is a finite nonnegative §11 distance.
+- An empty reflection table selects dry silty loam and zero roughness. The available presets are `dry_silty_loam`, `wet_silty_loam`, `pure_water` and `sea_water`. The resolved ground record stores `model = "p527-6"` and the preset name, identifying the exact §26.4 conditions. A preset requires no file.
+- `table.path` must be nonblank. A relative path starts in the scenario directory. Template instantiation anchors it at the template directory like the terrain path. A scenario may select at most one of `preset` and `table`.
+
+**External format.** An `iqsim-ground/1` file is a UTF-8 JSON object. For example, this file covers both Mode A/C bands and the transponder offsets.
+
+```json
+{
+  "format": "iqsim-ground/1",
+  "rows": [
+    {"frequency": "1 GHz", "epsilon_r": 4.0, "sigma_s_m": 0.01},
+    {"frequency": "1180 MHz", "epsilon_r": 6.0, "sigma_s_m": 0.03}
+  ]
+}
+```
+
+Require the named fields shown, with no duplicate or unknown fields. Each frequency is a positive §11 frequency string, exact in µHz. Each row gives dimensionless real relative permittivity and total effective conductivity in S/m. Apply §26.4 validation and interpolation. Require at least one row in strictly increasing order, still distinct when converted to f64 Hz. A single row covers one exact carrier.
+
+**Coverage.** With reflection enabled, check every emitted carrier, including the seeded transponder offset, regardless of receiver band or current bounce visibility. Compare the exact integer µHz against the inclusive limits before querying the material in Hz. Reject uncovered carriers during lint and resolution, and reject uncovered retunes, additions and injections before command installation. Never extrapolate or drop a reflection to compensate for missing data. Without reflection there is no material coverage constraint.
+
+**Identity and replay.** Consult the §22.4 input guard before opening the path. Hash and decode the same owned bytes. Retain the validated knots in memory for the run. The resolved `propagation` record stores `k_factor` and either a null `reflection` or its `roughness_m` and `ground`. An external ground record contains `model = "table"`, absolute path, byte length, SHA-256 and metadata. The `ground_table` asset uses logical name `propagation.reflection.table`, format `iqsim-ground/1` and the canonical metadata hash over `{format, rows, range_uhz}`, where rows is the count and the range contains the first and last frequencies. Replay verifies the bytes, resolved hash and exact asset list before rendering. A bundle carries the file in its relative layout and maps the re-resolved path back to its recorded spelling for these comparisons.

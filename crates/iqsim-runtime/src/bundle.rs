@@ -852,4 +852,90 @@ mod tests {
         assert!(slash_path(Path::new("/a")).is_err());
         assert!(slash_path(Path::new("")).is_err());
     }
+
+    #[test]
+    fn ground_table_replay_preflight_and_relocation() {
+        use crate::offline::asset_registry;
+        use iqsim_contracts::canonical_sha256;
+        use serde_json::json;
+
+        let root = std::env::temp_dir().join(format!("iqsim-ground-bundle-{}", std::process::id()));
+        let input = root.join("input");
+        let source = input.join("scenario.toml");
+        let path = input.join("local/ground.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let minimal = include_str!("../../../examples/minimal.toml");
+        fs::write(&source, minimal).unwrap();
+        let out = root.join("out");
+        // Use a real free-space manifest as a shell for the input-only checks.
+        // Replace its inputs and stop at prepare_replay/open_bundle until 23j.
+        let mut m = crate::run_offline(&source, &out, RunOptions::default()).unwrap();
+        let manifest = out.join("run/manifest.json");
+        let table = r#"{"format":"iqsim-ground/1","rows":[
+            {"frequency":"1 GHz","epsilon_r":4,"sigma_s_m":0.01},
+            {"frequency":"1180 MHz","epsilon_r":6,"sigma_s_m":0.03}]}"#;
+        fs::write(&path, table).unwrap();
+        fs::write(
+            &source,
+            format!("{minimal}\n[propagation.reflection]\ntable={{path='local/ground.json'}}"),
+        )
+        .unwrap();
+        let loaded = crate::load_scenario(&source).unwrap();
+        m.scenario.source_sha256 = sha256_hex(&loaded.bytes);
+        m.scenario.resolved = json!(loaded.resolved);
+        m.scenario.resolved_sha256 = canonical_sha256(&m.scenario.resolved);
+        m.assets = asset_registry(&loaded.resolved).unwrap().records();
+        assert_eq!(m.assets.len(), 1);
+        let a = &m.assets[0];
+        assert_eq!(a.kind, AssetKind::GroundTable);
+        assert_eq!(a.logical_name, "propagation.reflection.table");
+        assert_eq!(a.format, "iqsim-ground/1");
+        assert_eq!(a.sha256, sha256_hex(table.as_bytes()));
+        assert_eq!(a.byte_len, table.len() as u64);
+        let record = &m.scenario.resolved["propagation"]["reflection"]["ground"];
+        assert_eq!(record["path"], a.resolved_path);
+        assert_eq!(record["sha256"], a.sha256);
+        assert_eq!(
+            record["metadata"]["range_uhz"],
+            json!([1_000_000_000_000_000_i64, 1_180_000_000_000_000_i64])
+        );
+        assert_eq!(
+            a.metadata_sha256,
+            Some(canonical_sha256(&record["metadata"]))
+        );
+        let preflight = || prepare_replay(&manifest, None, None);
+        let mut edited = m.clone();
+        edited.assets[0].metadata_sha256 = None;
+        fs::write(&manifest, edited.to_json()).unwrap();
+        assert!(matches!(preflight(), Err(RunError::Replay(e)) if e.contains("asset list")));
+        fs::write(&manifest, m.to_json()).unwrap();
+        preflight().unwrap();
+
+        let bundle = root.join("bundle");
+        write_bundle(&manifest, &bundle).unwrap();
+        fs::write(&path, table.replace(":4,", ":3,")).unwrap();
+        assert!(
+            matches!(preflight(), Err(RunError::Replay(e)) if e.contains("table") && e.contains("changed"))
+        );
+        assert_ne!(
+            canonical_sha256(&json!(crate::load_scenario(&source).unwrap().resolved)),
+            m.scenario.resolved_sha256
+        );
+        fs::remove_file(&path).unwrap();
+        assert!(
+            matches!(preflight(), Err(RunError::Replay(e)) if e.contains("table") && e.contains("missing"))
+        );
+        fs::remove_dir_all(input).unwrap();
+        let moved = root.join("moved");
+        fs::rename(bundle, &moved).unwrap();
+        let prepared = open_bundle(&moved).unwrap();
+        let r = prepared.resolved.propagation.unwrap().reflection.unwrap();
+        assert_eq!(r.ground.at(1_090_000_000_000_000).unwrap().epsilon_r(), 5.0);
+        let copy = moved.join("files/local/ground.json");
+        fs::write(&copy, table.replace(":4,", ":3,")).unwrap();
+        assert!(open_bundle(&moved).is_err());
+        fs::remove_file(copy).unwrap();
+        assert!(open_bundle(&moved).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
 }

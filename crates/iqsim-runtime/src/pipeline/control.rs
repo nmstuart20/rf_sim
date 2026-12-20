@@ -895,6 +895,44 @@ mod tests {
     }
 
     #[test]
+    fn reflection_rejects_uncovered_carriers_before_installation() {
+        let text = format!(
+            "{}\n[propagation.reflection]",
+            include_str!("../../../../examples/minimal.toml")
+        );
+        let scenario = iqsim_scenario::parse(&text).unwrap();
+        let plan = RunPlan::for_lint(crate::resolve(&scenario, Path::new(".")).unwrap()).unwrap();
+        let mut p = live(&plan);
+        let source = Source {
+            name: "aux".into(),
+            platform: "beacon".into(),
+            frequency_uhz: 99_999_999_999_999,
+            power_w: 1.0,
+        };
+        let tune = |f| Action::Set {
+            target: "cw".into(),
+            parameter: Parameter::FrequencyUhz(f),
+        };
+        for action in [
+            tune(1_000_000_000_000_000_001),
+            Action::AddEntity(source.clone()),
+            Action::Inject {
+                source,
+                noise_rate_hz: Some(10_000_000),
+            },
+        ] {
+            assert!(
+                submit(&mut p, 0, action)
+                    .rejection
+                    .unwrap()
+                    .contains("ground material")
+            );
+            assert!(p.changes.is_none());
+        }
+        send(&mut p, 0, tune(1_091_000_000_000_000));
+    }
+
+    #[test]
     fn out_of_range_changes_are_rejected_before_installation() {
         let minimal = plan("minimal.toml");
         let mut p = live(&minimal);

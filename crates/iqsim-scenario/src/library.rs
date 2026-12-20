@@ -1155,7 +1155,7 @@ fn toml_string(text: &str) -> String {
 /// A new scenario from scenario template `text`, read from `template_dir` (contracts
 /// §20.4). Each relative `[library] paths` entry, which is relative to the template,
 /// becomes the absolute directory it names, every other relative file path (geoid,
-/// antenna pattern, airframe, IQ recording) becomes the absolute path it names, and
+/// terrain, ground table, antenna pattern, airframe, IQ recording) becomes the absolute path it names, and
 /// `metadata.name` becomes `name`. Everything else (comments, layout) is kept byte for byte. Fails if the template
 /// does not parse or a library path is not a directory.
 pub fn instantiate_template(
@@ -1193,6 +1193,14 @@ pub fn instantiate_template(
         files.extend(sub_path(world, "geoid"));
     }
     files.extend(sub_path(root, "terrain"));
+    if let Some(reflection) = root
+        .get("propagation")
+        .and_then(|p| p.get_ref().as_table())
+        .and_then(|p| p.get("reflection"))
+        .and_then(|r| r.get_ref().as_table())
+    {
+        files.extend(sub_path(reflection, "table"));
+    }
     for a in elements(root, "antennas") {
         if let Some(t) = a.get_ref().as_table() {
             files.extend(t.get("path"));

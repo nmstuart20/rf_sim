@@ -1110,6 +1110,29 @@ pub fn asset_registry(resolved: &ResolvedScenario) -> Result<AssetRegistry, RunE
         )
         .map_err(|e| RunError::Io(e.to_string()))?;
     }
+    if let Some(r) = resolved
+        .propagation
+        .as_ref()
+        .and_then(|p| p.reflection.as_ref())
+        && let crate::propagation::ResolvedMaterial::Table {
+            path,
+            byte_len,
+            sha256,
+            metadata,
+            ..
+        } = &r.ground
+    {
+        reg.register_digest(
+            AssetKind::GroundTable,
+            "propagation.reflection.table",
+            path,
+            *byte_len,
+            sha(sha256)?,
+            metadata.format,
+            Some(&json!(metadata)),
+        )
+        .map_err(|e| RunError::Io(e.to_string()))?;
+    }
     if let crate::terrain::ResolvedTerrain::Tiles { tiles, .. } = &resolved.world.terrain {
         let geoid_model = match &resolved.world.geoid {
             ResolvedGeoid::Zero => "zero".to_owned(),

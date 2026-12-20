@@ -43,6 +43,10 @@ pub struct Scenario {
     /// (contracts §25). Without it the Earth is smooth (the ellipsoid): AGL heights are
     /// above the ellipsoid, and the run manifest carries a warning.
     pub terrain: Option<TerrainSpec>,
+    /// Opt in to direct-path diffraction and optionally reflection (§26.5).
+    /// Omit for free space. Currently available for validation only.
+    #[schemars(with = "Option<PropagationSpec>")]
+    pub propagation: Option<Spanned<PropagationSpec>>,
     /// Where library items are looked up.
     #[serde(default)]
     pub library: Library,
@@ -153,6 +157,56 @@ pub struct World {
     /// pressure altitude (Mode C) and the geometric height of flight levels.
     #[schemars(with = "Option<Pressure>")]
     pub pressure_offset: Option<Spanned<Pressure>>,
+}
+
+/// Propagation over terrain or the smooth ellipsoid (contracts §26.5).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PropagationSpec {
+    /// Finite positive effective-Earth-radius factor (default 4/3).
+    #[schemars(with = "Option<f64>", extend("exclusiveMinimum" = 0))]
+    pub k_factor: Option<Spanned<f64>>,
+    /// Include a specular ray when visible. Omit to disable reflection.
+    pub reflection: Option<ReflectionSpec>,
+}
+
+/// One homogeneous surface. Choose at most one of `preset` and `table`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("not" = {"required": ["preset", "table"]}))]
+pub struct ReflectionSpec {
+    /// P.527-6 material (default dry_silty_loam when no table is given).
+    #[schemars(with = "Option<GroundPresetSpec>")]
+    pub preset: Option<Spanned<GroundPresetSpec>>,
+    /// Site-specific electrical properties instead of a preset.
+    pub table: Option<GroundTableSpec>,
+    /// Nonnegative RMS surface height, a distance (default 0 m).
+    #[schemars(with = "Option<Distance>")]
+    pub roughness: Option<Spanned<Distance>>,
+}
+
+/// ITU-R P.527-6 example conditions (contracts §26.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GroundPresetSpec {
+    /// Silty loam with 7% volumetric water.
+    #[default]
+    DrySiltyLoam,
+    /// Silty loam with 50% volumetric water.
+    WetSiltyLoam,
+    /// Pure water at 20 °C.
+    PureWater,
+    /// Seawater at 20 °C with 35 g/kg salinity.
+    SeaWater,
+}
+
+/// A versioned JSON ground table (contracts §26.5).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroundTableSpec {
+    /// Path relative to the scenario file unless absolute.
+    #[schemars(with = "String", extend("pattern" = "\\S"))]
+    pub path: Spanned<String>,
 }
 
 /// Terrain tiles (contracts §25).

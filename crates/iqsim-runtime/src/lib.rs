@@ -20,6 +20,7 @@ pub mod offline;
 pub mod partition;
 pub mod pipeline;
 pub mod plan;
+pub mod propagation;
 pub mod reflection;
 pub mod scene;
 mod sinks;

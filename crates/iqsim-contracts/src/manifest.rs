@@ -156,6 +156,8 @@ pub enum AssetKind {
     LiveRecording,
     /// A finalized live timing/gap record.
     LiveTimingRecord,
+    /// Frequency-dependent electrical properties for ground reflection.
+    GroundTable,
 }
 
 /// One external input and its content identity.

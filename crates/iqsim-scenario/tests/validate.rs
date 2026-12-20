@@ -939,3 +939,39 @@ fn terrain_table_checks() {
     let found = errors("[terrain]\npath = \"d\"\nvertical_datum = \"navd88\"\n");
     assert_eq!(found.len(), 1, "{found:?}");
 }
+
+#[test]
+fn propagation_checks_units_combinations_and_spans() {
+    for settings in [
+        "",
+        "k_factor = 1",
+        "reflection = {}",
+        "reflection = { preset = 'pure_water', roughness = '0.1 ft' }",
+        "reflection = { table = { path = 'soil.json' } }",
+    ] {
+        assert!(
+            errors(&format!("[propagation]\n{settings}")).is_empty(),
+            "{settings}"
+        );
+    }
+    for settings in [
+        "k_factor = 0",
+        "k_factor = -1",
+        "k_factor = nan",
+        "k_factor = inf",
+        "k_factor = '4/3'",
+        "reflection = false",
+        "roughness = '1 m'",
+        "reflection = { roughness = -1 }",
+        "reflection = { roughness = '-0.2 m' }",
+        "reflection = { roughness = '2 ms' }",
+        "reflection = { preset = 'water' }",
+        "reflection = { table = { path = '  ' } }",
+        "reflection = { preset = 'sea_water', table = { path = 'other.json' } }",
+        "reflection = { table = { path = 'soil.json', extra = 1 } }",
+    ] {
+        let found = errors(&format!("[propagation]\n{settings}"));
+        assert_eq!(found.len(), 1, "{settings} {found:?}");
+        assert_eq!(found[0].0, 8, "{settings} {found:?}");
+    }
+}

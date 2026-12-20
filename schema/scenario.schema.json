@@ -55,6 +55,10 @@
         "$ref": "#/$defs/AuthoredPlatform"
       }
     },
+    "propagation": {
+      "description": "Opt in to direct-path diffraction and optionally reflection (§26.5).\nOmit for free space. Currently available for validation only.",
+      "$ref": "#/$defs/PropagationSpec"
+    },
     "receivers": {
       "description": "Virtual receivers and their channels.",
       "type": "array",
@@ -1383,6 +1387,46 @@
         }
       },
       "additionalProperties": false
+    },
+    "GroundPresetSpec": {
+      "description": "ITU-R P.527-6 example conditions (contracts §26.4).",
+      "oneOf": [
+        {
+          "description": "Silty loam with 7% volumetric water.",
+          "type": "string",
+          "const": "dry_silty_loam"
+        },
+        {
+          "description": "Silty loam with 50% volumetric water.",
+          "type": "string",
+          "const": "wet_silty_loam"
+        },
+        {
+          "description": "Pure water at 20 °C.",
+          "type": "string",
+          "const": "pure_water"
+        },
+        {
+          "description": "Seawater at 20 °C with 35 g/kg salinity.",
+          "type": "string",
+          "const": "sea_water"
+        }
+      ]
+    },
+    "GroundTableSpec": {
+      "description": "A versioned JSON ground table (contracts §26.5).",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Path relative to the scenario file unless absolute.",
+          "type": "string",
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ]
     },
     "Ident": {
       "description": "An entity name or a reference to one: ASCII letters, digits, '_' and '-'.",
@@ -3241,6 +3285,23 @@
       ],
       "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:Pa|hPa|mbar|inHg)\\s*$"
     },
+    "PropagationSpec": {
+      "description": "Propagation over terrain or the smooth ellipsoid (contracts §26.5).",
+      "type": "object",
+      "properties": {
+        "k_factor": {
+          "description": "Finite positive effective-Earth-radius factor (default 4/3).",
+          "type": "number",
+          "format": "double",
+          "exclusiveMinimum": 0
+        },
+        "reflection": {
+          "description": "Include a specular ray when visible. Omit to disable reflection.",
+          "$ref": "#/$defs/ReflectionSpec"
+        }
+      },
+      "additionalProperties": false
+    },
     "PulseSpec": {
       "description": "One rectangular pulse with linear edges: it rises over `rise` from the emission\ntime, starts to fall at `width` and has fallen by `width + fall`.",
       "type": "object",
@@ -3355,6 +3416,31 @@
         }
       },
       "additionalProperties": false
+    },
+    "ReflectionSpec": {
+      "description": "One homogeneous surface. Choose at most one of `preset` and `table`.",
+      "type": "object",
+      "properties": {
+        "preset": {
+          "description": "P.527-6 material (default dry_silty_loam when no table is given).",
+          "$ref": "#/$defs/GroundPresetSpec"
+        },
+        "roughness": {
+          "description": "Nonnegative RMS surface height, a distance (default 0 m).",
+          "$ref": "#/$defs/Distance"
+        },
+        "table": {
+          "description": "Site-specific electrical properties instead of a preset.",
+          "$ref": "#/$defs/GroundTableSpec"
+        }
+      },
+      "additionalProperties": false,
+      "not": {
+        "required": [
+          "preset",
+          "table"
+        ]
+      }
     },
     "Render": {
       "description": "Render settings (`sim run`).",

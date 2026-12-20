@@ -1636,6 +1636,9 @@ impl Validator {
     }
 
     fn run(&mut self, s: &Scenario) {
+        if let Some(p) = &s.propagation {
+            self.diagnostics.extend(p.get_ref().validate());
+        }
         if *s.schema_version.get_ref() != SCENARIO_SCHEMA_VERSION {
             self.error(
                 s.schema_version.span(),
@@ -2277,5 +2280,55 @@ impl Validator {
                 format!("{user}: a zmq_preview sink carries one channel (one PUB socket per channel); it is attached to {attached}"),
             );
         }
+    }
+}
+
+impl crate::PropagationSpec {
+    /// Check settings without opening files. Resolution checks the material
+    /// data against actual carriers, including per-transponder offsets.
+    pub fn validate(&self) -> Vec<Diagnostic> {
+        let mut errors = Vec::new();
+        if let Some(k) = &self.k_factor
+            && (!k.get_ref().is_finite() || *k.get_ref() <= 0.0)
+        {
+            errors.push(
+                Diagnostic::new(k.span(), "propagation.k_factor must be finite and positive")
+                    .with_help("give a positive number or omit k_factor for 4/3"),
+            );
+        }
+        if let Some(r) = &self.reflection {
+            if let Some(table) = &r.table {
+                if let Some(preset) = &r.preset {
+                    errors.push(
+                        Diagnostic::new(
+                            table.path.span(),
+                            "reflection specifies both preset and table",
+                        )
+                        .with_note(preset.span(), "preset selected here")
+                        .with_help(
+                            "remove preset to use the table, or remove table to use the preset",
+                        ),
+                    );
+                }
+                if table.path.get_ref().trim().is_empty() {
+                    errors.push(
+                        Diagnostic::new(table.path.span(), "reflection.table.path is empty")
+                            .with_help("give the JSON ground table path relative to the scenario"),
+                    );
+                }
+            }
+            if let Some(h) = &r.roughness
+                && (!h.get_ref().meters().is_finite() || h.get_ref().meters() < 0.0)
+            {
+                errors.push(
+                    Diagnostic::new(
+                        h.span(),
+                        "reflection.roughness must be a finite nonnegative distance",
+                    )
+                    .with_help("give the RMS height with units, e.g. \"0.01 m\""),
+                );
+            }
+        }
+        errors
     }
 }

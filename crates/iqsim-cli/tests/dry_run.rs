@@ -389,3 +389,47 @@ fn terrain_coverage_is_reported() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn propagation_lint_checks_the_material_before_activation() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("iqsim-ground-lint-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("scenario.toml");
+    let file = path.to_str().unwrap();
+    let base = include_str!("../../../examples/minimal.toml");
+    let scenario = format!("{base}\n[propagation.reflection]\ntable = {{ path = 'soil.json' }}\n");
+    fs::write(&path, &scenario).unwrap();
+    let table = dir.join("soil.json");
+    let data = r#"{"format":"iqsim-ground/1","rows":[{"frequency":"1090 MHz","epsilon_r":4,"sigma_s_m":0.01}]}"#;
+    for (bytes, message) in [
+        ("{}".to_owned(), "missing field"),
+        (data.replace("1090", "1091"), "does not cover"),
+    ] {
+        fs::write(&table, bytes).unwrap();
+        let (code, text) = transcript(&["lint", file]);
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains(message) && text.contains("help:"), "{text}");
+        let (code, text) = transcript(&["dry-run", file]);
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains(message), "{text}");
+    }
+    fs::write(table, data).unwrap();
+    for devices in ["", "[[devices]]\nname='cpu'\n"] {
+        fs::write(&path, format!("{scenario}{devices}")).unwrap();
+        let (code, text) = transcript(&["lint", file]);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("validation only"), "{text}");
+    }
+    let out = dir.join("out");
+    for args in [
+        vec!["dry-run", file],
+        vec!["run", "--offline", file, "--out", out.to_str().unwrap()],
+    ] {
+        let (code, text) = transcript(&args);
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("validation only"), "{text}");
+        assert!(!out.exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

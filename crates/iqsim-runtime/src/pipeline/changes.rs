@@ -151,9 +151,17 @@ fn check_power(power: f64) -> Result<(), String> {
     Ok(())
 }
 
-fn check_frequency(frequency: i64) -> Result<(), String> {
+fn check_frequency(plan: &RunPlan, frequency: i64) -> Result<(), String> {
     if frequency <= 0 {
         return Err("expected positive frequency".into());
+    }
+    if let Some(r) = plan
+        .resolved
+        .propagation
+        .as_ref()
+        .and_then(|p| p.reflection.as_ref())
+    {
+        r.ground.at(frequency).map_err(|e| e.0)?;
     }
     Ok(())
 }
@@ -202,7 +210,7 @@ impl<'p> Changes<'p> {
                         return Err("missing or reused emitter name or entity id".into());
                     }
                     check_power(source.power_w)?;
-                    check_frequency(source.frequency_uhz)?;
+                    check_frequency(plan, source.frequency_uhz)?;
                     let rate = match action {
                         Action::Inject { noise_rate_hz, .. } => *noise_rate_hz,
                         _ => None,
@@ -262,7 +270,7 @@ impl<'p> Changes<'p> {
                                     CommandAction::Power(w.to_bits())
                                 }
                                 Parameter::FrequencyUhz(f) => {
-                                    check_frequency(*f)?;
+                                    check_frequency(plan, *f)?;
                                     CommandAction::Frequency(*f)
                                 }
                             },

@@ -979,19 +979,27 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
     })
 }
 
-/// Lint the declared devices with the same placement, memory and resource
-/// checks as dry-run, without surveying the scenario or opening devices.
+/// Check propagation materials and declared devices without surveying the
+/// scenario or opening devices. Device planning includes material resolution.
 pub fn lint_advisories(
     scenario: &Scenario,
     base: &Path,
     len: usize,
     realtime: bool,
 ) -> Result<Vec<Diagnostic>, RunError> {
-    if scenario.devices.is_empty() {
-        return Ok(iqsim_scenario::advise(scenario, len, realtime));
-    }
-    let plan = RunPlan::new(crate::resolve(scenario, base)?)?;
     let mut diagnostics = Vec::new();
+    if let Some(p) = &scenario.propagation {
+        diagnostics.push(
+            Diagnostic::warning(p.span(), crate::propagation::VALIDATION_ONLY)
+                .with_help("use sim lint to check the settings and material data"),
+        );
+    }
+    if scenario.devices.is_empty() {
+        diagnostics.extend(crate::propagation::lint_material(scenario, base));
+        diagnostics.extend(iqsim_scenario::advise(scenario, len, realtime));
+        return Ok(diagnostics);
+    }
+    let plan = RunPlan::for_lint(crate::resolve(scenario, base)?)?;
     let (budget, _) = device_plan(scenario, &plan, realtime, &mut diagnostics)?;
     diagnostics.extend(iqsim_scenario::advise_with_budget(scenario, len, &budget));
     Ok(diagnostics)
