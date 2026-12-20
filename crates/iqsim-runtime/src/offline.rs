@@ -443,6 +443,47 @@ pub struct RayFitSummary {
     pub v_ref_range: Option<(f64, f64)>,
 }
 
+impl PathFitSummary {
+    /// Records one block's active epoch fits for a single logical emitter channel.
+    pub(crate) fn record_block(&mut self, b: u64, logs: &[&crate::scene::PathLog]) {
+        if let [p] = logs {
+            self.direct.record(b, &p.fit);
+            if let Some(ray) = &p.reflected {
+                self.reflected.record(b, ray);
+            }
+            self.observations.extend_from_slice(&p.observations);
+            return;
+        }
+        self.direct.record_epochs(b, logs.iter().map(|p| &p.fit));
+        self.reflected
+            .record_epochs(b, logs.iter().filter_map(|p| p.reflected.as_ref()));
+        let mut cursor = 0_u64;
+        for p in logs {
+            let (Some(first), Some(last)) = (p.fit.segments.first(), p.fit.segments.last()) else {
+                continue;
+            };
+            let Some(obs0) = p.observations.first() else {
+                continue;
+            };
+            let direct_end = obs0.first + (last.first + last.len - first.first);
+            for o in p.observations.iter().filter(|o| o.end <= direct_end) {
+                if o.first >= cursor {
+                    self.observations.push(*o);
+                    cursor = o.end;
+                }
+            }
+        }
+        for p in logs {
+            for o in &p.observations {
+                if o.first >= cursor {
+                    self.observations.push(*o);
+                    cursor = o.end;
+                }
+            }
+        }
+    }
+}
+
 impl RayFitSummary {
     pub(crate) fn record(&mut self, b: u64, fit: &crate::geometry::PathFit) {
         if fit.segments.is_empty() {
@@ -461,6 +502,33 @@ impl RayFitSummary {
                 .iter()
                 .map(|x| (b, x.at, x.reason.name(), x.residuals)),
         );
+    }
+
+    fn record_epochs<'a>(
+        &mut self,
+        b: u64,
+        fits: impl Iterator<Item = &'a crate::geometry::PathFit>,
+    ) {
+        let mut any = false;
+        let mut seen = std::collections::BTreeSet::new();
+        for fit in fits.filter(|f| !f.segments.is_empty()) {
+            any = true;
+            self.segments += fit.segments.len() as u64;
+            self.residuals = self.residuals.max(fit.residuals());
+            let v = fit.v_ref;
+            self.v_ref_range = Some(match self.v_ref_range {
+                None => (v, v),
+                Some((lo, hi)) => (lo.min(v), hi.max(v)),
+            });
+            for x in &fit.splits {
+                if seen.insert((x.at, x.reason.name())) {
+                    self.splits.push((b, x.at, x.reason.name(), x.residuals));
+                }
+            }
+        }
+        if any {
+            self.blocks += 1;
+        }
     }
 
     fn json(&self) -> Value {

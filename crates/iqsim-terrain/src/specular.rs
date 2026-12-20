@@ -199,7 +199,7 @@ fn smooth(a: Vec3, b: Vec3) -> Result<Option<SpecularPath>, TerrainError> {
     }
     let (mut lo, mut hi) = (0.0, 1.0);
     let length = a.distance(b);
-    for _ in 0..80 {
+    for _ in 0..100 {
         let t = (lo + hi) * 0.5;
         let q = if t <= 0.5 {
             a + (b - a) * t
@@ -215,7 +215,8 @@ fn smooth(a: Vec3, b: Vec3) -> Result<Option<SpecularPath>, TerrainError> {
         let ha = (a - p).dot(n);
         let hb = (b - p).dot(n);
         let imbalance = (1.0 - t) * ha - t * hb;
-        if imbalance == 0.0 || (hi - lo) * length <= EPS_M || t == lo || t == hi {
+        let tol = EPS_M * (a.distance(p).min(b.distance(p)) * 0.1).min(1.0);
+        if imbalance == 0.0 || (hi - lo) * length <= tol || t == lo || t == hi {
             return ray(a, b, p, n, Reflector::SmoothEarth).map(Some);
         }
         if imbalance > 0.0 {
@@ -225,7 +226,7 @@ fn smooth(a: Vec3, b: Vec3) -> Result<Option<SpecularPath>, TerrainError> {
         }
     }
     Err(TerrainError::Numerical(
-        "smooth Earth bounce did not converge in 80 steps".into(),
+        "smooth Earth bounce did not converge in 100 steps".into(),
     ))
 }
 
@@ -318,7 +319,13 @@ impl PostRow {
     }
 }
 
+// Posts within this many degrees of ±90° sit on the pole: a pole row computed as
+// south + r·dlat can miss ±90° by a few ulps either way (the tile edge tolerance).
+const POLE_EPS_DEG: f64 = 1.0e-9;
+
 // ECEF position of one post, or None for a void. The geoid N is added at MSL posts.
+// Polar posts snap to ±90° and longitude 0, so a latitude a few ulps past or short
+// of the pole never flips cos(φ) negative or leaves a sliver between columns.
 fn post(
     t: &Terrain,
     tile: usize,
@@ -330,9 +337,25 @@ fn post(
         return Ok(None);
     };
     let lat = g.south_deg + r as f64 * g.dlat_deg;
-    let lon = g.west_deg + c as f64 * g.dlon_deg;
+    let (lat, lon) = if lat >= 90.0 - POLE_EPS_DEG {
+        (90.0, 0.0)
+    } else if lat <= -90.0 + POLE_EPS_DEG {
+        (-90.0, 0.0)
+    } else {
+        (lat, g.west_deg + c as f64 * g.dlon_deg)
+    };
     let height = f64::from(h) + t.geoid_m(tile, lat, lon)?;
     Ok(Some(Ecef::from_geodetic(lat, lon, height).vec()))
+}
+
+// At ±90° one latitude edge of the cell collapses to the pole, leaving one
+// spherical-cap triangle; the other SW–NE half has two vertices at the pole.
+fn polar_collapsed(g: &PostGrid, row: usize, northwest: bool) -> bool {
+    if northwest {
+        g.south_deg + (row + 1) as f64 * g.dlat_deg >= 90.0 - POLE_EPS_DEG
+    } else {
+        g.south_deg + row as f64 * g.dlat_deg <= -90.0 + POLE_EPS_DEG
+    }
 }
 
 // Corners SW, SE, NE, NW of one cell, or None when any post is void.
@@ -394,6 +417,9 @@ fn search(
                     continue;
                 };
                 for (northwest, triangle) in [(false, [sw, se, ne]), (true, [sw, ne, nw])] {
+                    if polar_collapsed(&grid, row, northwest) {
+                        continue;
+                    }
                     let id = Reflector::Facet {
                         tile,
                         row,
@@ -434,7 +460,11 @@ fn facet(
 ) -> Result<Option<SpecularPath>, TerrainError> {
     let cross = (q - p).cross(r - p);
     let n = cross.normalized();
-    if !(cross.norm() > 0.0 && n.dot(p) > 0.0) {
+    // Compare against the outward ellipsoid normal direction (z scaled by 1/(1−f)²)
+    // rather than geocentric p, which tilts up to 0.19° away from geodetic up.
+    let one_minus_f = 1.0 - WGS84_F;
+    let up = Vec3::new(p.x, p.y, p.z / (one_minus_f * one_minus_f));
+    if !(cross.norm() > 0.0 && n.dot(up) > 0.0) {
         return Err(TerrainError::Numerical(format!(
             "degenerate or inverted {id:?}"
         )));
@@ -490,6 +520,11 @@ impl Surface {
                     return Err(TerrainError::Query(format!("no tile for {reflector:?}")));
                 }
                 let grid = t.grid(tile)?;
+                if polar_collapsed(&grid, row, northwest) {
+                    return Err(TerrainError::Query(format!(
+                        "{reflector:?} collapses at the pole"
+                    )));
+                }
                 let Some([sw, se, ne, nw]) = corners(t, tile, &grid, row, col)? else {
                     return Err(TerrainError::Query(format!(
                         "{reflector:?} has a void post"

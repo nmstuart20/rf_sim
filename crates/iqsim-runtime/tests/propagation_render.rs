@@ -742,3 +742,318 @@ fn short_moving_run_covers_and_reserves_the_next_terrain_survey() {
     );
     assert!(pipeline.status().behavior_processed.as_ps() < TERRAIN_UPDATE_PS);
 }
+
+#[test]
+fn moving_receiver_starting_after_epoch_clamps_left_terrain_survey() {
+    use iqsim_behavior::{LinkQuery, LinkRequest};
+    use iqsim_geo::altitude::AltitudeModel;
+    use iqsim_geo::trajectory::{
+        AttitudeMode, FlatGround, Flight, Heights, Limits, Primitive, Start,
+    };
+
+    let altitude = AltitudeModel::default();
+    let ground = FlatGround { height_m: 0.0 };
+    let rx_start = TruthTime::from_ps(3 * MS);
+    let flight = Flight::maneuvers(
+        Start {
+            time: rx_start,
+            position: Geodetic::from_degrees(0.0, 0.036, 2_000.0),
+            speed_m_s: 120.0,
+            track_rad: Some(0.0),
+        },
+        Limits::default(),
+        AttitudeMode::Derived {
+            angle_of_attack_rad: 0.0,
+            wind_ned_m_s: iqsim_geo::Vec3::ZERO,
+        },
+        &[Primitive::Straight {
+            duration: TruthDuration::from_ps(30 * MS),
+        }],
+        Heights {
+            model: &altitude,
+            ground: &ground,
+        },
+    )
+    .unwrap();
+    let rx: Arc<dyn Trajectory> = Arc::new(flight);
+    let tx = site(0.0, 10_000.0);
+    let prop = prop_settings(true, 0.0);
+
+    // Render target whose samples start at 4 ms (>= rx_start = 3 ms), inside [T_0, T_1).
+    let rate_hz = 1_000_000;
+    let rate = SampleRate::from_hz(rate_hz).unwrap();
+    let clock = ideal_clock(TruthTime::from_ps(4 * MS), rate);
+    let blocks = BlockSpec::new(1000).unwrap();
+    let scene = Scene {
+        receiver: Arc::clone(&rx),
+        receiver_mount: MountPlan::origin(),
+        emitters: vec![SceneEmitter {
+            trajectory: Arc::clone(&tx),
+            mount: MountPlan::origin(),
+            carrier_uhz: CARRIER_UHZ,
+            power_w: 1.0,
+            waveform: StaticWaveform::Cw,
+        }],
+    };
+    let tgt = target(TapKind::VirtualReceiver, rate_hz, 1.0, 0);
+    let builder = SceneBuilder::new(&scene, &tgt, &clock, blocks)
+        .unwrap()
+        .with_propagation(prop.clone(), None)
+        .unwrap();
+    let (work, log) = builder.build_block_logged(0).unwrap();
+    assert_eq!(work.paths.len(), 2);
+    assert_eq!(log.paths[0].observations[0].first, 0);
+    assert_eq!(log.paths[0].observations[0].end, 1000);
+
+    // A clock that actually asks for sample 0 before rx_start still fails with OutsideSpan.
+    let early_clock = ideal_clock(TruthTime::from_ps(2 * MS), rate);
+    let early_builder = SceneBuilder::new(&scene, &tgt, &early_clock, blocks)
+        .unwrap()
+        .with_propagation(prop.clone(), None)
+        .unwrap();
+    assert!(early_builder.build_block(0).is_err());
+
+    // Behavior listener on the same moving platform receiving inside (3 ms, 10 ms).
+    let mut links = LinkModel::new();
+    links
+        .set_propagation(&prop, None, TERRAIN_UPDATE_PS)
+        .unwrap();
+    let tx_id = links.add("tx", tx, MountPlan::origin()).unwrap();
+    let rx_id = links.add("rx", rx, MountPlan::origin()).unwrap();
+    let report = links
+        .query(&LinkRequest {
+            tx: tx_id,
+            rx: rx_id,
+            emit_time: TruthTime::from_ps(5 * MS),
+            carrier_uhz: CARRIER_UHZ,
+            power_w: 1.0,
+        })
+        .unwrap();
+    assert!(report.arrival > rx_start);
+}
+
+#[test]
+fn controlled_multi_epoch_run_keeps_disjoint_observations_and_replays() {
+    use iqsim_contracts::control::{
+        Action, Command, CommandHandler, ControlService, Envelope, Message, Parameter, Snapshot,
+        VERSION,
+    };
+
+    // Two-ray smooth-Earth link with reflection (excess delay ~12.4 µs at 10 MS/s = 124 samples),
+    // and asecond obstructed link at 0.6° longitude separation so a retune changes diffraction loss.
+    let dir = std::env::temp_dir().join(format!("iqsim-controlled-epochs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let scenario = dir.join("scene.toml");
+    std::fs::write(
+        &scenario,
+        r#"schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 11
+run_mode = "offline"
+[metadata]
+name = "controlled_epochs"
+[render]
+duration = "300 us"
+block = "100 us"
+[propagation]
+k_factor = 0.15
+[propagation.reflection]
+preset = "dry_silty_loam"
+[[platforms]]
+name = "rx_site"
+position = { lat = 0.0, lon = 0.036, alt = "2000 m HAE" }
+[[platforms]]
+name = "near_tx"
+position = { lat = 0.0, lon = 0.0, alt = "10000 m HAE" }
+[[platforms]]
+name = "far_tx"
+position = { lat = 0.0, lon = -0.65, alt = "10 m HAE" }
+[[emitters]]
+name = "echo_cw"
+platform = "near_tx"
+frequency = "1090 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "cw"
+[[emitters]]
+name = "masked_cw"
+platform = "far_tx"
+frequency = "1090 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "cw"
+[[receivers]]
+name = "rx"
+platform = "rx_site"
+[[receivers.channels]]
+name = "ch0"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+thermal_noise = false
+adc = { enabled = false, full_scale = "0 dBm" }
+sinks = ["rec"]
+[[sinks]]
+name = "rec"
+kind = "sigmf"
+format = "cf32_le"
+"#,
+    )
+    .unwrap();
+
+    struct Script(bool);
+    impl ControlService for Script {
+        fn poll(&mut self, handler: &dyn CommandHandler) -> Result<(), String> {
+            if self.0 {
+                return Ok(());
+            }
+            self.0 = true;
+            // Admit Start plus mid-block retunes, power change and disable before block 0 reserves:
+            // - echo_cw retunes at 30 µs (arrives in block 0), changes power at 110 µs (block 1),
+            //   and disables at 165 µs (direct stops ~194.9 µs in block 1 while echo trails to
+            //   ~207.3 µs inside block 2 [200..300 µs]).
+            // - masked_cw (obstructed, delay ~254 µs) retunes from 1090 MHz to 1500 MHz at 10 µs
+            //   (arrives ~264 µs inside block 2).
+            let cmds = [
+                (0, Action::Start {}),
+                (
+                    30 * US,
+                    Action::Set {
+                        target: "echo_cw".into(),
+                        parameter: Parameter::FrequencyUhz(1_091_000_000_000_000),
+                    },
+                ),
+                (
+                    110 * US,
+                    Action::Set {
+                        target: "echo_cw".into(),
+                        parameter: Parameter::PowerW(2.0),
+                    },
+                ),
+                (
+                    165 * US,
+                    Action::Disable {
+                        target: "echo_cw".into(),
+                    },
+                ),
+                (
+                    10 * US,
+                    Action::Set {
+                        target: "masked_cw".into(),
+                        parameter: Parameter::FrequencyUhz(1_500_000_000_000_000),
+                    },
+                ),
+            ];
+            let batch: Vec<_> = cmds
+                .into_iter()
+                .enumerate()
+                .map(|(k, (requested_ps, action))| Envelope {
+                    schema_version: VERSION,
+                    client_session_id: "review".into(),
+                    id: format!("cmd-{k}"),
+                    body: Message::Command(Command {
+                        requested_ps,
+                        action,
+                    }),
+                })
+                .collect();
+            handler.handle_batch(batch, &mut |_, msg| {
+                assert!(
+                    matches!(&msg, Message::Ack(a) if a.rejection.is_none()),
+                    "{msg:?}"
+                );
+                true
+            });
+            Ok(())
+        }
+        fn finish(&mut self, _: Snapshot) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let out = dir.join("out");
+    let manifest = iqsim_runtime::run_controlled(
+        &scenario,
+        &out,
+        iqsim_runtime::RunOptions::with_threads(2),
+        false,
+        &mut Script(false),
+    )
+    .unwrap();
+    let truth: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("run/truth.json")).unwrap()).unwrap();
+    let links = truth["links"].as_array().unwrap();
+    assert_eq!(links.len(), 2);
+
+    for link in links {
+        let name = link["emitter"].as_str().unwrap();
+        for key in ["geometry_fit", "reflected_geometry_fit"] {
+            let fit = &link[key];
+            let blocks = fit["blocks"].as_u64().unwrap();
+            assert!(blocks <= 3, "{name} {key}: blocks={blocks} > 3");
+            let splits = fit["splits"].as_array().unwrap();
+            let mut seen = std::collections::BTreeSet::new();
+            for sp in splits {
+                let id = (
+                    sp["block"].as_u64().unwrap(),
+                    sp["sample"].as_u64().unwrap(),
+                    sp["reason"].as_str().unwrap(),
+                );
+                assert!(seen.insert(id), "{name} {key}: duplicate split {id:?}");
+            }
+        }
+        let obs = link["path_observations"].as_array().unwrap();
+        assert!(!obs.is_empty(), "{name}");
+        let mut prev_end = 0_u64;
+        for (idx, o) in obs.iter().enumerate() {
+            let first = o["first"].as_u64().unwrap();
+            let end = o["end"].as_u64().unwrap();
+            assert!(first < end, "{name} obs {idx}: {first}..{end}");
+            if idx == 0 {
+                assert_eq!(first, 0, "{name}");
+            } else {
+                assert_eq!(
+                    first, prev_end,
+                    "{name} obs {idx}: gap/overlap {prev_end} -> {first}"
+                );
+            }
+            prev_end = end;
+        }
+        if name == "echo_cw" {
+            // Direct stops in block 1 (~1949), while the reflected echo trails into block 2 (~2073)
+            // and stops before the run end (3000).
+            assert!(
+                prev_end > 2000 && prev_end < 3000,
+                "echo_cw observations should end at echo tail in block 2, got {prev_end}"
+            );
+            assert_eq!(link["geometry_fit"]["blocks"], 2);
+            assert_eq!(link["reflected_geometry_fit"]["blocks"], 3);
+        } else {
+            assert_eq!(prev_end, 3000);
+            assert_eq!(
+                obs.len(),
+                4,
+                "masked_cw should split block 2 at retune: {obs:?}"
+            );
+            // Obstructed link retuned inside block 2: diffraction loss increases with carrier.
+            let losses: Vec<f64> = obs
+                .iter()
+                .map(|o| o["diffraction_loss_db"].as_f64().unwrap())
+                .collect();
+            assert!(losses[0] > 0.0, "{losses:?}");
+            assert!(
+                losses.last().unwrap() > losses.first().unwrap(),
+                "expected higher diffraction loss after 1090 -> 1500 MHz retune: {losses:?}"
+            );
+        }
+    }
+
+    let rep = iqsim_runtime::replay(
+        &out.join("run/manifest.json"),
+        iqsim_runtime::RunOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(rep.deterministic_sha256, manifest.deterministic_sha256());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

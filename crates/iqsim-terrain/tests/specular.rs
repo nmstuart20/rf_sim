@@ -349,3 +349,107 @@ fn a_held_surface_reproduces_the_search_and_extends_its_plane() {
         Err(TerrainError::Query(_))
     ));
 }
+
+#[test]
+fn smooth_earth_low_height_terminal_converges_without_numerical_error() {
+    let params = LosParams::default();
+    for (lat_b, hb) in [(0.5, 10_000.0), (5.0, 500_000.0), (20.0, 35_786_000.0)] {
+        let b = Ecef::from_geodetic(lat_b, 0.0, hb);
+        for ha in [2.0e-7, 1.0e-5, 1.0e-3, 5.0e-2] {
+            let a = Ecef::from_geodetic(0.0, 0.0, ha);
+            let ab = specular_path(None, a, b, &params)
+                .unwrap()
+                .expect("visible smooth-Earth bounce");
+            let ba = specular_path(None, b, a, &params)
+                .unwrap()
+                .expect("reciprocal smooth-Earth bounce");
+            assert!(ab.tx_leg_m < 1.0, "{lat_b} {hb} {ha}: {}", ab.tx_leg_m);
+            assert_eq!((ab.point, ab.tx_leg_m), (ba.point, ba.rx_leg_m));
+            check_rays(ab, a, b);
+        }
+    }
+}
+
+#[test]
+fn steep_midlatitude_cliff_and_polar_caps_do_not_invert_corridor() {
+    static ID: AtomicU32 = AtomicU32::new(1000);
+    let make = |west: f64,
+                north: f64,
+                cols: usize,
+                rows: usize,
+                dx: f64,
+                dy: f64,
+                f: &dyn Fn(f64, f64) -> f64| {
+        let dir = std::env::temp_dir().join(format!(
+            "iqsim-specular-review-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut spec = GeoTiffSpec::geographic(cols, rows, west, north, dx, dy, RasterType::Point);
+        spec.sample = SampleType::F32;
+        fs::write(dir.join("surface.tif"), geotiff_bytes(&spec, f)).unwrap();
+        let index = TileIndex::scan(&dir, &|_| Ok(())).unwrap();
+        let tiles = index.select(None, None, &|_| Ok(())).unwrap();
+        Fixture {
+            dir,
+            terrain: Terrain::new(tiles, 1024, Geoid::Zero),
+        }
+    };
+
+    // 45°N fine GeoTIFF (~1.1 m posts) with a 350 m north-facing cliff inside the
+    // 9×9 search corridor beside a flat reflecting terrace.
+    let cliff = make(-2.0e-5, 45.00004, 5, 5, 1.0e-5, 1.0e-5, &|lat, lon| {
+        if lon > 0.5e-5 && lat <= 45.00001 {
+            350.0
+        } else {
+            0.0
+        }
+    });
+    let a = Ecef::from_geodetic(45.000022, -1.6e-5, 0.2);
+    let b = Ecef::from_geodetic(45.000028, -1.4e-5, 0.2);
+    let hit = solve(&cliff, a, b);
+    check_rays(hit, a, b);
+
+    // North and South Pole tiles whose pole row has unequal column elevations.
+    let north_pole = make(0.0, 90.0, 4, 3, 10.0, 0.01, &|lat, lon| {
+        if lat >= 89.999 { lon * 0.001 } else { 0.0 }
+    });
+    let na = Ecef::from_geodetic(89.992, 4.0, 5.0);
+    let nb = Ecef::from_geodetic(89.998, 6.0, 5.0);
+    let nhit = solve(&north_pole, na, nb);
+    check_rays(nhit, na, nb);
+    assert!(matches!(
+        Surface::new(
+            Some(&north_pole.terrain),
+            Reflector::Facet {
+                tile: 0,
+                row: 1,
+                col: 0,
+                northwest: true,
+            }
+        ),
+        Err(TerrainError::Query(_))
+    ));
+
+    let south_pole = make(0.0, -89.98, 4, 3, 10.0, 0.01, &|lat, lon| {
+        if lat <= -89.999 { lon * 0.001 } else { 0.0 }
+    });
+    let sa = Ecef::from_geodetic(-89.998, 4.0, 5.0);
+    let sb = Ecef::from_geodetic(-89.992, 6.0, 5.0);
+    let shit = solve(&south_pole, sa, sb);
+    check_rays(shit, sa, sb);
+    assert!(matches!(
+        Surface::new(
+            Some(&south_pole.terrain),
+            Reflector::Facet {
+                tile: 0,
+                row: 0,
+                col: 0,
+                northwest: false,
+            }
+        ),
+        Err(TerrainError::Query(_))
+    ));
+}

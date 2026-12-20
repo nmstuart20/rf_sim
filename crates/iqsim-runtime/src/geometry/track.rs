@@ -67,13 +67,32 @@ impl Surveys {
         Ok(AcqInstant::from_truth_time(TruthTime::from_ps(ps)))
     }
 
+    /// Update instant `T_k`, clamped to the receiver trajectory's start when that
+    /// trajectory begins inside `(T_k, T_{k+1})` (transmitters carry look-back,
+    /// receivers do not).
+    fn effective_instant(&self, k: i64, model: &PathModel<'_>) -> Result<AcqInstant, FitError> {
+        let t = self.instant(k)?;
+        if let Some(start) = model.geometry.rx.span().start {
+            let s = AcqInstant::from_truth_time(start);
+            if t < s {
+                let next = k
+                    .checked_add(1)
+                    .ok_or(FitError::Time(iqsim_core::TimeError::TimeOverflow))?;
+                if s < self.instant(next)? {
+                    return Ok(s);
+                }
+            }
+        }
+        Ok(t)
+    }
+
     /// The update interval k with `T_k ≤ t < T_{k+1}`.
     pub fn interval_of(&self, t: AcqInstant) -> i64 {
         // A fraction below one picosecond never crosses an integer multiple.
         t.ps().as_ps().div_euclid(self.interval_ps)
     }
 
-    /// The full query at `T_k`.
+    /// The full query at `T_k` (or the receiver trajectory start if inside `(T_k, T_{k+1})`).
     pub fn get(
         &mut self,
         k: i64,
@@ -83,12 +102,13 @@ impl Surveys {
         if let Some(s) = self.at.get(&k) {
             return Ok(*s);
         }
+        let at = self.effective_instant(k, model)?;
         let s = propagation.solve(
             model.geometry,
             model.antennas,
             model.carrier_uhz,
             BoundarySide::Receive,
-            self.instant(k)?,
+            at,
         )?;
         self.at.insert(k, s);
         Ok(s)
@@ -277,7 +297,10 @@ fn build(
     propagation: &Propagation<'_>,
     clock: &dyn ClockMap,
 ) -> Result<Vec<Piece>, FitError> {
-    let (ta, tb) = (surveys.instant(k)?, surveys.instant(k + 1)?);
+    let (ta, tb) = (
+        surveys.effective_instant(k, model)?,
+        surveys.effective_instant(k + 1, model)?,
+    );
     let (sa, sb) = (
         surveys.get(k, model, propagation)?,
         surveys.get(k + 1, model, propagation)?,

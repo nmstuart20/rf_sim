@@ -1,6 +1,12 @@
 //! Generated propagation scenes shared by the CPU and CUDA integration tests.
 use iqsim_terrain::synth::{GeoTiffSpec, RasterType, geotiff_bytes};
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+static NEXT_CASE: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) struct Case(pub(crate) PathBuf);
 impl Drop for Case {
@@ -17,8 +23,12 @@ impl Case {
         dy: f64,
         height: impl Fn(f64, f64) -> f64,
     ) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("iqsim-propagation-{name}-{}", std::process::id()));
+        let seq = NEXT_CASE.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "iqsim-propagation-{name}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir(&dir).unwrap();
         fs::create_dir(dir.join("terrain")).unwrap();
         let spec = GeoTiffSpec::geographic(

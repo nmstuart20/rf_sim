@@ -527,14 +527,18 @@ pub(crate) fn sample_path(
     // The polar radius of curvature a/√(1−e²) bounds every normal-section radius,
     // so an arc (and its chord) between normals Δθ apart is at most R_max·Δθ.
     let r_max = WGS84_A_M / libm::sqrt(1.0 - e2);
-    let intervals = libm::ceil(theta * r_max / step);
-    if intervals.is_nan() || intervals >= (MAX_PROFILE_POINTS - 1) as f64 {
-        return Err(TerrainError::Index(format!(
-            "a profile of {:.0} m at {step} m steps exceeds {MAX_PROFILE_POINTS} points",
-            theta * r_max
-        )));
-    }
-    let k = (intervals as usize + 1).max(2);
+    let k = if theta < 1.0e-12 {
+        2
+    } else {
+        let intervals = libm::ceil(theta * r_max / step);
+        if intervals.is_nan() || intervals >= (MAX_PROFILE_POINTS - 1) as f64 {
+            return Err(TerrainError::Index(format!(
+                "a profile of {:.0} m at {step} m steps exceeds {MAX_PROFILE_POINTS} points",
+                theta * r_max
+            )));
+        }
+        (intervals as usize + 1).max(2)
+    };
     let surface_point = |nv: [f64; 3]| {
         let w = libm::sqrt(1.0 - e2 * (nv[2] * nv[2]));
         let big_n = WGS84_A_M / w;

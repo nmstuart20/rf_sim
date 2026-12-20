@@ -320,6 +320,24 @@ fn short_and_vertical_links_have_no_interior_sample() {
     let x = at(LAT, 7.2, 120.0);
     let c = clearance(Some(&t), x, x, &LosParams::default()).unwrap();
     assert!(c.visible && c.profile.length_m() == 0.0);
+    // Nearly vertical link with sub-micrometre horizontal offset (0 < θ < 10⁻¹² rad)
+    // and an explicit fine step smaller than θ·R_max: must stay two-sample with no NaN.
+    let tiny = LosParams {
+        step_m: Some(1.0e-6),
+        ..LosParams::default()
+    };
+    let c = clearance(
+        Some(&t),
+        at(LAT, 7.2, 120.0),
+        at(LAT + 3.0e-11, 7.2, 220.0),
+        &tiny,
+    )
+    .unwrap();
+    assert!(c.visible);
+    assert_eq!((c.min_clearance_m, c.min_index), (None, None));
+    assert_eq!(c.profile.samples.len(), 2);
+    let d = diffraction_loss(&c.profile, 1.09e9).unwrap();
+    assert!(!d.obstructed && d.raw_loss_db == 0.0 && d.voltage_factor == 1.0);
 }
 
 #[test]

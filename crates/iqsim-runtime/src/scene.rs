@@ -73,7 +73,7 @@ use iqsim_worklist::{
 use crate::geometry::{
     Boundary, BoundarySide, CoordModel, FitError, LinkFit, PathFit, PathGeometry, PathModel,
     Propagation, Segment, Surveys, TERRAIN_UPDATE_PS, Track, doppler_tolerance_hz, fit_path,
-    fit_paths,
+    fit_paths, observations_in,
 };
 
 /// A continuous source shared by every target and block that reads it. Reads are pure
@@ -1214,12 +1214,55 @@ impl<'c> SceneBuilder<'c> {
                                     active.push(seg);
                                 }
                             }
+                            ray.splits.retain(|sp| {
+                                active
+                                    .iter()
+                                    .any(|s| s.first <= sp.at && sp.at <= s.first + s.len)
+                            });
                             ray.segments = active;
                             Ok(())
                         };
                         filter_ray(&mut fit.direct, false, &mut surveys, &mut track)?;
                         if let Some(ref mut refl) = fit.reflected {
                             filter_ray(refl, true, &mut surveys, &mut track)?;
+                        }
+                        let span_of = |segs: &[Segment]| {
+                            segs.first()
+                                .zip(segs.last())
+                                .map(|(a, z)| (n0.get() + a.first, n0.get() + z.first + z.len))
+                        };
+                        let d_span = span_of(&fit.direct.segments);
+                        let r_span = fit.reflected.as_ref().and_then(|r| span_of(&r.segments));
+                        if d_span != Some((n0.get(), n0.get() + len)) {
+                            let map_err = |error| SceneError::Fit {
+                                index: i,
+                                block: b,
+                                error,
+                            };
+                            let pieces = track
+                                .pieces(&mut surveys, &model, &prop, self.clock, n0, len)
+                                .map_err(map_err)?;
+                            let mut obs = Vec::new();
+                            if let Some((da, db)) = d_span {
+                                obs.extend(
+                                    observations_in(&pieces, &model, &prop, self.clock, da, db)
+                                        .map_err(map_err)?,
+                                );
+                                if let Some((_, rb)) = r_span
+                                    && rb > db
+                                {
+                                    obs.extend(
+                                        observations_in(&pieces, &model, &prop, self.clock, db, rb)
+                                            .map_err(map_err)?,
+                                    );
+                                }
+                            } else if let Some((ra, rb)) = r_span {
+                                obs.extend(
+                                    observations_in(&pieces, &model, &prop, self.clock, ra, rb)
+                                        .map_err(map_err)?,
+                                );
+                            }
+                            fit.observations = obs;
                         }
                     }
                     fit
@@ -1248,12 +1291,23 @@ impl<'c> SceneBuilder<'c> {
                     {
                         let mut active = Vec::new();
                         for seg in fit.segments {
-                            let t = self.clock.instant(n0.checked_add(seg.first)?)?;
+                            let t = model
+                                .receive_instant(self.clock, n0.checked_add(seg.first)?)
+                                .map_err(|error| SceneError::Fit {
+                                    index: i,
+                                    block: b,
+                                    error,
+                                })?;
                             let emitted = link.geometry.at(t)?.tx.instant.ps();
                             if lo <= emitted && emitted < hi {
                                 active.push(seg);
                             }
                         }
+                        fit.splits.retain(|sp| {
+                            active
+                                .iter()
+                                .any(|s| s.first <= sp.at && sp.at <= s.first + s.len)
+                        });
                         fit.segments = active;
                     }
                     LinkFit {
@@ -1816,5 +1870,20 @@ mod tests {
         // Block 3 covers 75..100 µs: both rays are off.
         let (w3, _) = builder.build_block_logged(3).unwrap();
         assert!(w3.paths.is_empty());
+
+        // Free-space CW uses the same group-delayed clock and inverse boundary cut
+        // as the propagation direct ray.
+        let mut free = SceneBuilder::new(&scene, &tgt, &clock, blocks).unwrap();
+        free.set_epoch(0, 0, TruthTime::MIN, stop_emit);
+        let (_, free_log1) = free.build_block_logged(1).unwrap();
+        assert_eq!(free_log1.paths[0].fit.segments.len(), 1);
+        assert_eq!(free_log1.paths[0].fit.segments[0].first, 0);
+        assert_eq!(free_log1.paths[0].fit.segments[0].len, 179);
+        assert_eq!(free_log1.paths[0].fit.splits.len(), 1);
+        assert_eq!(free_log1.paths[0].fit.splits[0].at, 179);
+        let (free_w2, free_log2) = free.build_block_logged(2).unwrap();
+        assert!(free_log2.paths[0].fit.segments.is_empty());
+        assert!(free_log2.paths[0].fit.splits.is_empty());
+        assert!(free_w2.paths.is_empty());
     }
 }

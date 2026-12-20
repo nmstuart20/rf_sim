@@ -2,7 +2,7 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 23l, 2026-12-20)
+## Current state (after the prompt 23 review, 2026-12-20)
 
 - **End to end:** `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
 - **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 12, manifest schema 3, truth schema 5, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
@@ -75,6 +75,9 @@ Each item says what exists and where, then the deviations or decisions that stil
   Two generated ridges crossed at samples 1508/4493 and 1493/4508. Worst held-model error was 0.000989 dB. Python self-tests and fixture check passed. `cargo test -p iqsim-terrain --test diffraction -- --nocapture` passed all 25 profiles within 7.11 × 10⁻¹⁵ dB (limit 0.1 dB).
   Reflection appearance, disappearance and wall switch matched sample and canonical truth hashes on repeated CPU, channel and split runs and CUDA replays on both dev GPUs. Replay rejected changed tiles and tables. No golden, dependency or contract changes.
   `cargo xtask ci` passed (867 passed, 8 ignored). `cargo xtask gpu-test` passed on the RTX 3060 and GTX 1660 SUPER, including propagation replay and 3000 randomized work lists. The 4× T1000 host remains untested.
+- **23 review, post-completion fixes** ([history](history/prompt-23-review.md)). Fixed eight findings: smooth-Earth bisection tolerance now scales with the shorter leg (100-step cap); facet orientation uses the ellipsoid normal, and pole-row posts snap to ±90° with the collapsed half-cell skipped (§26.3). Near-vertical links (< 10⁻¹² rad) always get the two-sample profile (§26.1). A moving receiver starting inside (T_k, T_{k+1}) takes that survey at its start (§26.7).
+  Emission-boundary cuts on both rays and in free-space `fit_path` use the same inverse retarded-emission search as epoch filtering (§15.6). Free-space CW uses the group-delayed clock. Per-epoch observations cover only the epoch's active span. The stream owner merges a link's epochs into one disjoint timeline and counts a block once (§26.10). Untracked `__pycache__`; test scratch dirs no longer collide.
+  No golden, dependency, schema or version changes. CI passes apart from the known quickstart flake (870 passed, 8 ignored; the previous commit fails it the same way). `gpu-test` passed on both dev GPUs.
 
 ## Decisions in force
 
@@ -159,8 +162,8 @@ Declared approximations and gaps that are not bugs. Fix one only when a prompt a
 
 ## Known bugs and flaky tests
 
-- A receiving platform whose trajectory starts after the epoch fails the behavior link query (no receive-side look-back). Found in prompt 13, not fixed.
+- A receiving platform whose trajectory starts after the epoch fails the behavior link query (no receive-side look-back). Found in prompt 13, not fixed. The 23 review fixed only the terrain-survey case, for a receiver whose samples all follow its start (§26.7).
 - A maneuvers trajectory whose only maneuver is a zero-length speed change fails to extend. Found in prompt 13, not fixed.
-- `iqsim-cli/tests/quickstart.rs` step 6 sometimes misses the reference consumer's acknowledgement deadline for stream 0 block 0 when the whole workspace's tests run in parallel. Seen in prompts 20, 21 and 23 planning (reproduced alone once). Widen the delivery timeout or run the test serially?
+- `iqsim-cli/tests/quickstart.rs` step 6 sometimes misses the reference consumer's acknowledgement deadline for stream 0 block 0 when the whole workspace's tests run in parallel. Seen in prompts 20, 21 and 23 planning (reproduced alone once). In the 23 review it failed every full workspace run on the RHEL machine, at both the 23l commit and the review changes, but passed when run alone. Widen the delivery timeout or run the test serially?
 - `iqsim-cli/tests/control.rs` `live_retry_drain_and_verified_replay` failed once in a full CI run (23i): a command requested at 330 ms got 332.06 ms because the paced run's C had already passed 330 ms under parallel load. It passes alone. Request a time further ahead, or hold the run before admitting?
 - The journal sync-failure path (acks turned into errors) is covered by inspection only. Testing it needs a hook in the journal (16).

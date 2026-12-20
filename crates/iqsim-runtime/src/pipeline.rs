@@ -862,23 +862,20 @@ fn finalize(
     let mut out = Vec::with_capacity(computed.len());
     for (i, log, input) in computed {
         let owner = owners[i].as_mut().expect("active stream");
+        let mut by_link: BTreeMap<usize, Vec<&crate::scene::PathLog>> = BTreeMap::new();
         for p in &log.paths {
             if p.fit.segments.is_empty()
                 && p.reflected.as_ref().is_none_or(|r| r.segments.is_empty())
             {
                 continue;
             }
-            if p.link >= owner.summaries.len() {
-                owner
-                    .summaries
-                    .resize(p.link + 1, PathFitSummary::default());
+            by_link.entry(p.link).or_default().push(p);
+        }
+        for (link, logs) in by_link {
+            if link >= owner.summaries.len() {
+                owner.summaries.resize(link + 1, PathFitSummary::default());
             }
-            let sum = &mut owner.summaries[p.link];
-            sum.direct.record(b, &p.fit);
-            if let Some(ray) = &p.reflected {
-                sum.reflected.record(b, ray);
-            }
-            sum.observations.extend_from_slice(&p.observations);
+            owner.summaries[link].record_block(b, &logs);
         }
         let samples = match input {
             TapInput::Receiver(x) => {
