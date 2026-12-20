@@ -1702,3 +1702,40 @@ Direct-path line of sight, diffraction and ground reflection over the terrain of
 - **Acceptance.** The incident and reflected unit directions i and r follow travel from TX to P and from P to RX. Require i·n < 0, r·n > 0 and ‖r − (i − 2(i·n)n)‖ ≤ 10⁻⁸. Both legs must pass §26.1 `clearance` with the supplied k and step. As for any terminal, P replaces its own ground sample. Curvature via k affects only visibility. The point, normals and Euclidean leg lengths use the physical WGS84 geometry.
 - **Selection and identity.** Choose the least sum of leg lengths in f64. Exact ties prefer lower tile priority index, then smaller south row, smaller west column and finally SW–SE–NE. Restore caller order for legs and directions. `SpecularPath::reflector` identifies the exact facet or the unique smooth-Earth branch. For successive observations on the same terrain, `same_solution` also accepts different coplanar facets when unit normals differ by ≤ 10⁻⁹ and each point is within 1 µm of the other's plane. This avoids a split just for crossing a diagonal on a plane.
 - **Outcomes.** `Ok(Some(SpecularPath))` carries ECEF point, normal, both directions, both distances in metres and identity. `Ok(None)` means no visible front-facing solution in the modelled domain. Invalid phase centres or LOS parameters give `TerrainError::Query`. Degenerate or inverted facets, internal projection failure, exhausted bisection or a failed reflection-law check give `TerrainError::Numerical`. Tile, input guard and verification failures propagate.
+
+### 26.4 Complex reflected field (prompt 23e)
+
+The control plane evaluates a single coherent reflection from air onto a locally planar, homogeneous, nonmagnetic half-space. The field uses exp(+jωt) as in §15.1. All electrical properties refer to the emitter carrier. The model neglects dispersion across the signal bandwidth and diffuse scattering.
+
+#### Ground data
+
+`iqsim_terrain::GroundPreset::at(frequency_hz)` evaluates the equations in [ITU-R P.527-6 (09/2021), Annex 1](https://www.itu.int/rec/R-REC-P.527-6-202109-I/en). The simulator limits all four presets to the inclusive range plotted in the cited examples, 100 MHz through 1 THz. Convert Hz to GHz for the recommendation's equations. Use the factors of 18 as printed in eqs. 16, 65 and 66. The low-frequency ground-wave curves in the attachment do not supply these values.
+
+| Preset | Parameters | P.527-6 source |
+| --- | --- | --- |
+| `DrySiltyLoam` | 23 °C, volumetric water fraction 0.07 | [§5.2, Table 2 class 3, eqs. 58–70, Fig. 16](https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.527-6-202109-I%21%21PDF-E.pdf#page=24) |
+| `WetSiltyLoam` | 23 °C, volumetric water fraction 0.50 | [§5.2, Table 2 class 3, eqs. 58–70, Fig. 14](https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.527-6-202109-I%21%21PDF-E.pdf#page=23) |
+| `PureWater` | 20 °C, zero salinity | [§5.1.1, eqs. 5–13, Fig. 2](https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.527-6-202109-I%21%21PDF-E.pdf#page=8) |
+| `SeaWater` | 20 °C, salinity 35 g/kg | [§5.1.2, eqs. 14–27, Fig. 2](https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.527-6-202109-I%21%21PDF-E.pdf#page=9) |
+
+Both soils use 30.63% sand, 13.48% clay, specific gravity 2.59 and bulk density 1.5750 g/cm³. Use eqs. 8–13 for the free-water relaxation parameters. These are example conditions. Site-specific data can use an external table.
+
+- Each `GroundConstants::new(frequency_hz, epsilon_r, sigma_s_m)` row requires finite frequency f > 0 in Hz, dimensionless ε′ ≥ 1 and total effective conductivity σ ≥ 0 in S/m. Require finite wavelength and loss. The complex relative permittivity is ε = ε′ − jε″ with ε″ = σ/(2πf ε₀) and ε₀ fixed at 8.8541878128 × 10⁻¹² F/m. Preset values of ε″ are converted to σ by the inverse relation. This includes dielectric loss once.
+- `GroundTable::new` requires at least one validated row and strictly increasing frequencies in input order. `at` returns exact knots unchanged and linearly interpolates ε′ and σ separately in Hz between adjacent rows. Convert σ to ε″ at the query frequency. No extrapolation. One row covers just its carrier. Invalid inputs or uncovered frequencies give `TerrainError::Query`. File decoding, settings and guarded asset registration belong to 23f.
+
+#### Surface interaction
+
+`iqsim_runtime::reflection::fresnel` takes ground constants, incidence cosine c ∈ [0,1] measured from the normal, and finite RMS surface height h ≥ 0 in metres. Invalid inputs give `TerrainError::Query`. Use the passive square root q = √(ε − 1 + c²) with nonnegative real and nonpositive imaginary part. The smooth field coefficients follow [P.527-6, eqs. 91–92](https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.527-6-202109-I%21%21PDF-E.pdf#page=28).
+
+- ΓH = (c − q)/(c + q) perpendicular to the incidence plane.
+- ΓV = (εc − q)/(εc + q) in the plane. At normal incidence ΓV = −ΓH in the travel bases. At grazing both approach −1. A matched medium (ε = 1) gives zero for both at every angle.
+- For Gaussian height deviations the path perturbation is twice the height times c. The mean phasor gives the real voltage multiplier R = exp[−½(4πhc/λ)²] with λ = 299792458/f metres. R = 1 at zero roughness. The returned `Fresnel` keeps R separate from the smooth coefficients.
+
+#### Installed coupling
+
+`iqsim_runtime::reflection::reflected_gain` takes the §26.3 solution in ECEF at the bounce, the bounce instant and two §14 endpoint states. Check the reflection law and front faces from §26.3 and unit lengths within 10⁻¹². Use c = (−i·n + r·n)/2, capped at 1 for roundoff. Rotate i, r and n into ECI at the bounce. `LinkAntennas::evaluate_reflected` evaluates TX looking along i at emission and RX looking along −r at reception, including mount, scan and airframe (§15.4–5).
+
+- Choose s along n × (i + r). Below a cross-product norm of 10⁻¹² use θ̂ of n from §15.1. For each travel direction k = i or r use unit p = normalize(k × s) and transverse horizontal axis p × k. This handles the change of vertical basis at normal incidence and gives a result independent of the tangent choice there.
+- Project each installed complex field onto its horizontal and vertical axes to get H and V. The voltage coupling before shadows is R (ΓH H_tx H_rx + ΓV V_tx V_rx), bilinear without conjugation. Both gains are already in the fields.
+- With two polarization-agnostic ends choose horizontal and use R ΓH A_tx A_rx. With one, match the partner before applying the surface coefficients. Transport between the two antenna look directions preserves the horizontal axis and reverses the travel-basis vertical axis. Use R A (ΓH |H|² − ΓV |V|²)/√G, where A is the agnostic end's complex amplitude and G the partner's gain. A partner null gives zero. As in §15.4 the partner's overall pattern phase drops out.
+- `LinkGain.polarization` on this ray is the squared magnitude of the above coupling divided by G_tx G_rx, or zero for zero product. It includes the coherent surface transfer. `LinkGain.gain` is the complex coupling times each blocked end's voltage factor once. The remaining range loss, delay and propagation phase belong to 23g. Never bypass the reflection for a trivial antenna pair.

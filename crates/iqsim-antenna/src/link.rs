@@ -34,7 +34,7 @@
 use std::sync::Arc;
 
 use iqsim_core::AcqInstant;
-use iqsim_geo::light_time::LightTime;
+use iqsim_geo::light_time::{LightTime, PathEnd};
 use iqsim_geo::{EarthOrientation, Quat, Vec3};
 
 use crate::airframe::Airframe;
@@ -136,20 +136,20 @@ pub struct GainState {
 /// The complex gain of one path at one sample.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinkGain {
-    /// Amplitude factor relative to isotropic, matched antennas: `E_tx · E_rx` times
-    /// the shadow factors.
+    /// Complex voltage factor including reflection (when present) and shadows.
     pub gain: C64,
-    /// Transmit gain toward the receiver, linear.
+    /// Transmit gain along the departure ray, linear.
     pub tx_gain: f64,
-    /// Receive gain toward the transmitter, linear.
+    /// Receive gain looking back along the arrival ray, linear.
     pub rx_gain: f64,
-    /// Polarization efficiency |ρ|² (1 with an agnostic end).
+    /// Polarization efficiency |ρ|² (1 with an agnostic end on a direct ray).
+    /// On a reflected ray this includes the surface's coherent power transfer.
     pub polarization: f64,
     /// Regions and blockage.
     pub state: GainState,
-    /// Unit direction toward the receiver, transmit antenna frame.
+    /// Departure direction, transmit antenna frame.
     pub tx_dir_ant: Vec3,
-    /// Unit direction toward the transmitter, receive antenna frame.
+    /// Look direction opposite arrival, receive antenna frame.
     pub rx_dir_ant: Vec3,
 }
 
@@ -160,6 +160,22 @@ pub struct LinkAntennas {
     pub tx: Installation,
     /// Receive end.
     pub rx: Installation,
+}
+
+/// One specular interaction in ECI. Both rays are unit travel directions.
+/// The field coefficients include any coherent roughness reduction.
+#[derive(Clone, Copy, Debug)]
+pub struct Reflection {
+    /// Direction from transmitter to surface.
+    pub incident: Vec3,
+    /// Direction from surface to receiver.
+    pub reflected: Vec3,
+    /// Unit outward normal at the bounce.
+    pub normal: Vec3,
+    /// Voltage ratio perpendicular to the incidence plane (s).
+    pub horizontal: C64,
+    /// Voltage ratio in the incidence plane (p), with p = travel × s on each leg.
+    pub vertical: C64,
 }
 
 /// `v` with each real part mapped by `f` (a rotation).
@@ -208,7 +224,7 @@ fn view(inst: &Installation, at: AcqInstant, q_ecef_body: Quat, dir_eci: Vec3) -
 }
 
 impl LinkAntennas {
-    /// Isotropic at both platform origins, no airframes: the gain is exactly 1.
+    /// Isotropic at both platform origins, no airframes. Direct gain is exactly 1.
     pub fn isotropic() -> Self {
         Self {
             tx: Installation::isotropic(),
@@ -216,7 +232,8 @@ impl LinkAntennas {
         }
     }
 
-    /// Whether the gain is exactly 1 everywhere (both ends trivial).
+    /// Whether the direct gain is exactly 1 everywhere (both ends trivial).
+    /// Reflected paths still require the surface interaction.
     pub fn is_trivial(&self) -> bool {
         self.tx.is_trivial() && self.rx.is_trivial()
     }
@@ -233,7 +250,7 @@ impl LinkAntennas {
         let k = (lt.rx.position_eci.vec() - lt.tx.position_eci.vec()).normalized();
         let tx = view(&self.tx, lt.tx.instant, lt.tx.state.q_ecef_body, k);
         let rx = view(&self.rx, lt.rx.instant, lt.rx.state.q_ecef_body, -k);
-        let (mut gain, polarization) = if tx.agnostic && rx.agnostic {
+        let (gain, polarization) = if tx.agnostic && rx.agnostic {
             (tx.scalar * rx.scalar, 1.0)
         } else if tx.agnostic {
             (tx.scalar.scale(libm::sqrt(rx.gain)), 1.0)
@@ -245,6 +262,45 @@ impl LinkAntennas {
             let p = if g > 0.0 { c.norm_sqr() / g } else { 0.0 };
             (c, p)
         };
+        self.finish(tx, rx, gain, polarization)
+    }
+
+    /// Evaluate both installations on the rays of a solved bounce (§26.4).
+    /// Supply endpoint states at emission and reception, respectively. This
+    /// includes neither geometric spreading nor propagation phase.
+    pub fn evaluate_reflected(&self, tx: &PathEnd, rx: &PathEnd, ray: Reflection) -> LinkGain {
+        let tx = view(&self.tx, tx.instant, tx.state.q_ecef_body, ray.incident);
+        let rx = view(&self.rx, rx.instant, rx.state.q_ecef_body, -ray.reflected);
+        // Average both tangents for reciprocity. At normal incidence the
+        // incidence plane is arbitrary and Γp = −Γs.
+        let cross = ray.normal.cross(ray.incident + ray.reflected);
+        let s = if cross.norm() < 1e-12 {
+            spherical(ray.normal).theta_hat
+        } else {
+            cross.normalized()
+        };
+        let project = |end: &EndView, k: Vec3| {
+            let p = k.cross(s).normalized();
+            // Reconstruct s to keep an orthonormal frame even near the pole.
+            (end.field_eci.project(p.cross(k)), end.field_eci.project(p))
+        };
+        let (th, tv) = project(&tx, ray.incident);
+        let (rh, rv) = project(&rx, ray.reflected);
+        let gain = match (tx.agnostic, rx.agnostic) {
+            (false, false) => th * ray.horizontal * rh + tv * ray.vertical * rv,
+            (true, true) => tx.scalar * rx.scalar * ray.horizontal,
+            // Match the partner before reflection, preserving its relative
+            // polarization weights. Transport between the two look directions
+            // leaves s unchanged and reverses p in the travel bases.
+            (true, false) => tx.scalar * ray.matched(rh, rv, rx.gain),
+            (false, true) => rx.scalar * ray.matched(th, tv, tx.gain),
+        };
+        let g = tx.gain * rx.gain;
+        let polarization = if g > 0.0 { gain.norm_sqr() / g } else { 0.0 };
+        self.finish(tx, rx, gain, polarization)
+    }
+
+    fn finish(&self, tx: EndView, rx: EndView, mut gain: C64, polarization: f64) -> LinkGain {
         let blocked = |inst: &Installation, v: &EndView| {
             inst.airframe
                 .as_ref()
@@ -272,6 +328,16 @@ impl LinkAntennas {
             tx_dir_ant: tx.dir_ant,
             rx_dir_ant: rx.dir_ant,
         }
+    }
+}
+
+impl Reflection {
+    fn matched(self, h: C64, v: C64, gain: f64) -> C64 {
+        if gain == 0.0 {
+            return C64::ZERO;
+        }
+        (self.horizontal * h.norm_sqr() - self.vertical * v.norm_sqr())
+            .scale(1.0 / libm::sqrt(gain))
     }
 }
 

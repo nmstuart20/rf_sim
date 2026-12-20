@@ -33,7 +33,7 @@ impl CVec3 {
     pub fn norm_sqr(self) -> f64 {
         self.x.norm_sqr() + self.y.norm_sqr() + self.z.norm_sqr()
     }
-    fn project(self, axis: Vec3) -> C64 {
+    pub(crate) fn project(self, axis: Vec3) -> C64 {
         self.x * axis.x + self.y * axis.y + self.z * axis.z
     }
 }

@@ -12,6 +12,7 @@
 //! or the smooth Earth, with an effective-Earth refraction factor ([`los`]).
 //! [Direct-path diffraction](diffraction) uses the resulting profile.
 //! [Specular reflection](specular) checks both legs against the same LOS model.
+//! [Electrical ground properties](ground) supply the material at the bounce.
 //!
 //! [`synth`] writes small synthetic DTED and GeoTIFF files for tests.
 //!
@@ -26,6 +27,7 @@ pub mod dted;
 pub mod error;
 pub mod geotiff;
 pub mod grid;
+pub mod ground;
 pub mod index;
 pub mod los;
 pub mod specular;
@@ -37,6 +39,7 @@ pub use diffraction::{DiffractionLoss, diffraction_loss};
 pub use error::TerrainError;
 pub use geotiff::VerticalDatum;
 pub use grid::PostGrid;
+pub use ground::{GroundConstants, GroundPreset, GroundTable};
 pub use index::{
     Bounds, SelectedTile, TileFormat, TileIndex, TileInfo, hash_file, info_from_bytes,
 };

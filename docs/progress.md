@@ -2,12 +2,12 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 23d, 2026-12-19)
+## Current state (after prompt 23e, 2026-12-19)
 
 - **End to end:** `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
 - **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 11, manifest schema 3, truth schema 4, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
 - **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The 4× T1000 target host has not been available. All target-host measurements are still to do.
-- **In progress:** prompt 23 (propagation) is split into 23a–23l in `prompt_23_prompts.md`. 23a–23d (reference, LOS, diffraction and specular geometry) are done. Next is 23e (complex reflected field). Runtime evaluation starts in 23g and activation is in 23j.
+- **In progress:** prompt 23 (propagation) is split into 23a–23l in `prompt_23_prompts.md`. 23a–23e are done through the complex reflected field. Next is 23f (settings and ground assets). Geometry-time evaluation starts in 23g and activation is in 23j.
 
 ## Prompt summaries
 
@@ -46,6 +46,9 @@ Each item says what exists and where, then the deviations or decisions that stil
 - **23d, specular geometry** ([history](history/prompt-23d.md)). `iqsim_terrain::specular_path` returns the shortest visible bounce in a corridor of WGS84 terrain triangles, or on the smooth ellipsoid without terrain (§26.3).
   `SpecularPath` has ECEF point, outward normal, incident and reflected travel directions, both lengths and reflector identity. Use `same_solution` for transitions across facets. Planar length error ≤ 2.85·10⁻¹⁴ m in tests.
   Pass both terminals in the bounce frame in 23g. Both legs use §26.1 LOS. Loaded terrain gaps supply no reflectors. No runtime changes.
+- **23e, complex reflected field** ([history](history/prompt-23e.md)). `iqsim_terrain` has four P.527-6 presets (100 MHz–1 THz) and validated external tables of ε′ and effective conductivity. Interpolate linearly in Hz without extrapolation (§26.4).
+  `iqsim_runtime::reflection::reflected_gain` combines 23d geometry with installed Jones fields, complex Fresnel coefficients, Gaussian roughness and shadows. Use even for isotropic pairs (horizontal). Add only spreading and propagation phase in 23g.
+  An independent Snell-law sweep over 24,600 cases agreed within 5.67 × 10⁻¹⁶. No settings, graph or golden changes.
 
 ## Decisions in force
 
@@ -73,6 +76,7 @@ Questions that need a decision from the user or a later prompt. Each item names 
 - Gap fill: over seas or coastal voids, should void samples use the run's geoid N (up to ±100 m) instead of the ellipsoid? (23b; related to prompt 7's question of what AGL means with a geoid but no terrain)
 - A 300 km link at DTED Level 2 samples ~10 000 points per query. Geometry-rate evaluation may need caching or a coarser step. (23b, for 23g)
 - How much geometry time does the ±4-cell specular search need on representative links, including repeated solves for light time? Measure before deciding on facet caching. (23d, for 23g)
+- Which ground preset and roughness should be the defaults, and how should resolution and retunes handle carriers outside material coverage? The 23e queries reject extrapolation. (23f)
 - Should `cargo xtask ci` run the Python P.526 self-tests and `check`? That makes python3 a CI requirement. (23a)
 - Should blockage and other gain steps be band-limited (edge-table treatment of amplitude steps) rather than a sample-resolution step? (10)
 
@@ -113,7 +117,7 @@ Declared approximations and gaps that are not bugs. Fix one only when a prompt a
 - **Trajectories:** wind is constant and horizontal; ground vehicles cannot stop (derived attitude needs ≥ 0.1 m/s); tracks are inline only (no track file asset).
 - **Antennas:** blockage is a hard step with no diffraction around the airframe; velocity aberration is not modelled; patterns are built at the emitter carrier.
 - **Diffraction:** a long smooth obstruction can group into one edge, underestimating loss far beyond the horizon. Closely spaced separate edges can overestimate loss. The single-edge LOS step is about 6.03 dB (§26.2).
-- **Reflection:** distant cross-track bounces can fall outside the search corridor. The facet mesh differs from bilinear LOS inside cells. At a convex crease both faces can miss, even on a constant-height grid (§26.3).
+- **Reflection:** distant cross-track bounces can fall outside the search corridor. The facet mesh differs from bilinear LOS inside cells. At a convex crease both faces can miss, even on a constant-height grid (§26.3). Coherent carrier-frequency model only, with no diffuse scattering or in-band dispersion (§26.4).
 - **Receiver:** AGC is a simple multiplicative loop; phase noise is a stub (`PhaseNoise::None`).
 - **Sources:** live or generated continuous sources would need stage-1 lookahead in the commit boundary; full-band recordings are attenuated by φ's transition; stage 1 does not decimate.
 - **Performance:** the CPU kernel scans active pulses linearly; every fit interval costs 19 light-time solves; the Doppler table tolerance uses the global max|H′|, so fast movers in long blocks refine heavily; very long runs log a split list every block (no summary-only truth mode); LO phases go host → device at 8 B per sample.
