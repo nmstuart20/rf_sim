@@ -15,10 +15,10 @@ To start a session, replace `23a` with the next ID and send the agent this instr
 
 ## Shared instructions
 
-- Read `docs/progress.md` (especially prompt 22, its review and completed 23 subprompts), then `docs/contracts.md`, then “Antennas and propagation” and “Validation strategy” in `project_plan.md`. Recheck prompt 23 in `agent_prompts.md`. Stop and ask if the design, contracts and task disagree.
+- Read `docs/progress.md`, plus the full handoffs `docs/history/prompt-22.md` and `docs/history/prompt-23*.md` for completed subprompts, then `docs/contracts.md`, then “Antennas and propagation” and “Validation strategy” in `project_plan.md`. Recheck prompt 23 in `agent_prompts.md`. Stop and ask if the design, contracts and task disagree.
 - **Finish 23a before writing any Rust for prompt 23**, including test code and scaffolding. Keep the Python reference independent throughout.
 - Plan first and get the plan approved before implementation. Keep intermediate changes buildable. Exercise unfinished pieces through tests until they can be enabled end to end. Never silently accept a scenario option that has no effect.
-- Follow the repository Definition of Done each session. Test the new behavior, document public APIs, update contracts when changed, regenerate any affected schema with `cargo xtask schema`, review the diff and run `cargo xtask ci`. Append a numbered handoff to `docs/progress.md` with results, decisions, deviations, dependencies and open questions. Explain intentional golden changes and use only `cargo xtask bless` for them. Commit only on request.
+- Follow the repository Definition of Done each session. Test the new behavior, document public APIs, update contracts when changed, regenerate any affected schema with `cargo xtask schema`, review the diff and run `cargo xtask ci`. Write the numbered handoff to `docs/history/prompt-23<x>.md` with results, decisions, deviations, dependencies and open questions, and add its summary and open questions to `docs/progress.md` (AGENTS.md, "Progress log"). Explain intentional golden changes and use only `cargo xtask bless` for them. Commit only on request.
 
 ## 23a — Generate the independent diffraction reference
 

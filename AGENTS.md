@@ -12,7 +12,7 @@ The binary is `sim` (crate `iqsim-cli`). The reference scenario is three Mode A/
 
 Read these first, in order:
 
-1. `docs/progress.md`: what earlier sessions built, deviations and open questions. The newest entry is at the bottom.
+1. `docs/progress.md`: a short summary of what earlier sessions built, the decisions still in force, open questions and known bugs. Then open only the full handoffs in `docs/history/` that your prompt builds on or that a summary points you to. Don't read the whole history.
 2. `docs/contracts.md`: numeric, clock, commit-boundary, tap, manifest and transport contracts. Code must match it. Change it deliberately, and record the change in progress.md.
 3. The sections of `project_plan.md` (the canonical design) that your prompt cites. `agent_prompts.md` holds the sequenced prompts.
 
@@ -45,7 +45,7 @@ tests/golden/              checked-in SHA-256 golden files
 tests/tools/               iqsim-testtools: independent Mode A/C decoder and estimator (no iqsim deps)
 schema/                    generated JSON Schemas (checked in; `cargo xtask schema`)
 examples/                  example scenarios (must lint clean)
-docs/                      contracts.md, progress.md
+docs/                      contracts.md, progress.md (summary), history/ (full per-prompt handoffs)
 ```
 
 The internal dependency graph is fixed in the crate manifests and checked by `cargo xtask deps`. `iqsim-control` never depends on `iqsim-runtime`, and the runtime never depends on control or HIL. Shared protocol and manifest types live in `iqsim-contracts`, which has no handlers and does no I/O. Adding an edge is a design change: record it in progress.md.
@@ -91,7 +91,16 @@ cargo run -p iqsim-cli -- run --offline examples/minimal.toml --out <dir>   # th
 
 Property tests use proptest. They run 2048 cases per property by default; set `PROPTEST_CASES=<n>` for a longer run and `PROPTEST_RNG_SEED=<n>` to reproduce a run. Seeds are random by default. When a property fails, proptest saves the failing case under a `proptest-regressions/` directory and replays it first on every later run. Commit those files with the fix, and never delete them to make a test pass. Integration tests under `tests/` have no `lib.rs` beside them, so proptest's default persistence silently saves nothing there. Set `failure_persistence` to `FileFailurePersistence::Direct("proptest-regressions/<file>.txt")`, as `crates/iqsim-core/tests/*_props.rs` does.
 
-Golden tests call `iqsim_testkit::assert_golden(name, bytes)`, which compares SHA-256 against `tests/golden/<name>.sha256`. Golden hashes change only through `cargo xtask bless`, and only on purpose: explain every blessed change in progress.md.
+Golden tests call `iqsim_testkit::assert_golden(name, bytes)`, which compares SHA-256 against `tests/golden/<name>.sha256`. Golden hashes change only through `cargo xtask bless`, and only on purpose: explain every blessed change in the prompt's history file (see "Progress log").
+
+## Progress log
+
+Two places, so that the summary stays small enough for every session to read:
+
+- **`docs/history/prompt-NN.md`** (for example `prompt-24.md` or `prompt-23c.md`) holds the full handoff: what was built, tests and measurements, golden changes and why, deviations, new dependencies with justification, review findings and open questions. Review rounds and follow-ups for the same prompt go into the same file under their own `##` heading. Once a prompt is done, don't edit its history file except to fix a link.
+- **`docs/progress.md`** gets a summary of 3 to 6 lines under "Prompt summaries", linking to the history file: what exists and where, and only the deviations and decisions that later work must know about. Also update the shared sections there: add new items to "Open questions", "Deferred work and known limitations" or "Known bugs and flaky tests", strike through items your prompt settles (with the answer and date), add cross-cutting choices to "Decisions in force", and update "Current state" (versions, machines, what is in progress).
+
+Keep `progress.md` under about 200 lines. If it grows beyond that, merge or shorten older summaries and delete struck items, without losing an item that is still open.
 
 ## Working rules
 
@@ -107,4 +116,4 @@ A task is done only when all of these hold:
 2. New behavior has unit tests. Where `project_plan.md` names a validation check (Validation strategy table), there is a test for that check.
 3. Every public item is documented (rustdoc builds with `-D warnings`).
 4. `docs/contracts.md` is updated if any contract changed.
-5. `docs/progress.md` has a new entry for this prompt: what was built, deviations from the design and why, new dependencies with justification, and open questions.
+5. The progress log is updated as "Progress log" describes: a full handoff in `docs/history/prompt-NN.md` (what was built, deviations from the design and why, new dependencies with justification, open questions), and a short summary plus updated open questions in `docs/progress.md`.
