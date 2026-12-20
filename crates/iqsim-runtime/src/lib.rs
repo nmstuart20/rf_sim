@@ -30,10 +30,10 @@ pub mod trajectory;
 pub use bundle::{BundleIndex, BundleReport, replay_bundle, verify_bundle, write_bundle};
 pub use dry_run::{DryRunOptions, DryRunReport, dry_run};
 pub use offline::{
-    GeometryLog, LIBRARY_ITEM_FORMAT, LoadedScenario, PathFitSummary, PreparedRun, ReplayReport,
-    RunBackend, RunError, RunOptions, TRUTH_SCHEMA_VERSION, build_identity, check_realtime_budget,
-    load_scenario, load_scenario_with, prepare_run, register_cuda_build, replay, replay_with,
-    run_controlled, run_offline, run_realtime, truth_record,
+    GeometryLog, LIBRARY_ITEM_FORMAT, LoadedScenario, PathFitSummary, PreparedRun, RayFitSummary,
+    ReplayReport, RunBackend, RunError, RunOptions, TRUTH_SCHEMA_VERSION, build_identity,
+    check_realtime_budget, load_scenario, load_scenario_with, prepare_run, register_cuda_build,
+    replay, replay_with, run_controlled, run_offline, run_realtime, truth_record,
 };
 pub use pipeline::{DeviceSet, Pipeline, PipelineResult, PipelineStatus};
 pub use plan::{

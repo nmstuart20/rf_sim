@@ -757,3 +757,47 @@ kind = "sigmf"
     // Every block of both streams hears something.
     assert_eq!(assert_windows_match_exhaustive(&near), 16);
 }
+
+#[test]
+fn obstructed_receptions_export_the_applied_loss_in_json_and_parquet() {
+    use iqsim_io::table::{ColumnData, read_parquet};
+    let dir = scratch("diffraction");
+    let file = dir.join("masked.toml");
+    let base = include_str!("../../../examples/behavior.toml")
+        .replace("80 m MSL", "10 m MSL")
+        .replace("FL100", "10 m MSL")
+        .replace("-1.364", "-2.15")
+        .replace("20 ms", "4 ms");
+    fs::write(&file, format!("{base}\n[propagation.reflection]\n")).unwrap();
+    let out = dir.join("out");
+    let m = run_offline(&file, &out, RunOptions::with_threads(1)).unwrap();
+    let repeat = run_offline(&file, &dir.join("repeat"), RunOptions::with_threads(3)).unwrap();
+    assert_eq!(m.truth.sha256, repeat.truth.sha256);
+    assert_eq!(m.outputs, repeat.outputs);
+    let truth: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("run/truth.json")).unwrap()).unwrap();
+    let rows = truth["behavior"]["receptions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let table = read_parquet(&fs::read(out.join("run/truth/receptions.parquet")).unwrap()).unwrap();
+    assert_eq!(
+        table.column("obstructed"),
+        Some(&ColumnData::Bool(vec![true; rows.len()]))
+    );
+    let mut losses = Vec::new();
+    for row in rows {
+        assert_eq!(row["obstructed"], true);
+        let loss = row["diffraction_loss_db"].as_f64().unwrap();
+        assert!(loss > 30.0);
+        let range = row["range_m"].as_f64().unwrap();
+        let friis = SPEED_OF_LIGHT_M_S / (1.03e9 * 4.0 * core::f64::consts::PI * range);
+        let power = row["received_power_w"].as_f64().unwrap();
+        // 50 dBm isotropic. The entire excess loss must be P.526 alone.
+        assert!((10.0 * libm::log10(100.0 * friis * friis / power) - loss).abs() < 1e-10);
+        losses.push(loss);
+    }
+    assert_eq!(
+        table.column("diffraction_loss_db"),
+        Some(&ColumnData::Float64(losses))
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -434,3 +434,145 @@ fn propagation_lint_checks_the_material_and_runs() {
     assert!(out.join("run/manifest.json").exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn propagation_reports_match_truth_and_keep_consumer_metadata_unchanged() {
+    use serde_json::Value;
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("iqsim-path-report-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("case.toml");
+    let file = path.to_str().unwrap();
+    fs::write(
+        &path,
+        format!(
+            "{}\n[propagation]\nitm = true\n",
+            include_str!("../../../examples/minimal.toml")
+        ),
+    )
+    .unwrap();
+    let (code, error) = transcript(&["lint", file]);
+    assert_eq!(code, 1, "{error}");
+    assert!(error.contains("itm"));
+    let mut metadata = None;
+    for (tag, lon, settings) in [
+        ("off", 0.01, ""),
+        ("clear", 0.01, "[propagation]"),
+        ("bounce", 0.01, "[propagation.reflection]"),
+        ("masked", 0.6, "[propagation.reflection]"),
+    ] {
+        let mut sites = [-lon, 0.0].into_iter();
+        let base = include_str!("../../../examples/minimal.toml")
+            .lines()
+            .map(|line| {
+                if line.starts_with("position =") {
+                    let x = sites.next().unwrap();
+                    format!(
+                        "position = {{ lat = 0.0, lon = {x:?}, alt = \"{} m MSL\" }}",
+                        if x == 0.0 { 25 } else { 10 }
+                    )
+                } else {
+                    line.replace("10 ms", "2 ms")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&path, format!("{base}\n{settings}\n")).unwrap();
+        let out = dir.join(tag);
+        let (code, msg) = transcript(&["run", "--offline", file, "--out", out.to_str().unwrap()]);
+        assert_eq!(code, 0, "{msg}");
+        let files = [
+            "knowledge.json",
+            "recording/rx.ch0.sigmf-meta",
+            "port_recording/port.sigmf-meta",
+        ]
+        .map(|f| fs::read_to_string(out.join("consumer").join(f)).unwrap());
+        assert_eq!(&files, metadata.get_or_insert_with(|| files.clone()));
+        if tag == "off" {
+            continue;
+        }
+        let (code, text) = transcript(&["dry-run", file]);
+        assert_eq!(code, 0, "{text}");
+        let masked = tag == "masked";
+        let bounce = tag == "bounce";
+        assert!(text.contains(if masked { "obstructed" } else { "clear" }));
+        assert!(text.contains(if masked {
+            "absent"
+        } else if bounce {
+            "3715.065"
+        } else {
+            "disabled"
+        }));
+        for label in [
+            "diffraction dB",
+            "strongest kept ray",
+            "reflection_switch",
+            "los_crossing",
+        ] {
+            assert!(text.contains(label), "{text}");
+        }
+        assert!(!text.contains("free space") && !text.contains("ITM"));
+        let args = ["dry-run", "--json", file];
+        let (code, json) = transcript(&args);
+        assert_eq!(code, 0, "{json}");
+        assert_eq!(transcript(&args).1, json);
+        let report: Value = serde_json::from_str(
+            json.split_once("--- stdout ---\n")
+                .unwrap()
+                .1
+                .split_once("--- stderr ---")
+                .unwrap()
+                .0,
+        )
+        .unwrap();
+        let truth: Value =
+            serde_json::from_slice(&fs::read(out.join("run/truth.json")).unwrap()).unwrap();
+        assert_eq!(truth["truth_schema_version"], 5);
+        for record in [&report, &truth] {
+            assert!(!record.to_string().to_lowercase().contains("\"itm"));
+        }
+        assert_eq!(report["links"].as_array().unwrap().len(), 2);
+        assert_eq!(truth["links"].as_array().unwrap().len(), 2);
+        for (link, actual) in report["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(truth["links"].as_array().unwrap())
+        {
+            let prop = &link["propagation"];
+            assert_eq!(prop["power_basis"], "strongest_kept_ray");
+            assert_eq!(prop["observations"], actual["path_observations"]);
+            let first = &prop["observations"][0];
+            assert_eq!(first["obstructed"], masked);
+            assert_eq!(actual["obstructed"], masked);
+            assert_eq!(first["direct_delay_s"], actual["delay_s"]);
+            assert_eq!(first["diffraction_loss_db"], actual["diffraction_loss_db"]);
+            let loss = first["diffraction_loss_db"].as_f64().unwrap();
+            assert!((loss - if masked { 28.056 } else { 0.0 }).abs() < 0.001);
+            let power = actual["power_at_target_w"].as_f64().unwrap();
+            // 1 W, isotropic, on centre. 10^(-28.056/10) = 0.0015646.
+            let range = actual["range_m"].as_f64().unwrap();
+            let friis = 299_792_458.0 / (1.09e9 * 4.0 * core::f64::consts::PI * range);
+            let expected = friis * friis * if masked { 0.0015646 } else { 1.0 };
+            assert!((power / expected - 1.0).abs() < 0.001);
+            assert_eq!(actual["reflected"].is_object(), bounce);
+            assert_eq!(first["reflected_delay_s"], actual["reflected"]["delay_s"]);
+            assert_eq!(link["fit"]["path_blocks"], if bounce { 4 } else { 2 });
+            if bounce {
+                assert_eq!(actual["reflected_geometry_fit"]["blocks"], 2);
+                assert_eq!(prop["reflected_fit"]["segments"], 2);
+                assert!(actual["reflected"]["excess_delay_s"].as_f64().unwrap() > 0.0);
+            }
+        }
+        if bounce {
+            assert!(report["links"][0]["peak_dbfs"].as_f64().unwrap() < 0.0);
+            assert!(
+                report["targets"][0]["aggregate_peak_dbfs"]
+                    .as_f64()
+                    .unwrap()
+                    > 0.0
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

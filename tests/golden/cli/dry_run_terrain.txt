@@ -21,7 +21,7 @@ Terrain coverage: terrain (1 tile, 2.8 MiB; dted1 3″×3″; finest post spacin
     beacon    static  2        2        0     0        -
     site      static  2        2        0     0        -
     far       static  2        0        0     2        0.000000 s
-  AGL heights and ground platforms use the terrain; line of sight, diffraction and ground reflection arrive with prompt 23, so links are still free space
+  AGL heights and ground platforms use the terrain; links use free space because [propagation] is omitted
 
 Geometry fits (per target, all links)
   target  path-blocks  segments  rx_knot  tx_knot  refine  blockage  pattern_region  boundary

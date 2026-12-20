@@ -420,6 +420,17 @@ fn write_library(run_dir: &Path, loaded: &LoadedScenario) -> Result<(), RunError
 /// The geometry-fit summary of one (stream, emitter) path over a run (contracts §14.4).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PathFitSummary {
+    /// Direct or free-space ray.
+    pub direct: RayFitSummary,
+    /// Reflected ray, empty when absent.
+    pub reflected: RayFitSummary,
+    /// Held geometry at each fitted terrain piece in block order.
+    pub observations: Vec<crate::geometry::PathObservation>,
+}
+
+/// Per-ray fit counts, residual maxima and split locations.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RayFitSummary {
     /// Blocks fitted.
     pub blocks: u64,
     /// Segments over all blocks.
@@ -430,6 +441,51 @@ pub struct PathFitSummary {
     pub splits: Vec<(u64, u64, &'static str, Option<Residuals>)>,
     /// Smallest and largest per-block V_ref (contracts §2), volts.
     pub v_ref_range: Option<(f64, f64)>,
+}
+
+impl RayFitSummary {
+    pub(crate) fn record(&mut self, b: u64, fit: &crate::geometry::PathFit) {
+        if fit.segments.is_empty() {
+            return;
+        }
+        self.blocks += 1;
+        self.segments += fit.segments.len() as u64;
+        self.residuals = self.residuals.max(fit.residuals());
+        let v = fit.v_ref;
+        self.v_ref_range = Some(match self.v_ref_range {
+            None => (v, v),
+            Some((lo, hi)) => (lo.min(v), hi.max(v)),
+        });
+        self.splits.extend(
+            fit.splits
+                .iter()
+                .map(|x| (b, x.at, x.reason.name(), x.residuals)),
+        );
+    }
+
+    fn json(&self) -> Value {
+        let res = |r: &Residuals| {
+            json!({
+                "delay_samples": r.delay_samples,
+                "phase_rad": r.phase_rad,
+                "coord_samples": r.coord_samples,
+                "amplitude_rel": r.amplitude_rel,
+                "angular_step": r.angular_step,
+            })
+        };
+        json!({
+            "blocks": self.blocks,
+            "segments": self.segments,
+            "max_residuals": res(&self.residuals),
+            "v_ref_volts": self.v_ref_range.map(|(lo, hi)| [lo, hi]),
+            "splits": self.splits.iter().map(|(b, at, why, r)| json!({
+                "block": b,
+                "sample": at,
+                "reason": why,
+                "residuals": r.as_ref().map(res),
+            })).collect::<Vec<_>>(),
+        })
+    }
 }
 
 /// Per stream id, one [`PathFitSummary`] per emitter (in emitter order).
@@ -460,8 +516,8 @@ fn tap_name(plan: &StreamPlan) -> &'static str {
 
 /// Truth record schema (2 since prompt 9: light-time geometry, Doppler and the
 /// geometry-fit log; 3 since prompt 10: antenna gains, polarization, blockage, V_ref
-/// and the angular-step residual; 4 since prompt 11: the behavior section).
-pub const TRUTH_SCHEMA_VERSION: u32 = 4;
+/// and the angular-step residual; 4 since prompt 11: the behavior section; 5 since prompt 23k: per-ray geometry and listener diffraction).
+pub const TRUTH_SCHEMA_VERSION: u32 = 5;
 
 /// The canonical truth record: per stream its index and time mapping; per stream and
 /// emitter the path at the stream's first sample (light-time range, range rate,
@@ -515,6 +571,31 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
             "effective_full_scale_volts": scale.full_scale_effective_volts(),
         }));
         let fits = geometry.get(&s.resolved.id);
+        let reflection_enabled = plan
+            .resolved
+            .propagation
+            .as_ref()
+            .is_some_and(|p| p.reflection.is_some());
+        let initial = plan
+            .resolved
+            .propagation
+            .as_ref()
+            .map(|settings| {
+                let builder = crate::scene::SceneBuilder::new(
+                    s.scene.clone(),
+                    t,
+                    &s.clock,
+                    iqsim_core::BlockSpec::new(s.resolved.block_len).map_err(SceneError::Time)?,
+                )?;
+                Ok::<_, SceneError>((
+                    builder,
+                    crate::geometry::Propagation {
+                        settings,
+                        terrain: plan.resolved.ground.terrain().map(Arc::as_ref),
+                    },
+                ))
+            })
+            .transpose()?;
         for (i, e) in s.scene.emitters.iter().enumerate() {
             let re = &plan.resolved.emitters[plan.channels[i].0];
             // The path at the stream's first sample (light time in ECI between the phase
@@ -534,7 +615,13 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
                     .map_err(SceneError::Geo)?,
                 ),
             };
-            let lt = path.at(t0).map_err(SceneError::Geo)?;
+            let rays = initial
+                .as_ref()
+                .map(|(builder, prop)| builder.initial_paths(i, prop))
+                .transpose()?;
+            let lt = path
+                .at(rays.as_ref().map_or(t0, |r| r.direct.rx.instant))
+                .map_err(SceneError::Geo)?;
             let antennas = if e.mount.is_origin() && rm.is_origin() {
                 None
             } else {
@@ -545,7 +632,10 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
                 })
             };
             let link_gain = antennas.as_ref().map(|a| a.evaluate(&lt));
-            let antenna_power = link_gain.map_or(1.0, |g| g.gain.norm_sqr());
+            let antenna_power = rays.as_ref().map_or_else(
+                || link_gain.map_or(1.0, |g| g.gain.norm_sqr()),
+                |r| r.direct.gain.gain.norm_sqr(),
+            );
             let lambda = iqsim_geo::SPEED_OF_LIGHT_M_S / carrier_hz;
             let friis = lambda / (4.0 * core::f64::consts::PI * lt.range_m);
             let offset_hz = (e.carrier_uhz - t.center_uhz) as f64 * 1e-6;
@@ -588,6 +678,35 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
                     }),
                 },
             );
+            if let Some(rays) = rays {
+                let loss = rays.direct.diffraction().expect("direct ray");
+                map.insert("obstructed".into(), json!(loss.obstructed));
+                map.insert("diffraction_loss_db".into(), json!(loss.loss_db));
+                map.insert("reflection_enabled".into(), json!(reflection_enabled));
+                map.insert(
+                    "reflected".into(),
+                    json!(rays.reflected.map(|ray| {
+                        let spreading = lambda / (4.0 * core::f64::consts::PI * ray.range_m);
+                        let doppler = -carrier_hz * ray.tau_rate;
+                        let reference =
+                            e.power_w * spreading * spreading * ray.gain.gain.norm_sqr();
+                        let mut snapshot = json!({
+                            "range_m": ray.range_m,
+                            "delay_s": ray.tau_s,
+                            "excess_delay_s": ray.tau_s - delay_s,
+                            "emission_time": [ray.tx.instant.ps().as_ps(), ray.tx.instant.frac()],
+                            "doppler_hz": doppler,
+                        });
+                        if re.source.is_some() {
+                            snapshot["reference_power_at_target_w"] = json!(reference);
+                        } else {
+                            let h = resp.magnitude(offset_hz + doppler);
+                            snapshot["power_at_target_w"] = json!(reference * h * h);
+                        }
+                        snapshot
+                    })),
+                );
+            }
             if let Some(src) = &re.source {
                 // A wideband source has no single response gain: report the level of
                 // its reference (a full-scale or RMS tone) before band limiting, and
@@ -612,30 +731,13 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
                 );
             }
             if let Some(f) = fits.and_then(|v| v.get(i)) {
-                let res = |r: &Residuals| {
-                    json!({
-                        "delay_samples": r.delay_samples,
-                        "phase_rad": r.phase_rad,
-                        "coord_samples": r.coord_samples,
-                        "amplitude_rel": r.amplitude_rel,
-                        "angular_step": r.angular_step,
-                    })
-                };
-                map.insert(
-                    "geometry_fit".to_owned(),
-                    json!({
-                        "blocks": f.blocks,
-                        "segments": f.segments,
-                        "max_residuals": res(&f.residuals),
-                        "v_ref_volts": f.v_ref_range.map(|(lo, hi)| [lo, hi]),
-                        "splits": f.splits.iter().map(|(b, at, why, r)| json!({
-                            "block": b,
-                            "sample": at,
-                            "reason": why,
-                            "residuals": r.as_ref().map(res),
-                        })).collect::<Vec<_>>(),
-                    }),
-                );
+                map.insert("geometry_fit".to_owned(), f.direct.json());
+                if plan.resolved.propagation.is_some() {
+                    map.insert("path_observations".into(), json!(f.observations));
+                    if reflection_enabled {
+                        map.insert("reflected_geometry_fit".into(), f.reflected.json());
+                    }
+                }
             }
             links.push(link);
         }
@@ -751,6 +853,8 @@ pub fn behavior_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, Ru
                 "rx_gain": r.link.rx_gain,
                 "polarization": r.link.polarization,
                 "shadow": r.link.shadow,
+                "obstructed": r.link.obstructed,
+                "diffraction_loss_db": r.link.diffraction_loss_db,
             })
         })
         .collect();

@@ -524,6 +524,14 @@ pub fn truth_tables(plan: &RunPlan, run: &PipelineResult) -> Result<Vec<ExportFi
                     f64_col(r.iter().map(|x| x.link.polarization)),
                 ),
                 ("shadow", f64_col(r.iter().map(|x| x.link.shadow))),
+                (
+                    "obstructed",
+                    ColumnData::Bool(r.iter().map(|x| x.link.obstructed).collect()),
+                ),
+                (
+                    "diffraction_loss_db",
+                    f64_col(r.iter().map(|x| x.link.diffraction_loss_db)),
+                ),
             ])?,
         )?);
     }

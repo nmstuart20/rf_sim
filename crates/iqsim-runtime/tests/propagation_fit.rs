@@ -309,6 +309,13 @@ fn reflection_appears_and_disappears_within_one_block() {
         r.segments.last().map(|s| s.first + s.len).unwrap(),
     );
     assert_eq!((first, last), (expected[0].0, expected[1].0));
+    for o in &f.observations {
+        assert_eq!(
+            o.reflected_delay_s.is_some(),
+            (first..last).contains(&o.first)
+        );
+        assert!(!(o.first < first && first < o.end || o.first < last && last < o.end));
+    }
     assert_eq!(r.v_ref, f.direct.v_ref);
     let (rw, _) = check(r, &m, &prop, &clock, 0, len, true);
     let (dw, _) = check(&f.direct, &m, &prop, &clock, 0, len, false);
@@ -514,6 +521,11 @@ fn los_crossing_with_interpolated_diffraction() {
         reasons(&f.direct, &TRANSITIONS),
         [(h, SplitReason::LosCrossing)]
     );
+    assert!(f.observations.iter().any(|o| o.first == h));
+    for o in &f.observations {
+        assert_eq!(o.obstructed, o.first < h);
+        assert_eq!(o.diffraction_loss_db > 0.0, o.obstructed);
+    }
     // Update instants (every 100 samples) before the crossing cut the obstructed fit.
     let updates: Vec<u64> = reasons(&f.direct, &[SplitReason::TerrainUpdate])
         .iter()

@@ -468,6 +468,8 @@ struct PreparedPath {
 /// What one block's geometry fit did for one path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathLog {
+    /// Geometry before culling, empty without propagation or for an unfitted link.
+    pub observations: Vec<crate::geometry::PathObservation>,
     /// Emitter index.
     pub link: usize,
     /// The direct (or free-space) fit: segments (with residuals) and splits.
@@ -479,6 +481,8 @@ pub struct PathLog {
 /// The geometry-fit log of one block (contracts §14.4).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockLog {
+    /// Whether each kept work-list segment is reflected, in work-list order.
+    pub reflected_segments: Vec<bool>,
     /// Block number.
     pub block: u64,
     /// One entry per emitter, in emitter order (culled paths included).
@@ -891,6 +895,35 @@ impl<'c> SceneBuilder<'c> {
         self.links.get(index).map(|l| &l.geometry)
     }
 
+    /// Initial held geometry for privileged truth, even for a silent scheduled link.
+    pub(crate) fn initial_paths(
+        &self,
+        index: usize,
+        prop: &Propagation<'_>,
+    ) -> Result<crate::geometry::LinkPaths<crate::geometry::PathSolution>, SceneError> {
+        let model = self.model(&self.links[index], None);
+        let fail = |error| SceneError::Fit {
+            index,
+            block: 0,
+            error,
+        };
+        let mut surveys = Surveys::new(TERRAIN_UPDATE_PS).map_err(fail)?;
+        let piece = Track::new()
+            .piece_at(&mut surveys, &model, prop, self.clock, SampleIndex::ZERO)
+            .map_err(fail)?;
+        let t = model
+            .receive_instant(self.clock, SampleIndex::ZERO)
+            .map_err(fail)?;
+        Ok(prop.solve_held(
+            model.geometry,
+            model.antennas,
+            model.carrier_uhz,
+            BoundarySide::Receive,
+            t,
+            &piece.held,
+        )?)
+    }
+
     /// The fit model of `link`; `origin` is a scheduled link's coordinate origin in
     /// the block being built (the epoch when absent).
     fn model<'a>(&'a self, link: &'a Link, origin: Option<TruthTime>) -> PathModel<'a> {
@@ -1103,6 +1136,7 @@ impl<'c> SceneBuilder<'c> {
                     v_ref: 0.0,
                 };
                 fits.push(LinkFit {
+                    observations: Vec::new(),
                     direct: empty(),
                     reflected: has_reflection.then(empty),
                 });
@@ -1223,6 +1257,7 @@ impl<'c> SceneBuilder<'c> {
                         fit.segments = active;
                     }
                     LinkFit {
+                        observations: Vec::new(),
                         direct: fit,
                         reflected: None,
                     }
@@ -1248,6 +1283,7 @@ impl<'c> SceneBuilder<'c> {
             windows: Arc::new(windows),
         };
         let mut headroom = Headroom::new();
+        let mut reflected_segments = Vec::new();
         for (source, link) in self.links.iter().enumerate() {
             let mut cw_emission: Option<EmissionRef> = None;
             let link_fit = &fits[source];
@@ -1404,6 +1440,7 @@ impl<'c> SceneBuilder<'c> {
                             [0.0; 4], seg.len,
                         )?),
                     };
+                    reflected_segments.push(is_reflected);
                     work.paths.push(PathSegment {
                         delay: PolyRegisters::from_poly(&seg.delay),
                         coord,
@@ -1430,12 +1467,14 @@ impl<'c> SceneBuilder<'c> {
         work.tables = Arc::new(arena);
         work.validate()?;
         let log = BlockLog {
+            reflected_segments,
             block: b,
             paths: fits
                 .into_iter()
                 .enumerate()
                 .map(|(link, fit)| PathLog {
                     link: self.links[link].epoch.map_or(link, |x| x.0),
+                    observations: fit.observations,
                     fit: fit.direct,
                     reflected: fit.reflected,
                 })

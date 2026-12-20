@@ -1351,9 +1351,29 @@ fn fit_ranges(
     Ok((segments, splits))
 }
 
+/// Held geometry at the first sample of a terrain piece within a fitted block.
+/// Ranges are absolute, half-open render sample indices, before activity and culling.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct PathObservation {
+    /// First sample included.
+    pub first: u64,
+    /// First sample excluded.
+    pub end: u64,
+    /// Whether terrain obstructs the direct ray.
+    pub obstructed: bool,
+    /// Applied P.526 loss at the first sample, dB.
+    pub diffraction_loss_db: f64,
+    /// Direct light time, seconds.
+    pub direct_delay_s: f64,
+    /// Reflected light time, seconds, when a visible solution exists.
+    pub reflected_delay_s: Option<f64>,
+}
+
 /// The direct and reflected fits of one link over one block ([`fit_paths`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkFit {
+    /// Geometry sampled once per overlapping terrain piece.
+    pub observations: Vec<PathObservation>,
     /// The direct ray, always present, with diffraction.
     pub direct: PathFit,
     /// The reflection, when enabled: segments only where it is present, none when
@@ -1428,8 +1448,35 @@ pub fn fit_paths(
         splits,
         v_ref,
     };
+    // Use the same held surfaces and clock as the fit, including the CW group delay.
+    let mut observations = Vec::new();
+    for piece in &pieces {
+        let first = piece.first.max(n0.get());
+        let end = piece.end.min(n0.get() + len);
+        if first >= end {
+            continue;
+        }
+        let t = receive(first - n0.get())?;
+        let rays = propagation.solve_held(
+            geo,
+            model.antennas,
+            model.carrier_uhz,
+            BoundarySide::Receive,
+            t,
+            &piece.held,
+        )?;
+        observations.push(PathObservation {
+            first,
+            end,
+            obstructed: piece.obstructed,
+            diffraction_loss_db: piece.held.diffraction_at(t).loss_db,
+            direct_delay_s: rays.direct.tau_s,
+            reflected_delay_s: rays.reflected.map(|r| r.tau_s),
+        });
+    }
     if propagation.settings.reflection.is_none() {
         return Ok(LinkFit {
+            observations,
             direct,
             reflected: None,
         });
@@ -1519,6 +1566,7 @@ pub fn fit_paths(
     };
     let (segments, splits) = fit_ranges(model, &reflected_eval, v_ref, n0, &ranges, cuts)?;
     Ok(LinkFit {
+        observations,
         direct,
         reflected: Some(PathFit {
             segments,

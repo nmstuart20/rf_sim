@@ -2,12 +2,12 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 23j, 2026-12-20)
+## Current state (after prompt 23k, 2026-12-20)
 
 - **End to end:** `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
-- **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 12, manifest schema 3, truth schema 4, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
+- **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 12, manifest schema 3, truth schema 5, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
 - **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The 4× T1000 target host has not been available. All target-host measurements are still to do.
-- **In progress:** prompt 23 (propagation) is split into 23a–23l in `prompt_23_prompts.md`. 23a–23j are done, through separate-path work-list rendering and public `[propagation]` activation. Next is 23k (path reporting and optional ITM decision).
+- **In progress:** prompt 23 (propagation) is split into 23a–23l in `prompt_23_prompts.md`. 23a–23k are done through path diagnostics. Next is 23l (full-chain validation).
 
 ## Prompt summaries
 
@@ -68,6 +68,9 @@ Each item says what exists and where, then the deviations or decisions that stil
   `partition.rs` doubles `stream_loads` and `upload_reservation` with reflection on. Activated `[propagation]` by removing the `RunPlan::new` guard and `VALIDATION_ONLY` lint warning. `fit_paths` uses `receive_instant` for propagation-enabled CW epoch checks.
   Review fixed nonzero CW group-delay cuts and searches each continuous reflector stretch on its retarded clock. Trajectories, commit reservations and latency budgeting cover the next terrain survey endpoint.
   Tests cover all four waveform families, delayed echo vs all emissions retained with a partial last block, combined headroom rejection, split vs unsplit sums, antenna-port isolation, CW epoch tails and full relocated-bundle replay. No new deps, edges, goldens or version bumps.
+- **23k, path diagnostics and ITM deferral** ([history](history/prompt-23k.md)). Dry-run and truth share held path observations at fitted piece starts. Both rays contribute fit statistics. Dry-run link peaks and SNR use the strongest kept ray, while clip estimates sum ray peak voltages (§26.10).
+  Truth schema 5 records initial direct and reflected levels and timing, separate fit summaries and listener obstruction and diffraction in JSON and Parquet. Consumer metadata and IQ goldens are unchanged.
+  ITM is deferred (§26.11). No active option or excess loss. The proposed hook would apply only the positive excess above P.526 on obstructed direct rays.
 
 ## Decisions in force
 
@@ -98,7 +101,7 @@ Questions that need a decision from the user or a later prompt. Each item names 
 - Long-range crease flicker: at 300 km on a 1″ grid the bounce disappears briefly at convex curvature creases, and each flicker bisects with ~18 ms full queries (4.2 ms CPU per ms of signal). Bisect with held surfaces and leg checks, or treat sub-update flickers as continuous? (23h)
 - ~~Which ground and roughness defaults, and how to handle uncovered carriers?~~ Dry silty loam and 0 m RMS when reflection is enabled. Reject uncovered carriers at resolution and command admission (23f plan approval, 2026-12-19).
 - Should `cargo xtask ci` run the Python P.526 self-tests and `check`? That makes python3 a CI requirement. (23a)
-- Truth exports: add each reception's `obstructed` and `diffraction_loss_db` (a truth schema bump), in 23k with path reporting? (23i)
+- ~~Export listener obstruction and diffraction?~~ Yes, in JSON and Parquet with truth schema 5 (23k plan approval, 2026-12-20).
 - The 1 ms window extension adds selections. Cheap at Mode A/C rates, but a dense pulse environment may want a tighter per-emission bound. (23i)
 - Should blockage and other gain steps be band-limited (edge-table treatment of amplitude steps) rather than a sample-resolution step? (10)
 
@@ -144,7 +147,7 @@ Declared approximations and gaps that are not bugs. Fix one only when a prompt a
 - **Reflection:** distant cross-track bounces can fall outside the search corridor. Direct-ray clearance takes TX at its emission Earth frame and RX at reception (≤ ω_E·R·τ, 0.47 m at 300 km, §26.6). The facet mesh differs from bilinear LOS inside cells. At a convex crease both faces can miss, even on a constant-height grid (§26.3). Coherent carrier-frequency model only, with no diffuse scattering or in-band dispersion (§26.4).
 - **Receiver:** AGC is a simple multiplicative loop; phase noise is a stub (`PhaseNoise::None`).
 - **Sources:** live or generated continuous sources would need stage-1 lookahead in the commit boundary; full-band recordings are attenuated by φ's transition; stage 1 does not decimate.
-- **Performance:** held reflected evaluation dominates short reflected links (~0.18 ms CPU per ms of signal at 3 km, 23h); the CPU kernel scans active pulses linearly; every fit interval costs 19 light-time solves; the Doppler table tolerance uses the global max|H′|, so fast movers in long blocks refine heavily; very long runs log a split list every block (no summary-only truth mode); LO phases go host → device at 8 B per sample.
+- **Performance:** held reflected evaluation dominates short reflected links (~0.18 ms CPU per ms of signal at 3 km, 23h); the CPU kernel scans active pulses linearly; every fit interval costs 19 light-time solves; the Doppler table tolerance uses the global max|H′|, so fast movers in long blocks refine heavily; very long runs retain splits and, with propagation, observations per fitted block and terrain piece (no summary-only truth mode); LO phases go host → device at 8 B per sample.
 - **Dry run:** "visible" means above the ¼ LSB cull threshold; the clip check assumes no pulse coincidence; terrain coverage is sampled at bin starts only; the ZMQ preview is budgeted for one subscriber.
 - **Reference scenario:** 1.2 s long, so no burst crosses a 100 ft Mode C boundary (prompt 33's long scenario covers it).
 - **Two independent hashes** when SigMF and a network sink share a stream, kept deliberately (15).

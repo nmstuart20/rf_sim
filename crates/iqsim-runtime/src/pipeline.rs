@@ -863,7 +863,9 @@ fn finalize(
     for (i, log, input) in computed {
         let owner = owners[i].as_mut().expect("active stream");
         for p in &log.paths {
-            if p.fit.segments.is_empty() {
+            if p.fit.segments.is_empty()
+                && p.reflected.as_ref().is_none_or(|r| r.segments.is_empty())
+            {
                 continue;
             }
             if p.link >= owner.summaries.len() {
@@ -872,20 +874,11 @@ fn finalize(
                     .resize(p.link + 1, PathFitSummary::default());
             }
             let sum = &mut owner.summaries[p.link];
-            sum.blocks += 1;
-            sum.segments += p.fit.segments.len() as u64;
-            sum.residuals = sum.residuals.max(p.fit.residuals());
-            let v = p.fit.v_ref;
-            sum.v_ref_range = Some(match sum.v_ref_range {
-                None => (v, v),
-                Some((lo, hi)) => (lo.min(v), hi.max(v)),
-            });
-            sum.splits.extend(
-                p.fit
-                    .splits
-                    .iter()
-                    .map(|x| (b, x.at, x.reason.name(), x.residuals)),
-            );
+            sum.direct.record(b, &p.fit);
+            if let Some(ray) = &p.reflected {
+                sum.reflected.record(b, ray);
+            }
+            sum.observations.extend_from_slice(&p.observations);
         }
         let samples = match input {
             TapInput::Receiver(x) => {

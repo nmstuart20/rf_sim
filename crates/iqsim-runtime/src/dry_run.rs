@@ -23,10 +23,12 @@
 //! carry it in their edge tables and kernels). A pulse is thus counted at its
 //! narrowband level, a lower bound on a stopband pulse's edge transients.
 //!
+//! Peak link power and SNR use the strongest kept ray. The clip estimate sums
+//! per-ray peak voltages within each link to allow for constructive interference.
 //! The clip check takes, per block, the sum of the always-on links' peaks (CW and
 //! sampled sources) plus the strongest pulsed link's: short pulses of independent
 //! emitters rarely coincide, so summing them all would warn of clips that almost
-//! never happen, while one link alone over full scale always clips.
+//! never happen. Actual IQ can show either reinforcement or cancellation.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -74,12 +76,22 @@ pub struct FitCounts {
     pub path_blocks: u64,
     /// Fitted segments.
     pub segments: u64,
-    /// Splits by reason (`rx_knot`, `tx_knot`, `refine`, `blockage`,
-    /// `pattern_region`, `boundary`).
+    /// Splits by reason, including propagation transitions (§26.7).
     pub splits: BTreeMap<&'static str, u64>,
 }
 
 impl FitCounts {
+    fn record(&mut self, fit: &crate::geometry::PathFit) {
+        if fit.segments.is_empty() {
+            return;
+        }
+        self.path_blocks += 1;
+        self.segments += fit.segments.len() as u64;
+        for x in &fit.splits {
+            *self.splits.entry(x.reason.name()).or_default() += 1;
+        }
+    }
+
     fn add(&mut self, other: &Self) {
         self.path_blocks += other.path_blocks;
         self.segments += other.segments;
@@ -150,9 +162,23 @@ pub struct TargetReport {
     pub cost: RenderCost,
 }
 
+/// Diagnostics for links with propagation enabled.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PropagationReport {
+    /// Per-link power and SNR convention.
+    pub power_basis: &'static str,
+    /// Geometry before activity and culling, in render sample order.
+    pub observations: Vec<crate::geometry::PathObservation>,
+    /// Reflected subset of the link fit counts, absent when disabled.
+    pub reflected_fit: Option<FitCounts>,
+}
+
 /// One (emitter channel, target) link.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LinkReport {
+    /// Held path timeline and reflected fit breakdown when enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub propagation: Option<PropagationReport>,
     /// Emitter channel (`name`, or `name.control` for an interrogator's control).
     pub emitter: String,
     /// Stream id.
@@ -239,7 +265,7 @@ pub struct PlatformCoverage {
     pub first_gap_s: Option<f64>,
 }
 
-const TERRAIN_NOTE: &str = "AGL heights and ground platforms use the terrain; line of sight, diffraction and ground reflection arrive with prompt 23, so links are still free space";
+const TERRAIN_NOTE: &str = "AGL heights and ground platforms use the terrain; links use free space because [propagation] is omitted";
 const SMOOTH_NOTE: &str =
     "no [terrain]: AGL heights are above the WGS84 ellipsoid and links are free space";
 
@@ -260,7 +286,11 @@ fn terrain_report(
     else {
         return Ok(TerrainReport {
             status: "smooth_earth",
-            note: SMOOTH_NOTE,
+            note: if r.propagation.is_some() {
+                "no [terrain], using the WGS84 ellipsoid for heights and propagation"
+            } else {
+                SMOOTH_NOTE
+            },
             source: None,
             formats: Vec::new(),
             bounds: None,
@@ -350,7 +380,11 @@ fn terrain_report(
     }
     Ok(TerrainReport {
         status: "loaded",
-        note: TERRAIN_NOTE,
+        note: if r.propagation.is_some() {
+            "terrain supplies heights and propagation profiles"
+        } else {
+            TERRAIN_NOTE
+        },
         source: scenario.terrain.as_ref().map(|t| t.path.get_ref().clone()),
         formats: formats.clone(),
         bounds: *bounds,
@@ -541,6 +575,7 @@ fn stream_span(s: &Scenario, id: &str) -> Option<std::ops::Range<usize>> {
 }
 
 struct LinkAcc {
+    propagation: Option<PropagationReport>,
     fit: FitCounts,
     /// Per bin: the peak, when the link is in the work list at all.
     bins: Vec<Option<f64>>,
@@ -587,6 +622,11 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
         .map(|_| {
             (0..nemit)
                 .map(|_| LinkAcc {
+                    propagation: r.propagation.as_ref().map(|cfg| PropagationReport {
+                        power_basis: "strongest_kept_ray",
+                        observations: Vec::new(),
+                        reflected_fit: cfg.reflection.as_ref().map(|_| FitCounts::default()),
+                    }),
                     fit: FitCounts::default(),
                     bins: vec![None; nbins],
                     peak_v: 0.0,
@@ -664,21 +704,24 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
                 .min(nbins - 1);
             // Fit counts: every fitted path, rendered or not.
             for p in &log.paths {
-                if p.fit.segments.is_empty() || p.link >= nemit {
+                if p.link >= nemit {
                     continue;
                 }
                 let l = &mut links[i][p.link];
-                l.fit.path_blocks += 1;
-                l.fit.segments += p.fit.segments.len() as u64;
-                for x in &p.fit.splits {
-                    *l.fit.splits.entry(x.reason.name()).or_default() += 1;
+                l.fit.record(&p.fit);
+                if let Some(report) = &mut l.propagation {
+                    report.observations.extend_from_slice(&p.observations);
+                    if let (Some(counts), Some(ray)) = (&mut report.reflected_fit, &p.reflected) {
+                        counts.record(ray);
+                        l.fit.record(ray);
+                    }
                 }
             }
             // Visibility and power: only the segments the work list keeps (active,
             // not culled), mapped to their emitter through the scene link that
             // built them (`coord_source`).
-            let mut block_peak: BTreeMap<usize, f64> = BTreeMap::new();
-            for seg in &wl.paths {
+            let mut block_peak: BTreeMap<usize, [f64; 2]> = BTreeMap::new();
+            for (seg, &reflected) in wl.paths.iter().zip(&log.reflected_segments) {
                 let Some(p) = log.paths.get(seg.coord_source as usize) else {
                     continue;
                 };
@@ -686,18 +729,21 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
                     continue;
                 }
                 let v = segment_peak(&seg.amplitude, u64::from(seg.len)) * gains[i][p.link];
-                let e = block_peak.entry(p.link).or_insert(0.0);
+                let e = &mut block_peak.entry(p.link).or_default()[usize::from(reflected)];
                 *e = e.max(v);
             }
             // Always-on signals (CW, sampled sources) sum; of pulsed links only the
             // strongest counts, since short pulses of independent emitters rarely meet.
             let mut always_on = 0.0;
             let mut pulsed = 0.0_f64;
-            for (&k, &peak) in &block_peak {
+            for (&k, &[direct, reflected]) in &block_peak {
+                // Report a single-ray level, but allow constructive interference for clipping.
+                let peak = direct.max(reflected);
+                let combined = direct + reflected;
                 if always[k] {
-                    always_on += peak;
+                    always_on += combined;
                 } else {
-                    pulsed = pulsed.max(peak);
+                    pulsed = pulsed.max(combined);
                 }
                 let l = &mut links[i][k];
                 l.bins[bin] = Some(l.bins[bin].unwrap_or(0.0).max(peak));
@@ -741,7 +787,7 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
         });
         let t = &targets[i];
         let mut fit = FitCounts::default();
-        for (k, l) in links[i].iter().enumerate() {
+        for (k, l) in links[i].drain(..).enumerate() {
             fit.add(&l.fit);
             let carrier = plan.emitters[k].carrier_uhz;
             let offset = carrier - res.center_uhz;
@@ -770,6 +816,7 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
             let visible_s = visible.iter().map(|[a, b]| b - a).sum();
             let peak = (l.visible && l.peak_v > 0.0).then_some(l.peak_v);
             link_reports.push(LinkReport {
+                propagation: l.propagation,
                 emitter: plan.channel_name(k),
                 stream: res.id.clone(),
                 band,
@@ -786,7 +833,7 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
                     .iter()
                     .map(|v| v.filter(|&v| v > 0.0).map(volts_dbm))
                     .collect(),
-                fit: l.fit.clone(),
+                fit: l.fit,
             });
             // An in-band link that never shows is worth a word (control channels too).
             if band != "stop" && !l.visible && visible_bins == 0 {
@@ -1308,8 +1355,46 @@ impl DryRunReport {
             }
         );
         self.write_terrain(&mut out);
+        let propagation = self.links.iter().any(|l| l.propagation.is_some());
+        if propagation {
+            out.push_str("\nPropagation (geometry before culling, sampled at interval starts)\nLink power and SNR use the strongest kept ray. Clip estimates sum ray peak voltages.\n");
+            let mut rows = vec![
+                [
+                    "emitter",
+                    "target",
+                    "samples [start,end)",
+                    "direct",
+                    "diffraction dB",
+                    "direct ns",
+                    "reflected ns",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+            ];
+            for link in &self.links {
+                let Some(report) = &link.propagation else {
+                    continue;
+                };
+                for o in &report.observations {
+                    rows.push(vec![
+                        link.emitter.clone(),
+                        link.stream.clone(),
+                        format!("[{},{})", o.first, o.end),
+                        if o.obstructed { "obstructed" } else { "clear" }.into(),
+                        format!("{:.3}", o.diffraction_loss_db),
+                        format!("{:.6}", o.direct_delay_s * 1e9),
+                        match o.reflected_delay_s {
+                            Some(t) => format!("{:.6}", t * 1e9),
+                            None if report.reflected_fit.is_some() => "absent".into(),
+                            None => "disabled".into(),
+                        },
+                    ]);
+                }
+            }
+            out.push_str(&table(&rows));
+        }
         out.push_str("\nGeometry fits (per target, all links)\n");
-        let reasons = [
+        let mut reasons = vec![
             "rx_knot",
             "tx_knot",
             "refine",
@@ -1317,6 +1402,15 @@ impl DryRunReport {
             "pattern_region",
             "boundary",
         ];
+        if propagation {
+            reasons.extend([
+                "los_crossing",
+                "terrain_update",
+                "reflection_appears",
+                "reflection_disappears",
+                "reflection_switch",
+            ]);
+        }
         let mut rows = vec![
             ["target", "path-blocks", "segments"]
                 .iter()
