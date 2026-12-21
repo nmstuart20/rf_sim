@@ -219,6 +219,37 @@
       ],
       "pattern": "^\\s*(?:FL\\s*[0-9]{1,3}|[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:m|km|ft|nmi)\\s+(?:MSL|AGL|HAE|ellipsoid))\\s*$"
     },
+    "AnalogSpec": {
+      "description": "Single-tone amplitude or frequency modulation.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "description": "AM depth (0…1) or FM deviation divided by tone frequency.",
+          "type": "number",
+          "format": "double"
+        },
+        "period_samples": {
+          "description": "Samples per modulating cycle.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sample_rate": {
+          "description": "Native generation rate.",
+          "$ref": "#/$defs/SampleRate"
+        },
+        "start": {
+          "description": "Sample zero, defaults to the epoch.",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sample_rate",
+        "period_samples",
+        "index"
+      ]
+    },
     "Angle": {
       "description": "A angle with a unit (deg, °, rad, DMS (12°34'56.7\" or 12d34m56.7s)), written as a string, e.g. \"12.5 deg\". Units are case-sensitive.",
       "type": "string",
@@ -647,9 +678,21 @@
       "description": "An RF emitter on a platform.",
       "type": "object",
       "properties": {
+        "analog": {
+          "description": "Sinusoidal modulation for am and fm.",
+          "$ref": "#/$defs/PartialAnalogSpec"
+        },
         "behavior": {
           "description": "Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with\n[`Self::periodic`]), `responder` (with [`Self::responder`]),\n`ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`\n(with [`Self::mode_ac_transponder`]).",
           "$ref": "#/$defs/LibraryRef"
+        },
+        "digital": {
+          "description": "Periodic symbol stream and pulse shaping for psk and qam.",
+          "$ref": "#/$defs/PartialDigitalSpec"
+        },
+        "dme": {
+          "description": "X or Y spacing for a DME interrogation or response.",
+          "$ref": "#/$defs/DmeMode"
         },
         "frequency": {
           "description": "Carrier frequency.",
@@ -663,9 +706,17 @@
           "description": "A Mode A/C transponder's settings (required exactly when\n`behavior = \"mode_ac_transponder\"`).",
           "$ref": "#/$defs/PartialModeAcTransponderSpec"
         },
+        "mode_s": {
+          "description": "Address for periodic adsb or triggered mode_s_reply.",
+          "$ref": "#/$defs/PartialModeSSpec"
+        },
         "mount": {
           "description": "The mount the emitter radiates from (default: the platform origin).",
           "$ref": "#/$defs/Ident"
+        },
+        "multitone": {
+          "description": "Native periodic waveform settings, required for `multitone` only.",
+          "$ref": "#/$defs/PartialMultitoneSpec"
         },
         "name": {
           "description": "Unique entity name.",
@@ -695,6 +746,10 @@
           "description": "The pulse a `pulse` waveform transmits per emission (required exactly when\n`waveform = \"pulse\"`).",
           "$ref": "#/$defs/PartialPulseSpec"
         },
+        "radar": {
+          "description": "Phase code, PRI offsets and scan for a periodic radar.",
+          "$ref": "#/$defs/PartialRadarSpec"
+        },
         "responder": {
           "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
           "$ref": "#/$defs/PartialResponderSpec"
@@ -708,7 +763,7 @@
           "$ref": "#/$defs/PartialSsrInterrogatorSpec"
         },
         "waveform": {
-          "description": "Waveform: `cw`, `sdr_rx` or `iq_file` for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+          "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -724,9 +779,21 @@
           },
           "then": {
             "properties": {
+              "analog": {
+                "description": "Sinusoidal modulation for am and fm.",
+                "$ref": "#/$defs/AnalogSpec"
+              },
               "behavior": {
                 "description": "Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with\n[`Self::periodic`]), `responder` (with [`Self::responder`]),\n`ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`\n(with [`Self::mode_ac_transponder`]).",
                 "$ref": "#/$defs/LibraryRef"
+              },
+              "digital": {
+                "description": "Periodic symbol stream and pulse shaping for psk and qam.",
+                "$ref": "#/$defs/DigitalSpec"
+              },
+              "dme": {
+                "description": "X or Y spacing for a DME interrogation or response.",
+                "$ref": "#/$defs/DmeMode"
               },
               "frequency": {
                 "description": "Carrier frequency.",
@@ -740,9 +807,17 @@
                 "description": "A Mode A/C transponder's settings (required exactly when\n`behavior = \"mode_ac_transponder\"`).",
                 "$ref": "#/$defs/ModeAcTransponderSpec"
               },
+              "mode_s": {
+                "description": "Address for periodic adsb or triggered mode_s_reply.",
+                "$ref": "#/$defs/ModeSSpec"
+              },
               "mount": {
                 "description": "The mount the emitter radiates from (default: the platform origin).",
                 "$ref": "#/$defs/Ident"
+              },
+              "multitone": {
+                "description": "Native periodic waveform settings, required for `multitone` only.",
+                "$ref": "#/$defs/MultitoneSpec"
               },
               "name": {
                 "description": "Unique entity name.",
@@ -764,6 +839,10 @@
                 "description": "The pulse a `pulse` waveform transmits per emission (required exactly when\n`waveform = \"pulse\"`).",
                 "$ref": "#/$defs/PartialPulseSpec"
               },
+              "radar": {
+                "description": "Phase code, PRI offsets and scan for a periodic radar.",
+                "$ref": "#/$defs/RadarSpec"
+              },
               "responder": {
                 "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
                 "$ref": "#/$defs/ResponderSpec"
@@ -777,7 +856,7 @@
                 "$ref": "#/$defs/SsrInterrogatorSpec"
               },
               "waveform": {
-                "description": "Waveform: `cw`, `sdr_rx` or `iq_file` for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+                "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
                 "$ref": "#/$defs/LibraryRef"
               }
             },
@@ -1209,6 +1288,56 @@
         "name"
       ]
     },
+    "DigitalSpec": {
+      "description": "Periodic symbol sequence with root-raised-cosine interpolation.",
+      "type": "object",
+      "properties": {
+        "order": {
+          "description": "Number of points. QAM requires a square.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "rolloff": {
+          "description": "Excess bandwidth fraction, 0…1.",
+          "type": "number",
+          "format": "double"
+        },
+        "sample_rate": {
+          "description": "Native generation rate.",
+          "$ref": "#/$defs/SampleRate"
+        },
+        "samples_per_symbol": {
+          "description": "Samples per symbol, 3…1024.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "start": {
+          "description": "First symbol center, defaults to the epoch.",
+          "$ref": "#/$defs/Duration"
+        },
+        "symbols": {
+          "description": "Zero-based constellation point indices in transmission order.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sample_rate",
+        "samples_per_symbol",
+        "order",
+        "symbols",
+        "rolloff"
+      ]
+    },
     "DirectionSpec": {
       "description": "Turn directions.",
       "oneOf": [
@@ -1232,6 +1361,21 @@
       ],
       "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:m|km|ft|nmi)\\s*$"
     },
+    "DmeMode": {
+      "description": "DME/N timing mode, with first-pulse to first-pulse reply delay.",
+      "oneOf": [
+        {
+          "description": "12 us in both directions.",
+          "type": "string",
+          "const": "X"
+        },
+        {
+          "description": "36 us interrogation, 30 us reply.",
+          "type": "string",
+          "const": "Y"
+        }
+      ]
+    },
     "Duration": {
       "description": "A duration with a unit (s, ms, us, µs, ns, ps), written as a string, e.g. \"20.3 us\". Units are case-sensitive.",
       "type": "string",
@@ -1244,9 +1388,21 @@
       "description": "An RF emitter on a platform.",
       "type": "object",
       "properties": {
+        "analog": {
+          "description": "Sinusoidal modulation for am and fm.",
+          "$ref": "#/$defs/AnalogSpec"
+        },
         "behavior": {
           "description": "Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with\n[`Self::periodic`]), `responder` (with [`Self::responder`]),\n`ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`\n(with [`Self::mode_ac_transponder`]).",
           "$ref": "#/$defs/LibraryRef"
+        },
+        "digital": {
+          "description": "Periodic symbol stream and pulse shaping for psk and qam.",
+          "$ref": "#/$defs/DigitalSpec"
+        },
+        "dme": {
+          "description": "X or Y spacing for a DME interrogation or response.",
+          "$ref": "#/$defs/DmeMode"
         },
         "frequency": {
           "description": "Carrier frequency.",
@@ -1260,9 +1416,17 @@
           "description": "A Mode A/C transponder's settings (required exactly when\n`behavior = \"mode_ac_transponder\"`).",
           "$ref": "#/$defs/ModeAcTransponderSpec"
         },
+        "mode_s": {
+          "description": "Address for periodic adsb or triggered mode_s_reply.",
+          "$ref": "#/$defs/ModeSSpec"
+        },
         "mount": {
           "description": "The mount the emitter radiates from (default: the platform origin).",
           "$ref": "#/$defs/Ident"
+        },
+        "multitone": {
+          "description": "Native periodic waveform settings, required for `multitone` only.",
+          "$ref": "#/$defs/MultitoneSpec"
         },
         "name": {
           "description": "Unique entity name.",
@@ -1284,6 +1448,10 @@
           "description": "The pulse a `pulse` waveform transmits per emission (required exactly when\n`waveform = \"pulse\"`).",
           "$ref": "#/$defs/PulseSpec"
         },
+        "radar": {
+          "description": "Phase code, PRI offsets and scan for a periodic radar.",
+          "$ref": "#/$defs/RadarSpec"
+        },
         "responder": {
           "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
           "$ref": "#/$defs/ResponderSpec"
@@ -1297,7 +1465,7 @@
           "$ref": "#/$defs/SsrInterrogatorSpec"
         },
         "waveform": {
-          "description": "Waveform: `cw`, `sdr_rx` or `iq_file` for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+          "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -2033,6 +2201,20 @@
         "squawk"
       ]
     },
+    "ModeSSpec": {
+      "description": "Mode S downlink parameters.",
+      "type": "object",
+      "properties": {
+        "icao": {
+          "description": "Six hexadecimal ICAO address digits.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "icao"
+      ]
+    },
     "Mount": {
       "description": "An antenna mount on a platform (contracts §15.4): an antenna, its phase centre's\nlever arm and its orientation in the body frame.",
       "type": "object",
@@ -2058,6 +2240,40 @@
       "required": [
         "name",
         "antenna"
+      ]
+    },
+    "MultitoneSpec": {
+      "description": "Equal-amplitude complex tones at signed multiples of the repetition rate.\nAll phases are zero at onset, where the sum reaches full scale.",
+      "type": "object",
+      "properties": {
+        "bins": {
+          "description": "Distinct signed tone indices (1 to 64), strictly inside native Nyquist.\nBin b has offset b × sample_rate / period_samples from the carrier.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "period_samples": {
+          "description": "One shared cycle, in native samples (1 to 2^20).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sample_rate": {
+          "description": "Native generation rate before tap filtering.",
+          "$ref": "#/$defs/SampleRate"
+        },
+        "start": {
+          "description": "Emission time of sample zero (defaults to the scenario epoch).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sample_rate",
+        "period_samples",
+        "bins"
       ]
     },
     "NormalizationSpec": {
@@ -2166,6 +2382,32 @@
         "shadow_loss": {
           "description": "Loss of a blocked ray (default 20 dB).",
           "$ref": "#/$defs/Gain"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialAnalogSpec": {
+      "description": "Single-tone amplitude or frequency modulation.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "description": "AM depth (0…1) or FM deviation divided by tone frequency.",
+          "type": "number",
+          "format": "double"
+        },
+        "period_samples": {
+          "description": "Samples per modulating cycle.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sample_rate": {
+          "description": "Native generation rate.",
+          "$ref": "#/$defs/SampleRate"
+        },
+        "start": {
+          "description": "Sample zero, defaults to the epoch.",
+          "$ref": "#/$defs/Duration"
         }
       },
       "additionalProperties": false
@@ -2423,13 +2665,68 @@
       },
       "additionalProperties": false
     },
+    "PartialDigitalSpec": {
+      "description": "Periodic symbol sequence with root-raised-cosine interpolation.",
+      "type": "object",
+      "properties": {
+        "order": {
+          "description": "Number of points. QAM requires a square.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "rolloff": {
+          "description": "Excess bandwidth fraction, 0…1.",
+          "type": "number",
+          "format": "double"
+        },
+        "sample_rate": {
+          "description": "Native generation rate.",
+          "$ref": "#/$defs/SampleRate"
+        },
+        "samples_per_symbol": {
+          "description": "Samples per symbol, 3…1024.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "start": {
+          "description": "First symbol center, defaults to the epoch.",
+          "$ref": "#/$defs/Duration"
+        },
+        "symbols": {
+          "description": "Zero-based constellation point indices in transmission order.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "PartialEmitter": {
       "description": "An RF emitter on a platform.",
       "type": "object",
       "properties": {
+        "analog": {
+          "description": "Sinusoidal modulation for am and fm.",
+          "$ref": "#/$defs/PartialAnalogSpec"
+        },
         "behavior": {
           "description": "Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with\n[`Self::periodic`]), `responder` (with [`Self::responder`]),\n`ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`\n(with [`Self::mode_ac_transponder`]).",
           "$ref": "#/$defs/LibraryRef"
+        },
+        "digital": {
+          "description": "Periodic symbol stream and pulse shaping for psk and qam.",
+          "$ref": "#/$defs/PartialDigitalSpec"
+        },
+        "dme": {
+          "description": "X or Y spacing for a DME interrogation or response.",
+          "$ref": "#/$defs/DmeMode"
         },
         "frequency": {
           "description": "Carrier frequency.",
@@ -2443,9 +2740,17 @@
           "description": "A Mode A/C transponder's settings (required exactly when\n`behavior = \"mode_ac_transponder\"`).",
           "$ref": "#/$defs/PartialModeAcTransponderSpec"
         },
+        "mode_s": {
+          "description": "Address for periodic adsb or triggered mode_s_reply.",
+          "$ref": "#/$defs/PartialModeSSpec"
+        },
         "mount": {
           "description": "The mount the emitter radiates from (default: the platform origin).",
           "$ref": "#/$defs/Ident"
+        },
+        "multitone": {
+          "description": "Native periodic waveform settings, required for `multitone` only.",
+          "$ref": "#/$defs/PartialMultitoneSpec"
         },
         "name": {
           "description": "Unique entity name.",
@@ -2467,6 +2772,10 @@
           "description": "The pulse a `pulse` waveform transmits per emission (required exactly when\n`waveform = \"pulse\"`).",
           "$ref": "#/$defs/PartialPulseSpec"
         },
+        "radar": {
+          "description": "Phase code, PRI offsets and scan for a periodic radar.",
+          "$ref": "#/$defs/PartialRadarSpec"
+        },
         "responder": {
           "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
           "$ref": "#/$defs/PartialResponderSpec"
@@ -2480,7 +2789,7 @@
           "$ref": "#/$defs/PartialSsrInterrogatorSpec"
         },
         "waveform": {
-          "description": "Waveform: `cw`, `sdr_rx` or `iq_file` for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+          "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -2773,6 +3082,17 @@
       },
       "additionalProperties": false
     },
+    "PartialModeSSpec": {
+      "description": "Mode S downlink parameters.",
+      "type": "object",
+      "properties": {
+        "icao": {
+          "description": "Six hexadecimal ICAO address digits.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "PartialMount": {
       "description": "An antenna mount on a platform (contracts §15.4): an antenna, its phase centre's\nlever arm and its orientation in the body frame.",
       "type": "object",
@@ -2798,6 +3118,35 @@
       "required": [
         "name"
       ]
+    },
+    "PartialMultitoneSpec": {
+      "description": "Equal-amplitude complex tones at signed multiples of the repetition rate.\nAll phases are zero at onset, where the sum reaches full scale.",
+      "type": "object",
+      "properties": {
+        "bins": {
+          "description": "Distinct signed tone indices (1 to 64), strictly inside native Nyquist.\nBin b has offset b × sample_rate / period_samples from the carrier.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "period_samples": {
+          "description": "One shared cycle, in native samples (1 to 2^20).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sample_rate": {
+          "description": "Native generation rate before tap filtering.",
+          "$ref": "#/$defs/SampleRate"
+        },
+        "start": {
+          "description": "Emission time of sample zero (defaults to the scenario epoch).",
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
     },
     "PartialOrientationSpec": {
       "description": "An antenna frame's orientation relative to the body: `q_body_ant =\nq_z(yaw) ⊗ q_y(pitch) ⊗ q_x(roll)` (contracts §12.4).",
@@ -2895,6 +3244,42 @@
         "width": {
           "description": "Rise start to fall start (positive).",
           "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialRadarSpec": {
+      "description": "Binary phase-coded pulsed radar.",
+      "type": "object",
+      "properties": {
+        "chip": {
+          "description": "Duration of one binary phase chip.",
+          "$ref": "#/$defs/Duration"
+        },
+        "code": {
+          "description": "Signed chips, each +1 or -1. A single +1 is an uncoded pulse.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int8",
+            "maximum": 127,
+            "minimum": -128
+          }
+        },
+        "scan_period": {
+          "description": "Time per clockwise revolution. Omit for a fixed mount.",
+          "$ref": "#/$defs/Duration"
+        },
+        "stagger": {
+          "description": "Cyclic offsets from periodic.interval. Empty gives a fixed PRI.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Duration"
+          }
+        },
+        "start_azimuth": {
+          "description": "Initial clockwise rotation relative to the mount.",
+          "$ref": "#/$defs/Angle"
         }
       },
       "additionalProperties": false
@@ -3391,9 +3776,21 @@
       "description": "An emitter listed on a platform (no `platform` key): a template default to override, merged by name, or a new emitter.",
       "type": "object",
       "properties": {
+        "analog": {
+          "description": "Sinusoidal modulation for am and fm.",
+          "$ref": "#/$defs/PartialAnalogSpec"
+        },
         "behavior": {
           "description": "Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with\n[`Self::periodic`]), `responder` (with [`Self::responder`]),\n`ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`\n(with [`Self::mode_ac_transponder`]).",
           "$ref": "#/$defs/LibraryRef"
+        },
+        "digital": {
+          "description": "Periodic symbol stream and pulse shaping for psk and qam.",
+          "$ref": "#/$defs/PartialDigitalSpec"
+        },
+        "dme": {
+          "description": "X or Y spacing for a DME interrogation or response.",
+          "$ref": "#/$defs/DmeMode"
         },
         "frequency": {
           "description": "Carrier frequency.",
@@ -3407,9 +3804,17 @@
           "description": "A Mode A/C transponder's settings (required exactly when\n`behavior = \"mode_ac_transponder\"`).",
           "$ref": "#/$defs/PartialModeAcTransponderSpec"
         },
+        "mode_s": {
+          "description": "Address for periodic adsb or triggered mode_s_reply.",
+          "$ref": "#/$defs/PartialModeSSpec"
+        },
         "mount": {
           "description": "The mount the emitter radiates from (default: the platform origin).",
           "$ref": "#/$defs/Ident"
+        },
+        "multitone": {
+          "description": "Native periodic waveform settings, required for `multitone` only.",
+          "$ref": "#/$defs/PartialMultitoneSpec"
         },
         "name": {
           "description": "Unique entity name.",
@@ -3435,6 +3840,10 @@
           "description": "The pulse a `pulse` waveform transmits per emission (required exactly when\n`waveform = \"pulse\"`).",
           "$ref": "#/$defs/PartialPulseSpec"
         },
+        "radar": {
+          "description": "Phase code, PRI offsets and scan for a periodic radar.",
+          "$ref": "#/$defs/PartialRadarSpec"
+        },
         "responder": {
           "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
           "$ref": "#/$defs/PartialResponderSpec"
@@ -3448,7 +3857,7 @@
           "$ref": "#/$defs/PartialSsrInterrogatorSpec"
         },
         "waveform": {
-          "description": "Waveform: `cw`, `sdr_rx` or `iq_file` for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+          "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -3593,6 +4002,46 @@
       "additionalProperties": false,
       "required": [
         "width"
+      ]
+    },
+    "RadarSpec": {
+      "description": "Binary phase-coded pulsed radar.",
+      "type": "object",
+      "properties": {
+        "chip": {
+          "description": "Duration of one binary phase chip.",
+          "$ref": "#/$defs/Duration"
+        },
+        "code": {
+          "description": "Signed chips, each +1 or -1. A single +1 is an uncoded pulse.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int8",
+            "maximum": 127,
+            "minimum": -128
+          }
+        },
+        "scan_period": {
+          "description": "Time per clockwise revolution. Omit for a fixed mount.",
+          "$ref": "#/$defs/Duration"
+        },
+        "stagger": {
+          "description": "Cyclic offsets from periodic.interval. Empty gives a fixed PRI.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Duration"
+          }
+        },
+        "start_azimuth": {
+          "description": "Initial clockwise rotation relative to the mount.",
+          "$ref": "#/$defs/Angle"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "chip",
+        "code"
       ]
     },
     "Receiver": {
@@ -4182,9 +4631,21 @@
           },
           "then": {
             "properties": {
+              "analog": {
+                "description": "Sinusoidal modulation for am and fm.",
+                "$ref": "#/$defs/AnalogSpec"
+              },
               "behavior": {
                 "description": "Behavior: the built-in `always_on` (continuous waveforms), `periodic` (with\n[`Self::periodic`]), `responder` (with [`Self::responder`]),\n`ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`\n(with [`Self::mode_ac_transponder`]).",
                 "$ref": "#/$defs/LibraryRef"
+              },
+              "digital": {
+                "description": "Periodic symbol stream and pulse shaping for psk and qam.",
+                "$ref": "#/$defs/DigitalSpec"
+              },
+              "dme": {
+                "description": "X or Y spacing for a DME interrogation or response.",
+                "$ref": "#/$defs/DmeMode"
               },
               "frequency": {
                 "description": "Carrier frequency.",
@@ -4198,9 +4659,17 @@
                 "description": "A Mode A/C transponder's settings (required exactly when\n`behavior = \"mode_ac_transponder\"`).",
                 "$ref": "#/$defs/ModeAcTransponderSpec"
               },
+              "mode_s": {
+                "description": "Address for periodic adsb or triggered mode_s_reply.",
+                "$ref": "#/$defs/ModeSSpec"
+              },
               "mount": {
                 "description": "The mount the emitter radiates from (default: the platform origin).",
                 "$ref": "#/$defs/Ident"
+              },
+              "multitone": {
+                "description": "Native periodic waveform settings, required for `multitone` only.",
+                "$ref": "#/$defs/MultitoneSpec"
               },
               "name": {
                 "description": "Unique entity name.",
@@ -4218,6 +4687,10 @@
                 "description": "The pulse a `pulse` waveform transmits per emission (required exactly when\n`waveform = \"pulse\"`).",
                 "$ref": "#/$defs/PartialPulseSpec"
               },
+              "radar": {
+                "description": "Phase code, PRI offsets and scan for a periodic radar.",
+                "$ref": "#/$defs/RadarSpec"
+              },
               "responder": {
                 "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
                 "$ref": "#/$defs/ResponderSpec"
@@ -4231,7 +4704,7 @@
                 "$ref": "#/$defs/SsrInterrogatorSpec"
               },
               "waveform": {
-                "description": "Waveform: `cw`, `sdr_rx` or `iq_file` for\n`always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,\n`mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for\n`mode_ac_transponder`.",
+                "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
                 "$ref": "#/$defs/LibraryRef"
               }
             },

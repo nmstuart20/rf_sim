@@ -304,7 +304,7 @@ fn behaviors_and_their_tables() {
     let messages: Vec<String> = errors(&body).into_iter().map(|(_, _, m)| m).collect();
     for needle in [
         "emitter \"unknown\": unknown behavior \"blink\"",
-        "emitter \"wrong\": behavior \"always_on\" takes the waveform \"cw\" or \"iq_file\" or \"sdr_rx\", not \"pulse\"",
+        "emitter \"wrong\": behavior \"always_on\" takes the waveform \"cw\" or \"iq_file\" or \"sdr_rx\" or \"multitone\" or \"am\" or \"fm\" or \"psk\" or \"qam\", not \"pulse\"",
         "emitter \"bare\": waveform \"pulse\" needs a pulse table",
         "emitter \"bare\": behavior \"periodic\" needs a periodic table",
         "emitter \"bad\": a responder table needs behavior = \"responder\"",
@@ -973,5 +973,122 @@ fn propagation_checks_units_combinations_and_spans() {
         let found = errors(&format!("[propagation]\n{settings}"));
         assert_eq!(found.len(), 1, "{settings} {found:?}");
         assert_eq!(found[0].0, 8, "{settings} {found:?}");
+    }
+}
+
+#[test]
+fn multitone_requires_distinct_native_bins_and_bounded_period() {
+    let good = include_str!("../../../examples/multitone.toml");
+    assert!(iqsim_scenario::lint(good).is_empty());
+    for (a, b) in [
+        ("[-7, 7]", "[]"),
+        ("[-7, 7]", "[1, 1]"),
+        ("[-7, 7]", "[-10]"),
+        ("[-7, 7]", "[10]"),
+        ("[-7, 7]", "[-2147483648]"),
+        ("period_samples = 20", "period_samples = 0"),
+        ("period_samples = 20", "period_samples = 1048577"),
+        ("0.5 ms", "-1 ms"),
+        ("waveform = \"multitone\"", "waveform = \"cw\""),
+    ] {
+        assert!(!iqsim_scenario::lint(&good.replace(a, b)).is_empty(), "{b}");
+    }
+    let many = (0..65).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    assert!(
+        !iqsim_scenario::lint(
+            &good
+                .replace("period_samples = 20", "period_samples = 200")
+                .replace("-7, 7", &many)
+        )
+        .is_empty()
+    );
+    let both = good.replace(
+        "multitone = {",
+        r#"iq_file = { path = "rec", end = "loop", normalization = "full_scale" }
+multitone = {"#,
+    );
+    assert!(!iqsim_scenario::lint(&both).is_empty());
+    let missing = good
+        .lines()
+        .filter(|l| !l.starts_with("multitone ="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!iqsim_scenario::lint(&missing).is_empty());
+}
+
+#[test]
+fn expanded_waveform_settings() {
+    let cases = &[
+        (
+            include_str!("../../../examples/mode_s.toml"),
+            "ABC123",
+            "000000",
+        ),
+        (
+            include_str!("../../../examples/mode_s.toml"),
+            "500 us",
+            "100 us",
+        ),
+        (
+            include_str!("../../../examples/dme.toml"),
+            "delay = \"50 us",
+            "delay = \"56 us",
+        ),
+        (
+            include_str!("../../../examples/dme.toml"),
+            "dme = \"X\"",
+            "dme = \"Y\"",
+        ),
+        (
+            include_str!("../../../examples/radar.toml"),
+            "1,1,1",
+            "1,0,1",
+        ),
+        (
+            include_str!("../../../examples/radar.toml"),
+            "-100 us",
+            "-399 us",
+        ),
+        (
+            include_str!("../../../examples/radar.toml"),
+            "24 ms",
+            "0 ms",
+        ),
+        (
+            include_str!("../../../examples/modulation.toml"),
+            "0.6",
+            "1.2",
+        ),
+        (
+            include_str!("../../../examples/modulation.toml"),
+            "index = 2.0",
+            "index = 50.0",
+        ),
+        (
+            include_str!("../../../examples/modulation.toml"),
+            "order = 16",
+            "order = 17",
+        ),
+        (
+            include_str!("../../../examples/modulation.toml"),
+            "0,1,3",
+            "0,1,4",
+        ),
+        (
+            include_str!("../../../examples/modulation.toml"),
+            "0.25",
+            "1.25",
+        ),
+    ];
+    for &(source, a, b) in cases {
+        assert!(
+            iqsim_scenario::lint(source).is_empty(),
+            "{:?}",
+            iqsim_scenario::lint(source)
+        );
+        assert!(
+            !iqsim_scenario::lint(&source.replacen(a, b, 1)).is_empty(),
+            "{a} -> {b}"
+        );
     }
 }

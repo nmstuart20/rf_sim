@@ -1,0 +1,86 @@
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 2
+run_mode = "offline"
+
+[metadata]
+name = "dme"
+description = "DME/N channel 1X with separate recordings of interrogations and replies."
+
+[render]
+duration = "600 us"
+block = "250 us"
+
+[[platforms]]
+name = "transmitter"
+position = { lat = "38°55'00.0\"N", lon = "77°02'11.5\"W", alt = "10 m AGL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[platforms]]
+name = "site"
+position = { mgrs = "18SUJ2337106519", alt = "25 m MSL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[platforms]]
+name = "beacon"
+position = { lat = 38.94, lon = -77.02, alt = "40 m MSL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[emitters]]
+name = "interrogation"
+platform = "transmitter"
+mount = "origin"
+frequency = "1025 MHz"
+power = "40 dBm"
+behavior = "periodic"
+waveform = "dme"
+dme = "X"
+periodic = { start = "220 us", interval = "10 ms" }
+
+[[emitters]]
+name = "response"
+platform = "beacon"
+mount = "origin"
+frequency = "962 MHz"
+power = "40 dBm"
+behavior = "responder"
+waveform = "dme"
+dme = "X"
+responder = { source = "interrogation", delay = "50 us", sensitivity = "-85 dBm" }
+
+[[antenna_ports]]
+name = "up"
+platform = "site"
+mount = "origin"
+center_frequency = "1025 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+full_scale = "-40 dBm"
+sinks = ["recording_up"]
+
+[[antenna_ports]]
+name = "down"
+platform = "site"
+mount = "origin"
+center_frequency = "962 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+full_scale = "-40 dBm"
+sinks = ["recording_down"]
+
+[[sinks]]
+name = "recording_up"
+kind = "sigmf"
+resources = ["scratch_disk"]
+format = "cf32_le"
+
+[[sinks]]
+name = "recording_down"
+kind = "sigmf"
+resources = ["scratch_disk"]
+format = "cf32_le"
+
+[[resources]]
+name = "scratch_disk"
+kind = "disk"
+capacity = "400 MB/s"

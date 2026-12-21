@@ -11,6 +11,8 @@
 pub mod continuous;
 pub mod edge;
 pub mod mode_ac;
+pub mod mode_s;
+pub mod modulation;
 
 pub use continuous::{
     ContinuousError, ContinuousSource, EndPolicy, MemorySource, ResampleKernel, ResampleKey,

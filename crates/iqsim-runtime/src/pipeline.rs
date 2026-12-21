@@ -144,7 +144,7 @@ pub struct Pipeline<'p> {
     owners: Vec<Option<Owner>>,
     budget_ps: i64,
     lookahead_ps: i64,
-    rx_lead_ps: i64,
+    source_lead_ps: i64,
     next_block: u64,
     nblocks: u64,
 }
@@ -160,6 +160,51 @@ const LISTENER_STEP_PS: i64 = 1_000;
 
 /// The emission every pulse of `e` repeats.
 fn emission_spec(e: &ResolvedEmitter) -> Option<EmissionSpec> {
+    if let Some(r) = &e.radar {
+        let pulses = r
+            .code
+            .iter()
+            .enumerate()
+            .map(|(i, &chip)| {
+                let start_ps = i as i64 * r.chip_ps;
+                iqsim_behavior::EmittedPulse {
+                    start_ps,
+                    rise_ps: 0,
+                    fall_start_ps: start_ps + r.chip_ps,
+                    fall_ps: 0,
+                    amplitude: f32::from(chip),
+                }
+            })
+            .collect();
+        return Some(EmissionSpec {
+            carrier_uhz: e.carrier_uhz,
+            power_w: e.power_w,
+            pulses,
+        });
+    }
+    if let Some(mode) = e.dme {
+        let spacing = mode.spacing_ps(e.responder.is_some());
+        let pulses = [0, spacing].map(|start_ps| iqsim_behavior::EmittedPulse {
+            start_ps,
+            rise_ps: 2_500_000,
+            fall_start_ps: start_ps + 3_500_000,
+            fall_ps: 2_500_000,
+            amplitude: 1.,
+        });
+        return Some(EmissionSpec {
+            carrier_uhz: e.carrier_uhz,
+            power_w: e.power_w,
+            pulses: pulses.into(),
+        });
+    }
+    if e.mode_s_address.is_some() {
+        // The behavior appends the actual message from truth at transmission time.
+        return Some(EmissionSpec {
+            carrier_uhz: e.carrier_uhz,
+            power_w: e.power_w,
+            pulses: iqsim_behavior::mode_s::pulses(&[]),
+        });
+    }
     let p = e.pulse?;
     Some(EmissionSpec {
         carrier_uhz: e.carrier_uhz,
@@ -173,6 +218,12 @@ fn emission_spec(e: &ResolvedEmitter) -> Option<EmissionSpec> {
 }
 
 fn edge_shapes(e: &ResolvedEmitter) -> Option<[i64; 2]> {
+    if e.dme.is_some() {
+        return Some([2_500_000; 2]);
+    }
+    if e.mode_s_address.is_some() || e.radar.is_some() {
+        return Some([0; 2]);
+    }
     e.pulse
         .map(|p| [p.rise_ps, p.fall_ps])
         .or_else(|| e.ssr_interrogator.as_ref().map(|p| [p.rise_ps, p.fall_ps]))
@@ -261,22 +312,25 @@ impl<'p> Pipeline<'p> {
         // Stage 1 reads ahead by phi plus the target lead already in the
         // horizon. Allow four forward Farrow cells, one margin, two kernel
         // index roundings and the exclusive upper bound at native rate.
-        let mut rx_lead_ps = 0;
-        if crate::rx::config(r).is_some() {
-            for (e, &(index, _)) in plan.emitters.iter().zip(&plan.channels) {
-                if r.emitters[index].waveform == "sdr_rx"
-                    && let crate::scene::StaticWaveform::Continuous(c) = &e.waveform
-                {
-                    let phi = iqsim_waveform::continuous::source_response(c.rate, c.response)
-                        .map_err(|e| behavior(e.to_string()))?;
-                    rx_lead_ps = ceil_ps(
-                        phi.half_width_s() + 8.0 * c.rate.den() as f64 / c.rate.num() as f64,
-                    )
-                    .as_ps();
-                }
+        let mut source_lead_ps = 0;
+        for (e, &(index, _)) in plan.emitters.iter().zip(&plan.channels) {
+            if r.emitters[index]
+                .source
+                .as_ref()
+                .is_some_and(|s| s.rx.is_some() || s.generator.is_some())
+                && let crate::scene::StaticWaveform::Continuous(c) = &e.waveform
+            {
+                let phi = iqsim_waveform::continuous::source_response(c.rate, c.response)
+                    .map_err(|e| behavior(e.to_string()))?;
+                source_lead_ps = source_lead_ps.max(
+                    ceil_ps(phi.half_width_s() + 8.0 * c.rate.den() as f64 / c.rate.num() as f64)
+                        .as_ps(),
+                );
             }
         }
-        let lookahead_ps = lookahead_ps.checked_add(rx_lead_ps).ok_or_else(overflow)?;
+        let lookahead_ps = lookahead_ps
+            .checked_add(source_lead_ps)
+            .ok_or_else(overflow)?;
         let minimum = r.block_ps.checked_add(lookahead_ps).ok_or_else(overflow)?;
         if crate::rx::config(r).is_some_and(|c| c.latency_ps < minimum) {
             return Err(behavior(format!(
@@ -341,10 +395,24 @@ impl<'p> Pipeline<'p> {
                 if let Some(spec) = emission_spec(e) {
                     match (&e.periodic, &e.responder) {
                         (Some(p), None) => (
-                            Box::new(
-                                Periodic::new(TruthDuration::from_ps(p.interval_ps), spec)
-                                    .map_err(|m| behavior(format!("{owner}: {m}")))?,
-                            ),
+                            {
+                                let timer =
+                                    Periodic::new(TruthDuration::from_ps(p.interval_ps), spec)
+                                        .map_err(|m| behavior(format!("{owner}: {m}")))?;
+                                if let Some(a) = e.mode_s_address {
+                                    Box::new(iqsim_behavior::mode_s::ModeS::Broadcast(timer, a))
+                                } else if let Some(r) = &e.radar {
+                                    Box::new(
+                                        iqsim_behavior::library::Staggered::new(
+                                            timer,
+                                            r.intervals_ps.clone(),
+                                        )
+                                        .map_err(behavior)?,
+                                    )
+                                } else {
+                                    Box::new(timer)
+                                }
+                            },
                             Some(TruthTime::from_ps(p.start_ps)),
                             Vec::new(),
                         ),
@@ -353,15 +421,20 @@ impl<'p> Pipeline<'p> {
                                 behavior(format!("{owner}: unknown source \"{}\"", q.source))
                             })?;
                             (
-                                Box::new(
-                                    Responder::new(
+                                {
+                                    let trigger = Responder::new(
                                         source,
                                         TruthDuration::from_ps(q.delay_ps),
                                         q.sensitivity_w,
                                         spec,
                                     )
-                                    .map_err(|m| behavior(format!("{owner}: {m}")))?,
-                                ),
+                                    .map_err(|m| behavior(format!("{owner}: {m}")))?;
+                                    if let Some(a) = e.mode_s_address {
+                                        Box::new(iqsim_behavior::mode_s::ModeS::Reply(trigger, a))
+                                    } else {
+                                        Box::new(trigger)
+                                    }
+                                },
                                 None,
                                 vec![source],
                             )
@@ -482,7 +555,7 @@ impl<'p> Pipeline<'p> {
             owners,
             budget_ps,
             lookahead_ps,
-            rx_lead_ps,
+            source_lead_ps,
             next_block: 0,
             nblocks,
         })
@@ -609,7 +682,7 @@ impl<'p> Pipeline<'p> {
         let until = TruthTime::from_ps(
             until
                 .as_ps()
-                .checked_add(self.rx_lead_ps)
+                .checked_add(self.source_lead_ps)
                 .ok_or(SceneError::Time(iqsim_core::TimeError::TimeOverflow))?,
         );
         if self.plan.resolved.propagation.is_none() {

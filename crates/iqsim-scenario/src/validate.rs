@@ -21,8 +21,7 @@
 //!   0 < bandwidth < stopband (≤ the stated sample rate) and 20 to 200 dB. Checks that
 //!   need the recording itself happen when the scenario is resolved.
 //!
-//! - Behaviors (contracts §16.4): `always_on` takes the waveform `cw` or `iq_file`;
-//!   `periodic` and `responder` take `pulse`. A `pulse` table is present exactly when
+//! - Behaviors (contracts §16.4 and §29) constrain the waveform and settings. A `pulse` table is present exactly when
 //!   `waveform = "pulse"` (width positive, rise 0 to width, fall not negative), a
 //!   `periodic` table exactly when `behavior = "periodic"` (interval positive, start
 //!   not negative) and a `responder` table exactly when `behavior = "responder"` (its
@@ -381,23 +380,12 @@ impl Validator {
     ) {
         let behavior = e.behavior.as_str();
         let waveform = e.waveform.as_str();
-        let allowed: &[&str] = match behavior {
-            "always_on" => &["cw", "iq_file", "sdr_rx"],
-            "periodic" | "responder" => &["pulse"],
-            "ssr_interrogator" => &["mode_ac_interrogation"],
-            "mode_ac_transponder" => &["mode_ac_reply"],
-            // A library path (with '/' or '.') is resolved later, not here.
-            other if other.contains(['/', '.']) => &[],
-            other => {
-                self.error(
-                    e.behavior.span(),
-                    format!(
-                        "{user}: unknown behavior \"{other}\" (built in: \"always_on\", \"periodic\", \"responder\", \"ssr_interrogator\", \"mode_ac_transponder\")"
-                    ),
-                );
-                &[]
-            }
-        };
+        let allowed = e.allowed_waveforms();
+        if allowed.is_empty() && !behavior.contains(['/', '.']) {
+            self.error(e.behavior.span(),format!(
+                "{user}: unknown behavior \"{behavior}\" (built in: \"always_on\", \"periodic\", \"responder\", \"ssr_interrogator\", \"mode_ac_transponder\")"
+            ));
+        }
         if !allowed.is_empty() && !allowed.contains(&waveform) && !waveform.contains(['/', '.']) {
             self.error(
                 e.waveform.span(),
@@ -466,6 +454,24 @@ impl Validator {
             "behavior",
             "mode_ac_transponder",
         );
+        if matches!(waveform, "adsb" | "mode_s_reply") != e.mode_s.is_some() {
+            self.error(
+                span.clone(),
+                format!("{user}: supply mode_s exactly for adsb or mode_s_reply"),
+            );
+        } else if let Some(m) = &e.mode_s {
+            if let Err(msg) = m.address() {
+                self.error(span.clone(), format!("{user}: {msg}"));
+            }
+            if let Some(p) = &e.periodic
+                && p.interval.get_ref().get().as_ps() < 120_000_000
+            {
+                self.error(
+                    span.clone(),
+                    format!("{user}: space ADS-B emissions by at least 120 us"),
+                );
+            }
+        }
         if let Some(i) = &e.ssr_interrogator {
             self.ssr_interrogator(e, i, antennas, user);
         }
@@ -1843,6 +1849,16 @@ impl Validator {
             attachment(self, &e.platform, e.mount.as_ref(), &user);
             self.positive(&e.frequency, "the emitter frequency");
             self.iq_file(e, &user);
+            if (e.waveform.as_str() == "multitone") != e.multitone.is_some() {
+                self.error(
+                    e.waveform.span(),
+                    format!("{user}: supply multitone exactly for waveform multitone"),
+                );
+            } else if let Some(m) = &e.multitone
+                && let Err(msg) = m.check()
+            {
+                self.error(e.waveform.span(), format!("{user}: {msg}"));
+            }
             if let Some(rx) = &e.sdr_rx {
                 for resource in rx.resources.iter().chain(rx.recording_resource.iter()) {
                     self.reference(&names, resource, "resource", &user);
@@ -1853,6 +1869,15 @@ impl Validator {
                     e.waveform.span(),
                     format!("{user}: supply sdr_rx exactly for waveform sdr_rx"),
                 );
+            }
+            if let Err(msg) = e.check_modulation() {
+                self.error(e.waveform.span(), format!("{user}: {msg}"));
+            }
+            if let Err(msg) = e.radar_intervals() {
+                self.error(e.waveform.span(), format!("{user}: {msg}"));
+            }
+            if let Err(msg) = e.check_dme(&s.emitters) {
+                self.error(e.waveform.span(), format!("{user}: {msg}"));
             }
             self.behavior(e, &behaviors, &antennas, &user);
         }

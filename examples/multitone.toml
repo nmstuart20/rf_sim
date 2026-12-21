@@ -1,0 +1,77 @@
+# At 2 MS/s bins -7 and +7 in a 20-sample period give ±700 kHz.
+# At the output the lower tone lands at +3.8 MHz. The upper tone at
+# +5.2 MHz must be rejected before sampling or it aliases to -4.8 MHz.
+# sim run --offline examples/multitone.toml --out /tmp/multitone
+
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 2
+run_mode = "offline"
+
+[metadata]
+name = "multitone"
+description = "A generated two-tone signal straddling the output Nyquist edge."
+
+[render]
+duration = "3 ms"
+block = "1 ms"
+
+[[platforms]]
+name = "transmitter"
+position = { lat = "38°55'00.0\"N", lon = "77°02'11.5\"W", alt = "10 m AGL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[platforms]]
+name = "site"
+position = { mgrs = "18SUJ2337106519", alt = "25 m MSL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[emitters]]
+name = "tones"
+platform = "transmitter"
+mount = "origin"
+frequency = "1094.5 MHz"
+power = "30 dBm"                # power of a full-scale sample
+behavior = "always_on"
+waveform = "multitone"
+multitone = { sample_rate = "2 MS/s", period_samples = 20, bins = [-7, 7], start = "0.5 ms" }
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "origin"
+
+[[receivers.channels]]
+name = "ch0"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+front_end = { gain = "30 dB", noise_figure = "5 dB" }
+adc = { full_scale = "-30 dBm", bits = 16 }
+sinks = ["recording_rx"]
+
+[[antenna_ports]]
+name = "port"
+platform = "site"
+mount = "origin"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+full_scale = "-40 dBm"
+sinks = ["recording_port"]
+
+[[sinks]]
+name = "recording_rx"
+kind = "sigmf"
+resources = ["scratch_disk"]
+
+[[sinks]]
+name = "recording_port"
+kind = "sigmf"
+resources = ["scratch_disk"]
+format = "cf32_le"
+
+[[resources]]
+name = "scratch_disk"
+kind = "disk"
+capacity = "400 MB/s"

@@ -1,0 +1,65 @@
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 2
+run_mode = "offline"
+
+[metadata]
+name = "radar"
+description = "Staggered Barker-13 pulses from a clockwise scanning beam."
+
+[render]
+duration = "2.6 ms"
+block = "125 us"
+
+[[antennas]]
+name = "beam"
+kind = "patch"
+exponent = 12
+
+[[platforms]]
+name = "radar_site"
+position = { lat = 51.0, lon = -1.0, alt = "80 m MSL" }
+mounts = [{ name = "scanner", antenna = "beam", orientation = { pitch = "90 deg" } }]
+
+[[platforms]]
+name = "site"
+position = { lat = 51.05, lon = -1.0, alt = "80 m MSL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[emitters]]
+name = "search"
+platform = "radar_site"
+mount = "scanner"
+frequency = "1090 MHz"
+power = "30 dBm"
+behavior = "periodic"
+waveform = "radar"
+periodic = { start = "21 us", interval = "400 us" }
+
+[emitters.radar]
+chip = "1 us"
+code = [1,1,1,1,1,-1,-1,1,1,-1,1,-1,1]
+stagger = ["0 us", "-100 us", "100 us"]
+scan_period = "24 ms"
+start_azimuth = "-18 deg"
+
+[[antenna_ports]]
+name = "port"
+platform = "site"
+mount = "origin"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+full_scale = "-40 dBm"
+sinks = ["recording_port"]
+
+[[sinks]]
+name = "recording_port"
+kind = "sigmf"
+resources = ["scratch_disk"]
+format = "cf32_le"
+
+[[resources]]
+name = "scratch_disk"
+kind = "disk"
+capacity = "400 MB/s"

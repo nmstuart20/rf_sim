@@ -40,6 +40,7 @@ pub mod event;
 pub mod library;
 pub mod link;
 pub mod mode_ac;
+pub mod mode_s;
 pub mod truth;
 
 pub use emission::{Cause, Emission, EmissionId, EmissionSpec, EmittedPulse, MAX_EDGE_PS};

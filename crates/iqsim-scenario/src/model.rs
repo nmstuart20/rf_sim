@@ -842,14 +842,25 @@ pub struct Emitter {
     /// `ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`
     /// (with [`Self::mode_ac_transponder`]).
     pub behavior: LibraryRef,
-    /// Waveform: `cw`, `sdr_rx` or `iq_file` for
-    /// `always_on`, `pulse` (with [`Self::pulse`]) for `periodic` and `responder`,
-    /// `mode_ac_interrogation` for `ssr_interrogator` and `mode_ac_reply` for
-    /// `mode_ac_transponder`.
+    /// Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.
+    /// Periodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,
+    /// mode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.
     pub waveform: LibraryRef,
     /// The recording an `iq_file` waveform plays (required exactly when
     /// `waveform = "iq_file"`).
     pub iq_file: Option<IqFileSpec>,
+    /// Native periodic waveform settings, required for `multitone` only.
+    pub multitone: Option<MultitoneSpec>,
+    /// Sinusoidal modulation for am and fm.
+    pub analog: Option<AnalogSpec>,
+    /// Periodic symbol stream and pulse shaping for psk and qam.
+    pub digital: Option<DigitalSpec>,
+    /// Phase code, PRI offsets and scan for a periodic radar.
+    pub radar: Option<RadarSpec>,
+    /// X or Y spacing for a DME interrogation or response.
+    pub dme: Option<DmeMode>,
+    /// Address for periodic adsb or triggered mode_s_reply.
+    pub mode_s: Option<ModeSSpec>,
     /// Live receiver configuration for the sdr_rx waveform.
     pub sdr_rx: Option<SdrRxSpec>,
     /// The pulse a `pulse` waveform transmits per emission (required exactly when
@@ -867,6 +878,295 @@ pub struct Emitter {
     /// A Mode A/C transponder's settings (required exactly when
     /// `behavior = "mode_ac_transponder"`).
     pub mode_ac_transponder: Option<ModeAcTransponderSpec>,
+}
+
+/// Single-tone amplitude or frequency modulation.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnalogSpec {
+    /// Native generation rate.
+    pub sample_rate: SampleRate,
+    /// Samples per modulating cycle.
+    pub period_samples: u32,
+    /// AM depth (0…1) or FM deviation divided by tone frequency.
+    pub index: f64,
+    /// Sample zero, defaults to the epoch.
+    pub start: Option<Duration>,
+}
+
+/// Periodic symbol sequence with root-raised-cosine interpolation.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DigitalSpec {
+    /// Native generation rate.
+    pub sample_rate: SampleRate,
+    /// Samples per symbol, 3…1024.
+    pub samples_per_symbol: u32,
+    /// Number of points. QAM requires a square.
+    pub order: u16,
+    /// Zero-based constellation point indices in transmission order.
+    pub symbols: Vec<u16>,
+    /// Excess bandwidth fraction, 0…1.
+    pub rolloff: f64,
+    /// First symbol center, defaults to the epoch.
+    pub start: Option<Duration>,
+}
+
+impl Emitter {
+    /// Built-in waveform names supported by this behavior.
+    pub fn allowed_waveforms(&self) -> &'static [&'static str] {
+        match self.behavior.as_str() {
+            "always_on" => &[
+                "cw",
+                "iq_file",
+                "sdr_rx",
+                "multitone",
+                "am",
+                "fm",
+                "psk",
+                "qam",
+            ],
+            "periodic" => &["pulse", "adsb", "dme", "radar"],
+            "responder" => &["pulse", "mode_s_reply", "dme"],
+            "ssr_interrogator" => &["mode_ac_interrogation"],
+            "mode_ac_transponder" => &["mode_ac_reply"],
+            _ => &[],
+        }
+    }
+
+    /// Validate the symbol and tone bandwidths and bounded period lengths.
+    pub fn check_modulation(&self) -> Result<(), &'static str> {
+        let kind = self.waveform.as_str();
+        if matches!(kind, "am" | "fm") != self.analog.is_some()
+            || matches!(kind, "psk" | "qam") != self.digital.is_some()
+        {
+            return Err("supply analog only for am or fm, and digital only for psk or qam");
+        }
+        if let Some(a) = &self.analog {
+            if !(3..=1 << 20).contains(&a.period_samples)
+                || a.start.is_some_and(|v| v.get().as_ps() < 0)
+            {
+                return Err(
+                    "set analog.period_samples to 3…1048576 and start at or after the epoch",
+                );
+            }
+            if kind == "am" && !(0.0..=1.).contains(&a.index) {
+                return Err("set the AM index between 0 and 1");
+            }
+            if kind == "fm"
+                && !(a.index >= 0. && 2. * a.index + 12. <= 0.4 * f64::from(a.period_samples))
+            {
+                return Err(
+                    "set a nonnegative FM index with 2 × index + 12 ≤ 0.4 × period_samples",
+                );
+            }
+        }
+        if let Some(d) = &self.digital {
+            let side = d.order.isqrt();
+            if !(2..=256).contains(&d.order) || (kind == "qam" && side * side != d.order) {
+                return Err("set digital.order to 2…256 points, a perfect square for QAM");
+            }
+            if !(3..=1024).contains(&d.samples_per_symbol)
+                || d.symbols.is_empty()
+                || d.symbols.len() > (1 << 20) / d.samples_per_symbol as usize
+            {
+                return Err(
+                    "use 3…1024 samples per symbol and 1…1048576 samples per digital period",
+                );
+            }
+            if d.symbols.iter().any(|&s| s >= d.order)
+                || (kind == "qam"
+                    && d.order % 2 == 1
+                    && d.symbols.iter().all(|&s| s == d.order / 2))
+            {
+                return Err(
+                    "use symbol indices below digital.order and at least one nonzero constellation point",
+                );
+            }
+            if !(0.0..=1.).contains(&d.rolloff) || d.start.is_some_and(|v| v.get().as_ps() < 0) {
+                return Err("set digital.rolloff to 0…1 and start at or after the epoch");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Binary phase-coded pulsed radar.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RadarSpec {
+    /// Duration of one binary phase chip.
+    pub chip: Duration,
+    /// Signed chips, each +1 or -1. A single +1 is an uncoded pulse.
+    pub code: Vec<i8>,
+    /// Cyclic offsets from periodic.interval. Empty gives a fixed PRI.
+    #[serde(default)]
+    pub stagger: Vec<Duration>,
+    /// Time per clockwise revolution. Omit for a fixed mount.
+    pub scan_period: Option<Duration>,
+    /// Initial clockwise rotation relative to the mount.
+    pub start_azimuth: Option<Angle>,
+}
+
+impl Emitter {
+    /// Validate the radar and return its absolute PRI cycle in picoseconds.
+    pub fn radar_intervals(&self) -> Result<Vec<i64>, &'static str> {
+        if (self.waveform.as_str() == "radar") != self.radar.is_some() {
+            return Err("supply radar exactly for waveform radar");
+        }
+        let Some(r) = &self.radar else {
+            return Ok(vec![]);
+        };
+        let base = self
+            .periodic
+            .as_ref()
+            .ok_or("supply a periodic radar schedule")?
+            .interval
+            .get_ref()
+            .get()
+            .as_ps();
+        if !(1..=1024).contains(&r.code.len()) || r.code.iter().any(|v| !matches!(v, 1 | -1)) {
+            return Err("set radar.code to 1 to 1024 chips of +1 or -1");
+        }
+        if r.scan_period
+            .is_some_and(|s| s.get().as_ps() <= 0 || self.mount.is_none())
+            || (r.start_azimuth.is_some() && r.scan_period.is_none())
+        {
+            return Err("supply a mount and a positive scan_period for a rotating radar");
+        }
+        let width = r.chip.get().as_ps().saturating_mul(r.code.len() as i64);
+        if !(1..=1_000_000_000_000).contains(&width) || r.stagger.len() > 1024 {
+            return Err(
+                "set a positive radar pulse duration up to 1 s and at most 1024 PRI offsets",
+            );
+        }
+        let mut cycle = vec![];
+        for d in &r.stagger {
+            cycle.push(
+                base.checked_add(d.get().as_ps())
+                    .ok_or("reduce the radar PRI offsets")?,
+            );
+        }
+        if cycle.is_empty() {
+            cycle.push(base);
+        }
+        if cycle.iter().any(|&p| p < width) {
+            return Err("increase each radar PRI to cover the entire phase code");
+        }
+        Ok(cycle)
+    }
+}
+
+/// DME/N timing mode, with first-pulse to first-pulse reply delay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize, JsonSchema)]
+pub enum DmeMode {
+    /// 12 us in both directions.
+    X,
+    /// 36 us interrogation, 30 us reply.
+    Y,
+}
+
+impl DmeMode {
+    /// Leading edge separation in picoseconds.
+    pub fn spacing_ps(self, reply: bool) -> i64 {
+        match (self, reply) {
+            (Self::X, _) => 12_000_000,
+            (Self::Y, false) => 36_000_000,
+            (Self::Y, true) => 30_000_000,
+        }
+    }
+}
+
+impl Emitter {
+    /// Require a compatible DME source and the standard reply timing.
+    pub fn check_dme(&self, emitters: &[Self]) -> Result<(), &'static str> {
+        if (self.waveform.as_str() == "dme") != self.dme.is_some() {
+            return Err("supply dme = 'X' or 'Y' exactly for waveform dme");
+        }
+        let Some(mode) = self.dme else { return Ok(()) };
+        if let Some(r) = &self.responder {
+            if !emitters.iter().any(|e| {
+                e.name.as_str() == r.source.as_str() && e.periodic.is_some() && e.dme == Some(mode)
+            }) {
+                return Err("select a periodic DME source with the same X or Y mode");
+            }
+            let delay = match mode {
+                DmeMode::X => 50_000_000,
+                DmeMode::Y => 56_000_000,
+            };
+            if r.delay.get_ref().get().as_ps() != delay {
+                return Err("set responder.delay to 50 us for DME X or 56 us for DME Y");
+            }
+        }
+        if let Some(p) = &self.periodic
+            && p.interval.get_ref().get().as_ps() < mode.spacing_ps(false) + 6_000_000
+        {
+            return Err("increase periodic.interval to fit the DME interrogation pair");
+        }
+        Ok(())
+    }
+}
+
+/// Mode S downlink parameters.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModeSSpec {
+    /// Six hexadecimal ICAO address digits.
+    pub icao: String,
+}
+
+impl ModeSSpec {
+    /// Parse the assigned individual address.
+    pub fn address(&self) -> Result<u32, &'static str> {
+        let err = "set mode_s.icao to six hex digits from 000001 to FFFFFE";
+        if self.icao.len() != 6 || !self.icao.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(err);
+        }
+        u32::from_str_radix(&self.icao, 16)
+            .ok()
+            .filter(|n| (1..0xffffff).contains(n))
+            .ok_or(err)
+    }
+}
+
+/// Equal-amplitude complex tones at signed multiples of the repetition rate.
+/// All phases are zero at onset, where the sum reaches full scale.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MultitoneSpec {
+    /// Native generation rate before tap filtering.
+    pub sample_rate: SampleRate,
+    /// One shared cycle, in native samples (1 to 2^20).
+    pub period_samples: u32,
+    /// Distinct signed tone indices (1 to 64), strictly inside native Nyquist.
+    /// Bin b has offset b × sample_rate / period_samples from the carrier.
+    pub bins: Vec<i32>,
+    /// Emission time of sample zero (defaults to the scenario epoch).
+    pub start: Option<Duration>,
+}
+
+impl MultitoneSpec {
+    /// Check the finite generation budget and reject aliased tones.
+    pub fn check(&self) -> Result<(), &'static str> {
+        if !(1..=1 << 20).contains(&self.period_samples) {
+            return Err("set multitone.period_samples between 1 and 1048576");
+        }
+        if !(1..=64).contains(&self.bins.len()) {
+            return Err("provide 1 to 64 multitone.bins");
+        }
+        for (i, &b) in self.bins.iter().enumerate() {
+            if b.unsigned_abs() > (self.period_samples - 1) / 2 {
+                return Err("keep each multitone bin strictly inside ±period_samples/2");
+            }
+            if self.bins[..i].contains(&b) {
+                return Err("remove duplicate multitone bins");
+            }
+        }
+        if self.start.is_some_and(|s| s.get().as_ps() < 0) {
+            return Err("set multitone.start to a nonnegative time");
+        }
+        Ok(())
+    }
 }
 
 /// An SSR Mode A/C interrogator (contracts §17.3). The emitter's `mount` carries the

@@ -222,3 +222,34 @@ pub fn periodic_time(start: TruthTime, interval: TruthDuration, n: u64) -> Optio
     let offset = interval.as_ps().checked_mul(k)?;
     start.as_ps().checked_add(offset).map(TruthTime::from_ps)
 }
+
+/// A periodic transmitter that cycles through absolute intervals, even while disabled.
+#[derive(Debug)]
+pub struct Staggered {
+    timer: Periodic,
+    intervals: Vec<i64>,
+}
+
+impl Staggered {
+    /// Set the intervals following successive emissions (ps).
+    pub fn new(timer: Periodic, intervals: Vec<i64>) -> Result<Self, String> {
+        if intervals.is_empty() || intervals.iter().any(|&p| p <= 0) {
+            return Err("supply at least one PRI, all positive".into());
+        }
+        Ok(Self { timer, intervals })
+    }
+}
+
+impl Behavior for Staggered {
+    fn kind(&self) -> &'static str {
+        "radar"
+    }
+    fn handle(&mut self, ctx: &mut Ctx<'_>, event: &EventKind) -> Result<(), String> {
+        let i = (self.timer.ticks % self.intervals.len() as u64) as usize;
+        self.timer.interval = TruthDuration::from_ps(self.intervals[i]);
+        self.timer.handle(ctx, event)
+    }
+    fn state(&self) -> Vec<(&'static str, StateValue)> {
+        self.timer.state()
+    }
+}

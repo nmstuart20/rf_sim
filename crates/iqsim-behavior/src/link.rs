@@ -110,6 +110,15 @@ pub trait LinkQuery {
         })
     }
 
+    /// Geodetic position, pressure altitude and local motion at emission.
+    fn aircraft(
+        &self,
+        _antenna: AntennaId,
+        _at: TruthTime,
+    ) -> Result<iqsim_waveform::mode_s::Aircraft, String> {
+        Err("this link model has no aircraft state".into())
+    }
+
     /// The ISA pressure altitude, ft, of the platform carrying `antenna` at `at`
     /// (its origin, through the run's geoid and local pressure: contracts §12.6). A
     /// Mode C transponder encodes it. The default has no world model and fails.

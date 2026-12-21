@@ -105,6 +105,12 @@ impl Ctx<'_> {
         self.emissions.push((channel, spec));
     }
 
+    /// The current state of the platform carrying the primary antenna.
+    pub fn aircraft(&self) -> Result<iqsim_waveform::mode_s::Aircraft, String> {
+        self.links
+            .aircraft(self.antenna().ok_or("the entity has no antenna")?, self.now)
+    }
+
     /// The ISA pressure altitude, ft, of this entity's platform now
     /// ([`LinkQuery::pressure_altitude_ft`] of its primary antenna).
     pub fn pressure_altitude_ft(&self) -> Result<f64, String> {

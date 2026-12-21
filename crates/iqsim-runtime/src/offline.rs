@@ -822,7 +822,12 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
                     json!(e.power_w * (friis * friis) * antenna_power),
                 );
                 map.insert(
-                    "iq_file".to_owned(),
+                    if src.generator.is_some() {
+                        re.waveform.as_str()
+                    } else {
+                        "iq_file"
+                    }
+                    .to_owned(),
                     json!({
                         "start_ps": src.start_ps,
                         "native_rate": [src.rate_num, src.rate_den],
@@ -1256,7 +1261,7 @@ pub fn asset_registry(resolved: &ResolvedScenario) -> Result<AssetRegistry, RunE
     };
     for e in &resolved.emitters {
         let Some(src) = &e.source else { continue };
-        if src.rx.is_some() {
+        if src.rx.is_some() || src.generator.is_some() {
             continue;
         }
         let meta = json!({

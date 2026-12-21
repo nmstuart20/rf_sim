@@ -1,0 +1,131 @@
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 2
+run_mode = "offline"
+
+[metadata]
+name = "modulation"
+description = "Sinusoidal AM and FM, QPSK and 16-QAM with separate tuned outputs."
+
+[render]
+duration = "800 us"
+block = "125 us"
+
+[[platforms]]
+name = "transmitter"
+position = { lat = "38°55'00.0\"N", lon = "77°02'11.5\"W", alt = "10 m AGL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[platforms]]
+name = "site"
+position = { mgrs = "18SUJ2337106519", alt = "25 m MSL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[emitters]]
+name = "am_source"
+platform = "transmitter"
+mount = "origin"
+frequency = "1000 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "am"
+analog = { sample_rate = "1 MS/s", period_samples = 64, index = 0.6 }
+
+[[emitters]]
+name = "fm_source"
+platform = "transmitter"
+mount = "origin"
+frequency = "1010 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "fm"
+analog = { sample_rate = "1 MS/s", period_samples = 64, index = 2.0 }
+
+[[emitters]]
+name = "psk_source"
+platform = "transmitter"
+mount = "origin"
+frequency = "1020 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "psk"
+digital = { sample_rate = "1 MS/s", samples_per_symbol = 8, order = 4, symbols = [0,1,3,2,1,0,2,3], rolloff = 0.25 }
+
+[[emitters]]
+name = "qam_source"
+platform = "transmitter"
+mount = "origin"
+frequency = "1030 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "qam"
+digital = { sample_rate = "1 MS/s", samples_per_symbol = 8, order = 16, symbols = [0,12,6,9,8,3,5,15], rolloff = 0.25 }
+
+[[antenna_ports]]
+name = "am_port"
+platform = "site"
+mount = "origin"
+center_frequency = "1000 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+full_scale = "-40 dBm"
+sinks = ["recording_am_port"]
+
+[[antenna_ports]]
+name = "fm_port"
+platform = "site"
+mount = "origin"
+center_frequency = "1010 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+full_scale = "-40 dBm"
+sinks = ["recording_fm_port"]
+
+[[antenna_ports]]
+name = "psk_port"
+platform = "site"
+mount = "origin"
+center_frequency = "1020 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+full_scale = "-40 dBm"
+sinks = ["recording_psk_port"]
+
+[[antenna_ports]]
+name = "qam_port"
+platform = "site"
+mount = "origin"
+center_frequency = "1030 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+full_scale = "-40 dBm"
+sinks = ["recording_qam_port"]
+
+[[sinks]]
+name = "recording_am_port"
+kind = "sigmf"
+resources = ["scratch_disk"]
+format = "cf32_le"
+
+[[sinks]]
+name = "recording_fm_port"
+kind = "sigmf"
+resources = ["scratch_disk"]
+format = "cf32_le"
+
+[[sinks]]
+name = "recording_psk_port"
+kind = "sigmf"
+resources = ["scratch_disk"]
+format = "cf32_le"
+
+[[sinks]]
+name = "recording_qam_port"
+kind = "sigmf"
+resources = ["scratch_disk"]
+format = "cf32_le"
+
+[[resources]]
+name = "scratch_disk"
+kind = "disk"
+capacity = "400 MB/s"

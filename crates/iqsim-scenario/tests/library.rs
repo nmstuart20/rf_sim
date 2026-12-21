@@ -958,3 +958,37 @@ fn template_ground_table_path_is_relative_to_the_template() {
         )
     );
 }
+
+#[test]
+fn multitone_preset_keeps_emitter_bin_override() {
+    let dir = scratch("multitone");
+    let lib = write(
+        &dir.join("lib"),
+        &[(
+            "waveforms/comb.toml",
+            r#"
+schema_version = 1
+[waveform]
+kind = "multitone"
+multitone = { sample_rate = "2 MS/s", period_samples = 20, bins = [1] }
+"#,
+        )],
+    );
+    let body = r#"
+[[platforms]]
+name = "p"
+position = { lat = 1, lon = 1, alt = "0 m MSL" }
+[[emitters]]
+name = "e"
+platform = "p"
+frequency = "1 GHz"
+power = "1 W"
+behavior = "always_on"
+waveform = "comb"
+multitone = { bins = [-7, 7] }
+"#;
+    let loaded = ok(run(&dir, &scenario(&[&lib], body)));
+    let m = loaded.scenario.emitters[0].multitone.as_ref().unwrap();
+    assert_eq!(m.period_samples, 20);
+    assert_eq!(m.bins, [-7, 7]);
+}

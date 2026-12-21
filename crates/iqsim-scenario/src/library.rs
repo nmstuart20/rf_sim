@@ -52,8 +52,17 @@ type Key<'t> = Spanned<Cow<'t, str>>;
 pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
 
 /// The built-in waveforms. Any other plain name is a waveform preset.
-pub const BUILTIN_WAVEFORMS: [&str; 6] = [
+pub const BUILTIN_WAVEFORMS: [&str; 15] = [
+    "am",
+    "fm",
+    "psk",
+    "qam",
+    "radar",
+    "dme",
+    "adsb",
+    "mode_s_reply",
     "cw",
+    "multitone",
     "sdr_rx",
     "iq_file",
     "pulse",
@@ -793,6 +802,15 @@ fn waveform_preset<'t>(et: &mut DeTable<'t>, cat: &mut Catalog<'t>) {
     let Some(item) = cat.get(LibraryKind::Waveform, &name, span.clone()) else {
         return;
     };
+    const FIELDS: [&str; 7] = [
+        "pulse",
+        "multitone",
+        "mode_s",
+        "dme",
+        "radar",
+        "analog",
+        "digital",
+    ];
     let mut kind = None;
     for (k, v) in &item {
         match k.get_ref().as_ref() {
@@ -809,10 +827,10 @@ fn waveform_preset<'t>(et: &mut DeTable<'t>, cat: &mut Catalog<'t>) {
                     ),
                 ),
             },
-            "pulse" => {}
+            field if FIELDS.contains(&field) => {}
             other => cat.error(
                 k.span(),
-                format!("a waveform preset has `kind` and `pulse`, not `{other}`"),
+                format!("remove unsupported waveform preset field `{other}`"),
             ),
         }
     }
@@ -823,11 +841,12 @@ fn waveform_preset<'t>(et: &mut DeTable<'t>, cat: &mut Catalog<'t>) {
         return;
     };
     et.insert(key("waveform", kind.span()), kind);
-    if let Some(p) = item.get("pulse") {
-        match et.get_mut("pulse") {
+    for field in FIELDS {
+        let Some(p) = item.get(field) else { continue };
+        match et.get_mut(field) {
             Some(own) => merge_value(own, p),
             None => {
-                et.insert(key("pulse", p.span()), p.clone());
+                et.insert(key(field, p.span()), p.clone());
             }
         }
     }

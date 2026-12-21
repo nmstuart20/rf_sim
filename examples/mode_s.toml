@@ -1,0 +1,91 @@
+schema_version = 1
+epoch = 2026-01-01T00:00:00Z
+seed = 2
+run_mode = "offline"
+
+[metadata]
+name = "mode_s"
+description = "Airborne DF17 and triggered DF4 downlinks on an accelerated schedule."
+
+[render]
+duration = "2 ms"
+block = "250 us"
+
+[[platforms]]
+name = "site"
+position = { lat = 51.0, lon = -1.0, alt = "80 m MSL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[platforms]]
+name = "ground"
+position = { lat = 51.01, lon = -1.0, alt = "80 m MSL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[platforms]]
+name = "aircraft"
+position = { lat = 51.1556, lon = -0.857, alt = "FL100" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[platforms.trajectory]
+kind = "maneuvers"
+heading = "90 deg"
+speed = "250 kt"
+
+[[platforms.trajectory.maneuvers]]
+kind = "straight"
+duration = "5 s"
+
+[[emitters]]
+name = "broadcast"
+platform = "aircraft"
+mount = "origin"
+frequency = "1090 MHz"
+power = "50 dBm"
+behavior = "periodic"
+waveform = "adsb"
+mode_s = { icao = "ABC123" }
+periodic = { start = "100 us", interval = "500 us" }
+
+# A link-level trigger represents the uplink timing reference.
+[[emitters]]
+name = "query"
+platform = "ground"
+mount = "origin"
+frequency = "1030 MHz"
+power = "45 dBm"
+behavior = "periodic"
+waveform = "pulse"
+pulse = { width = "1 us" }
+periodic = { interval = "5 ms", start = "1.6 ms" }
+
+[[emitters]]
+name = "reply"
+platform = "aircraft"
+mount = "origin"
+frequency = "1090 MHz"
+power = "50 dBm"
+behavior = "responder"
+waveform = "mode_s_reply"
+mode_s = { icao = "ABC123" }
+responder = { source = "query", delay = "128 us", sensitivity = "-80 dBm" }
+
+[[antenna_ports]]
+name = "port"
+platform = "site"
+mount = "origin"
+center_frequency = "1090 MHz"
+sample_rate = "10 MS/s"
+bandwidth = "8 MHz"
+full_scale = "-40 dBm"
+sinks = ["recording_port"]
+
+[[sinks]]
+name = "recording_port"
+kind = "sigmf"
+resources = ["scratch_disk"]
+format = "cf32_le"
+
+[[resources]]
+name = "scratch_disk"
+kind = "disk"
+capacity = "400 MB/s"

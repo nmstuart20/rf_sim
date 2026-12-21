@@ -462,3 +462,43 @@ fn replay_propagation_transitions_on_every_gpu() {
         }
     }
 }
+
+#[cfg(feature = "cuda")]
+#[test]
+fn expanded_waveforms_replay_on_each_device() {
+    let info = sim(&["backend", "--json"], &[]);
+    assert!(info.status.success());
+    let info: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+    for name in ["multitone", "mode_s", "dme", "radar", "modulation"] {
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../examples/{name}.toml"));
+        let out = temp(name);
+        let run = sim(
+            &[
+                "run",
+                "--offline",
+                file.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+                "--backend",
+                "cpu",
+            ],
+            &[],
+        );
+        assert!(run.status.success(), "{}", text(&run.stderr));
+        let manifest = out.join("run/manifest.json");
+        let devices = info["devices"].as_array().expect("device list");
+        if devices.is_empty() {
+            eprintln!("skipping CUDA {name} replay: {}", info["unavailable"]);
+        }
+        for device in devices {
+            let id = format!("cuda:{}", device["ordinal"]);
+            let r = sim(
+                &["replay", manifest.to_str().unwrap(), "--backend", &id],
+                &[],
+            );
+            assert!(r.status.success(), "{id}: {}", text(&r.stderr));
+        }
+        std::fs::remove_dir_all(out).unwrap();
+    }
+}

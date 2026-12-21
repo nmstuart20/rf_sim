@@ -398,6 +398,24 @@ impl LinkQuery for LinkModel {
         })
     }
 
+    fn aircraft(
+        &self,
+        antenna: AntennaId,
+        at: TruthTime,
+    ) -> Result<iqsim_waveform::mode_s::Aircraft, String> {
+        let end = self.ends.get(antenna.0 as usize).ok_or("unknown antenna")?;
+        let state = end.platform.state_at(at).map_err(|e| e.to_string())?;
+        let g = state.position.to_geodetic().map_err(|e| e.to_string())?;
+        Ok(iqsim_waveform::mode_s::Aircraft {
+            latitude: g.lat_deg(),
+            longitude: g.lon_deg(),
+            altitude_ft: self.pressure_altitude_ft(antenna, at)?,
+            ned: iqsim_geo::LocalNed::new(g)
+                .vector_to_ned(state.velocity)
+                .to_array(),
+        })
+    }
+
     fn pressure_altitude_ft(&self, antenna: AntennaId, at: TruthTime) -> Result<f64, String> {
         let end = self
             .ends

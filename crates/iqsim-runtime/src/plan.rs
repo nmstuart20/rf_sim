@@ -18,7 +18,7 @@
 //! - A geoid grid is read once here; its file SHA-256, length and header values go
 //!   into the resolved scenario (so a changed grid changes the resolved hash) and the
 //!   manifest registers it as a `geoid_grid` asset.
-//! - Always-on waveforms include `cw`, `iq_file` and timed `sdr_rx` input.
+//! - Always-on waveforms include CW, generated periods, IQ files and timed SDR input.
 //! - An `iq_file` path is relative to the scenario file. Resolution opens the recording
 //!   (one streaming pass: validation, hashes, peak and mean power) and records its
 //!   native rate (the shortest decimal of `core:sample_rate`, parsed exactly), length,
@@ -243,13 +243,22 @@ pub struct ResolvedEmitter {
     pub mount: Option<String>,
     /// Built-in waveform name.
     pub waveform: String,
-    /// Continuous source settings for `iq_file` or `sdr_rx`.
+    /// Continuous source settings for generated, recorded or live IQ.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<ResolvedIqSource>,
     /// Built-in behavior: `always_on`, `periodic` or `responder`.
     pub behavior: String,
     /// Behavior entity id ([`entity_id`] of the name; orders events and keys Philox).
     pub entity_id: u32,
+    /// Phase-coded pulse and its schedule and rotation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radar: Option<ResolvedRadar>,
+    /// DME mode, scheduled as an interrogation or reply pair.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dme: Option<iqsim_scenario::DmeMode>,
+    /// ICAO address of an ADS-B broadcast or a Mode S altitude reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_s_address: Option<u32>,
     /// The pulse of a `pulse` waveform.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pulse: Option<ResolvedPulse>,
@@ -271,9 +280,27 @@ impl ResolvedEmitter {
     /// Whether the behavior engine schedules this emitter's emissions.
     pub fn is_scheduled(&self) -> bool {
         self.pulse.is_some()
+            || self.mode_s_address.is_some()
+            || self.dme.is_some()
+            || self.radar.is_some()
             || self.ssr_interrogator.is_some()
             || self.mode_ac_transponder.is_some()
     }
+}
+
+/// Radar parameters after converting the stagger offsets to absolute intervals.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ResolvedRadar {
+    /// One chip duration in ps.
+    pub chip_ps: i64,
+    /// In-phase pulse amplitudes.
+    pub code: Vec<i8>,
+    /// Repeating pulse repetition intervals in ps.
+    pub intervals_ps: Vec<i64>,
+    /// One full revolution, ps, or a fixed mount.
+    pub scan_period_ps: Option<i64>,
+    /// Initial clockwise rotation, degrees.
+    pub start_azimuth_deg: f64,
 }
 
 /// A resolved SSR interrogator (contracts §17.3).
@@ -368,11 +395,71 @@ pub struct ResolvedResponder {
     pub sensitivity_w: f64,
 }
 
-/// A continuous recording or timed input. For live inputs, file paths and
+/// Native periodic generator settings. The surrounding source records rate and length.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Generator {
+    /// Equal-amplitude signed bins in accumulation order.
+    Multitone(Vec<i32>),
+    /// Amplitude modulation depth.
+    Am(f64),
+    /// Frequency modulation index.
+    Fm(f64),
+    /// Periodic constellation indices and RRC parameters.
+    Digital {
+        /// Square QAM if true, PSK otherwise.
+        qam: bool,
+        /// Number of points.
+        order: u16,
+        /// Indices on that constellation.
+        symbols: Vec<u16>,
+        /// Native samples per symbol.
+        samples_per_symbol: u32,
+        /// RRC excess bandwidth.
+        rolloff: f64,
+    },
+}
+
+impl Generator {
+    fn generate(
+        &self,
+        n: u32,
+    ) -> Result<iqsim_waveform::MemorySource, iqsim_waveform::ContinuousError> {
+        use iqsim_waveform::{
+            MemorySource,
+            modulation::{Analog, Constellation},
+        };
+        match self {
+            Self::Multitone(bins) => MemorySource::multitone(n, bins),
+            Self::Am(m) => MemorySource::analog(n, Analog::Am(*m)),
+            Self::Fm(b) => MemorySource::analog(n, Analog::Fm(*b)),
+            Self::Digital {
+                qam,
+                order,
+                symbols,
+                samples_per_symbol,
+                rolloff,
+            } => {
+                let c = if *qam {
+                    Constellation::Qam(*order)
+                } else {
+                    Constellation::Psk(*order)
+                };
+                MemorySource::digital(c, symbols, *samples_per_symbol, *rolloff)
+            }
+        }
+    }
+}
+
+/// A generated period, continuous recording or timed input. Generated sources
+/// have no file paths or digests. For live inputs, file paths and
 /// digests are empty until acquisition. The manifest RX record identifies
 /// the finalized recording and its actual length.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ResolvedIqSource {
+    /// One generated period, shared by all render targets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generator: Option<Generator>,
     /// Live acquisition settings. The finalized files are run inputs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rx: Option<crate::rx::Config>,
@@ -380,7 +467,7 @@ pub struct ResolvedIqSource {
     pub meta_path: String,
     /// Absolute path of the `.sigmf-data` file.
     pub data_path: String,
-    /// `ci16_le` or `cf32_le`.
+    /// `ci16_le`, `cf32_le` or `generated`.
     pub datatype: String,
     /// Native rate numerator.
     pub rate_num: u64,
@@ -496,6 +583,7 @@ fn resolve_iq(q: &IqFileSpec, base: &Path, owner: &str) -> Result<ResolvedIqSour
         }
     };
     Ok(ResolvedIqSource {
+        generator: None,
         rx: None,
         meta_path: meta.display().to_string(),
         data_path: data.display().to_string(),
@@ -712,6 +800,7 @@ impl ResolvedScenario {
         for e in &mut self.emitters {
             if let Some(src) = &mut e.source
                 && src.rx.is_none()
+                && src.generator.is_none()
             {
                 src.data_path = f(&src.data_path);
                 src.meta_path = f(&src.meta_path);
@@ -1220,6 +1309,28 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
                         .saturating_add(BEHAVIOR_SPAN_MARGIN_PS)
                 }),
         )
+        .chain(
+            scenario
+                .emitters
+                .iter()
+                .filter_map(|e| e.radar.as_ref())
+                .map(|r| {
+                    BEHAVIOR_SPAN_MARGIN_PS.saturating_add(
+                        r.chip
+                            .get()
+                            .as_ps()
+                            .saturating_mul(r.code.len() as i64)
+                            .max(0),
+                    )
+                }),
+        )
+        .chain(
+            scenario
+                .emitters
+                .iter()
+                .filter(|e| e.mode_s.is_some() || e.dme.is_some())
+                .map(|_| BEHAVIOR_SPAN_MARGIN_PS + 120_000_000),
+        )
         .max()
         .unwrap_or(0);
     let until = TruthTime::from_ps(
@@ -1271,20 +1382,88 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         let owner = format!("emitter \"{}\"", e.name.as_str());
         let waveform = e.waveform.as_str();
         let behavior = e.behavior.as_str();
-        let pulsed = matches!(behavior, "periodic" | "responder");
-        let known = match behavior {
-            "always_on" => matches!(waveform, "cw" | "iq_file" | "sdr_rx"),
-            "periodic" | "responder" => waveform == "pulse",
-            "ssr_interrogator" => waveform == "mode_ac_interrogation",
-            "mode_ac_transponder" => waveform == "mode_ac_reply",
-            _ => false,
-        };
-        if !known {
+        let intervals_ps = e
+            .radar_intervals()
+            .map_err(|msg| ResolveError(format!("{owner}: {msg}")))?;
+        let radar = e.radar.as_ref().map(|r| ResolvedRadar {
+            chip_ps: r.chip.get().as_ps(),
+            code: r.code.clone(),
+            intervals_ps,
+            scan_period_ps: r.scan_period.map(|d| d.get().as_ps()),
+            start_azimuth_deg: r.start_azimuth.map_or(0., |a| a.degrees()),
+        });
+        e.check_dme(&scenario.emitters)
+            .map_err(|msg| ResolveError(format!("{owner}: {msg}")))?;
+        let allowed = e.allowed_waveforms();
+        if !allowed.contains(&waveform) {
             return err(format!(
-                "{owner}: behavior \"{behavior}\" with waveform \"{waveform}\" is not available (built in: \"always_on\" with \"cw\" or \"iq_file\"; \"periodic\" or \"responder\" with \"pulse\"; \"ssr_interrogator\" with \"mode_ac_interrogation\"; \"mode_ac_transponder\" with \"mode_ac_reply\")"
+                "{owner}: behavior \"{behavior}\" with waveform \"{waveform}\" is not available. Choose a built-in behavior and a compatible waveform ({})",
+                allowed.join(", ")
+            ));
+        }
+        e.check_modulation()
+            .map_err(|msg| ResolveError(format!("{owner}: {msg}")))?;
+        if (waveform == "multitone") != e.multitone.is_some() {
+            return err(format!(
+                "{owner}: supply multitone exactly for waveform multitone"
             ));
         }
         let source = match (&e.iq_file, waveform) {
+            (None, "multitone" | "am" | "fm" | "psk" | "qam") => {
+                let (rate, start, period, generator) = if let Some(a) = &e.analog {
+                    let g = if waveform == "am" {
+                        Generator::Am(a.index)
+                    } else {
+                        Generator::Fm(a.index)
+                    };
+                    (a.sample_rate.get(), a.start, a.period_samples, g)
+                } else if let Some(d) = &e.digital {
+                    let g = Generator::Digital {
+                        qam: waveform == "qam",
+                        order: d.order,
+                        symbols: d.symbols.clone(),
+                        samples_per_symbol: d.samples_per_symbol,
+                        rolloff: d.rolloff,
+                    };
+                    (
+                        d.sample_rate.get(),
+                        d.start,
+                        d.samples_per_symbol * d.symbols.len() as u32,
+                        g,
+                    )
+                } else {
+                    let m = e.multitone.as_ref().expect("checked above");
+                    m.check()
+                        .map_err(|msg| ResolveError(format!("{owner}: {msg}")))?;
+                    (
+                        m.sample_rate.get(),
+                        m.start,
+                        m.period_samples,
+                        Generator::Multitone(m.bins.clone()),
+                    )
+                };
+                Some(ResolvedIqSource {
+                    generator: Some(generator),
+                    sample_count: u64::from(period),
+                    start_ps: start.map_or(0, |s| s.get().as_ps()),
+                    rx: None,
+                    rate_num: rate.num(),
+                    rate_den: rate.den(),
+                    datatype: "generated".into(),
+                    end: "loop".into(),
+                    normalization: "full_scale".into(),
+                    scale: 1.0,
+                    // Includes sincos rounding and the ordered sum of up to 64 terms.
+                    peak: 1.000001,
+                    response: native_response(rate, &owner)?,
+                    meta_path: String::new(),
+                    data_path: String::new(),
+                    data_byte_len: 0,
+                    meta_byte_len: 0,
+                    data_sha256: String::new(),
+                    meta_sha256: String::new(),
+                })
+            }
             (None, "sdr_rx") => {
                 if live || scenario.hil.is_some() {
                     return err("use one sdr_rx emitter per run without HIL TX".to_owned());
@@ -1301,18 +1480,11 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
                     e.power.get_ref().watts(),
                     duration_ps,
                 )?;
-                let hz = rate_uhz(rate);
-                let response = ResolvedResponse {
-                    passband_edge_uhz: hz / 5 * 2,
-                    stopband_edge_uhz: hz / 2,
-                    stopband_atten_mdb: DEFAULT_ATTENUATION_MDB,
-                    group_delay_ps: 0,
-                };
-                source_response(rate, response.spec())
-                    .map_err(|e| ResolveError(format!("{owner}: {e}")))?;
+                let response = native_response(rate, &owner)?;
                 Some(ResolvedIqSource {
                     sample_count: config.samples,
                     data_byte_len: config.samples * 4,
+                    generator: None,
                     rx: Some(config),
                     rate_num: rate.num(),
                     rate_den: rate.den(),
@@ -1331,7 +1503,17 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
                 })
             }
             (Some(q), "iq_file") => Some(resolve_iq(q, base, &owner)?),
-            (None, "cw" | "pulse" | "mode_ac_interrogation" | "mode_ac_reply") => None,
+            (
+                None,
+                "cw"
+                | "radar"
+                | "dme"
+                | "adsb"
+                | "mode_s_reply"
+                | "pulse"
+                | "mode_ac_interrogation"
+                | "mode_ac_reply",
+            ) => None,
             _ => {
                 return err(format!(
                     "{owner}: iq_file must be given exactly for waveform \"iq_file\""
@@ -1339,7 +1521,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             }
         };
         let ps = |d: &iqsim_units::Duration| d.get().as_ps();
-        let pulse = match (&e.pulse, pulsed) {
+        let pulse = match (&e.pulse, waveform == "pulse") {
             (Some(p), true) => {
                 let width_ps = ps(p.width.get_ref());
                 let rise_ps = p.rise.as_ref().map_or(DEFAULT_EDGE_PS, |d| ps(d.get_ref()));
@@ -1386,6 +1568,26 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
                 ));
             }
         };
+        if matches!(waveform, "adsb" | "mode_s_reply") != e.mode_s.is_some() {
+            return err(format!(
+                "{owner}: supply mode_s exactly for adsb or mode_s_reply"
+            ));
+        }
+        let mode_s_address = e
+            .mode_s
+            .as_ref()
+            .map(|s| s.address())
+            .transpose()
+            .map_err(|msg| ResolveError(format!("{owner}: {msg}")))?;
+        if mode_s_address.is_some()
+            && periodic
+                .as_ref()
+                .is_some_and(|p| p.interval_ps < 120_000_000)
+        {
+            return err(format!(
+                "{owner}: space ADS-B transmissions by at least 120 us"
+            ));
+        }
         let responder = match (&e.responder, behavior) {
             (Some(r), "responder") => {
                 let source = r.source.as_str();
@@ -1471,6 +1673,9 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             source,
             behavior: behavior.to_owned(),
             entity_id: entity,
+            radar,
+            dme: e.dme,
+            mode_s_address,
             pulse,
             periodic,
             responder,
@@ -1752,8 +1957,8 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
 /// prompt 17: library items; 11 since prompt 22: terrain, `world.terrain`;
 /// 12 since prompt 23f: propagation settings and ground materials; 13 since prompt 24:
 /// hardware-in-the-loop radios, mappings and calibration; 14 since prompt 25:
-/// timed SDR input).
-pub const RESOLVER_VERSION: u32 = 14;
+/// timed SDR input; 15 since prompt 26: generated multitone periods; 16: expanded waveform library).
+pub const RESOLVER_VERSION: u32 = 16;
 
 /// Default pulse rise and fall, ps (50 ns; the scenario's default).
 pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;
@@ -2264,6 +2469,12 @@ impl RunPlan {
             if let Some(i) = &e.ssr_interrogator {
                 mount.scan = Some(i.scan());
             }
+            if let Some(r) = &e.radar {
+                mount.scan = r.scan_period_ps.map(|period_ps| iqsim_antenna::link::Scan {
+                    period_ps,
+                    azimuth0_rad: r.start_azimuth_deg.to_radians(),
+                });
+            }
             emitters.push(SceneEmitter {
                 trajectory: trajectory(&e.platform, &owner)?,
                 mount: mount.clone(),
@@ -2379,11 +2590,30 @@ impl iqsim_waveform::ContinuousSource for IqFileSource {
     }
 }
 
-/// Opens a resolved IQ-file source for rendering. The recording must still be the one
-/// resolution hashed.
+/// Default reconstruction for generated periods and timed input.
+fn native_response(rate: SampleRate, owner: &str) -> Result<ResolvedResponse, ResolveError> {
+    let hz = rate_uhz(rate);
+    let response = ResolvedResponse {
+        passband_edge_uhz: hz / 5 * 2,
+        stopband_edge_uhz: hz / 2,
+        stopband_atten_mdb: DEFAULT_ATTENUATION_MDB,
+        group_delay_ps: 0,
+    };
+    source_response(rate, response.spec()).map_err(|e| ResolveError(format!("{owner}: {e}")))?;
+    Ok(response)
+}
+
 fn open_source(src: &ResolvedIqSource, name: &str) -> Result<ContinuousSpec, ResolveError> {
     let owner = format!("emitter \"{name}\"");
-    let source = if src.rx.is_some() {
+    let source = if let Some(generator) = &src.generator {
+        let period = u32::try_from(src.sample_count)
+            .map_err(|_| ResolveError(format!("{owner}: invalid generated period")))?;
+        SharedSource::new(
+            generator
+                .generate(period)
+                .map_err(|e| ResolveError(format!("{owner}: {e}")))?,
+        )
+    } else if src.rx.is_some() {
         SharedSource::new(crate::rx::Unbound(src.sample_count))
     } else {
         let input = IqInput::open(Path::new(&src.meta_path), Path::new(&src.data_path))

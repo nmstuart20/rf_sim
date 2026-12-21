@@ -133,6 +133,50 @@ pub trait ContinuousSource {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MemorySource(pub Vec<[f64; 2]>);
 
+impl MemorySource {
+    /// Generate one native period in sample order. Share the result across
+    /// targets and let [`SourceTimeline`] loop it, including filter halos.
+    pub fn generate(
+        period: u32,
+        sample: impl FnMut(u32) -> [f64; 2],
+    ) -> Result<Self, ContinuousError> {
+        if !(1..=1 << 20).contains(&period) {
+            return Err(ContinuousError::Range);
+        }
+        let values: Vec<_> = (0..period).map(sample).collect();
+        if !values.iter().flatten().all(|x| x.is_finite()) {
+            return Err(ContinuousError::Range);
+        }
+        Ok(Self(values))
+    }
+
+    /// Unit-peak sum of equal complex tones at signed bins of one period.
+    /// Reduce each phase exactly before converting it to a fraction of a cycle.
+    pub fn multitone(period: u32, bins: &[i32]) -> Result<Self, ContinuousError> {
+        if bins.is_empty()
+            || bins.len() > 64
+            || bins.iter().enumerate().any(|(i, &b)| {
+                u64::from(b.unsigned_abs()) * 2 >= u64::from(period) || bins[..i].contains(&b)
+            })
+        {
+            return Err(ContinuousError::Range);
+        }
+        Self::generate(period, |n| {
+            let mut pair = [0., 0.];
+            for &b in bins {
+                let rem = (i64::from(b) * i64::from(n)).rem_euclid(i64::from(period));
+                let phase = iqsim_core::Phase::from_bits(
+                    ((rem as u128) << 64).div_euclid(u128::from(period)) as u64,
+                );
+                let (sin, cos) = iqsim_core::sincos(phase);
+                pair[0] += f64::from(cos);
+                pair[1] += f64::from(sin);
+            }
+            pair.map(|v| v / bins.len() as f64)
+        })
+    }
+}
+
 impl ContinuousSource for MemorySource {
     fn len(&self) -> u64 {
         self.0.len() as u64
@@ -545,6 +589,39 @@ impl ResampleKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_period_is_built_once_and_read_across_halos() {
+        let mut calls = Vec::new();
+        let mut src = MemorySource::generate(3, |n| {
+            calls.push(n);
+            [n as f64, 0.]
+        })
+        .unwrap();
+        let timeline = SourceTimeline {
+            len: 3,
+            policy: EndPolicy::Loop,
+        };
+        let mut out = [[0.; 2]; 6];
+        for first in [2, 302, 2, -1] {
+            timeline.read(&mut src, first, &mut out).unwrap();
+            assert_eq!(
+                out.map(|x| x[0]),
+                [if first < 0 { 0. } else { 2. }, 0., 1., 2., 0., 1.]
+            );
+        }
+        assert_eq!(calls, [0, 1, 2]);
+        assert!(MemorySource::generate(1, |_| [f64::NAN, 0.]).is_err());
+        assert!(MemorySource::multitone(4, &[2]).is_err());
+        let x = MemorySource::multitone(7, &[-3, 1]).unwrap();
+        for (n, pair) in x.0.iter().enumerate() {
+            let a = core::f64::consts::TAU * n as f64 / 7.;
+            let (s, c) = libm::sincos(a);
+            let (t, d) = libm::sincos(-3. * a);
+            assert!((pair[0] - (c + d) * 0.5).abs() < 1e-7);
+            assert!((pair[1] - (s + t) * 0.5).abs() < 1e-7);
+        }
+    }
 
     fn rate(hz: u64) -> SampleRate {
         SampleRate::from_hz(hz).unwrap()
