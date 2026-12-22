@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iqsim · Scenario editor</title>
+<link rel="stylesheet" href="/editor.css">
+<script type="module" src="/editor.js"></script>
+</head>
+<body>
+<header>
+  <strong><svg width="34" height="30" viewBox="0 0 34 30" aria-hidden="true"><path d="M1 15h5l3-8 5 18 5-23 5 19 3-6h6" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/></svg>iqsim</strong>
+  <span id="title">Scenario editor</span>
+  <button id="save">Save TOML</button><button id="dry">Dry run</button><button class="primary" id="start">▶ Start run</button>
+</header>
+<main>
+  <aside>
+    <div class="section">
+      <div class="row"><h2>Scenario</h2><button id="reference">Mode A/C</button><button id="new">New</button></div>
+      <label>Render backend<select id="backend"></select></label>
+      <details><summary>Run settings</summary><div id="settings"></div></details>
+    </div>
+    <div class="section">
+      <div class="row"><h2 id="count">Platforms</h2><button id="add">＋ Place</button></div>
+      <div id="list"></div>
+    </div>
+    <div class="section" id="inspector"></div>
+  </aside>
+  <section id="workspace">
+    <div id="map">
+      <canvas aria-label="Geographic map. Select a platform or drag to move it."></canvas>
+      <div id="tools"><button id="fit">Fit all</button><button id="terrain" hidden>Terrain</button><button id="plus" aria-label="Zoom in">＋</button><button id="minus" aria-label="Zoom out">−</button></div>
+      <span id="layer"></span>
+      <div id="hint"></div>
+      <div id="coords"></div>
+    </div>
+    <section id="console">
+      <nav>
+        <button id="live">Operator telemetry</button>
+        <button id="log">Report</button>
+        <button id="source">TOML</button>
+        <span id="state">Idle</span>
+        <button id="expand" aria-label="Resize panel">↕</button>
+      </nav>
+      <div id="panel">
+        <div id="monitor">
+          <div id="metrics"></div>
+          <p id="renderInfo"></p>
+          <div id="commands" hidden>
+            <select id="target" aria-label="Emitter"></select>
+            <button id="enable">Enable</button><button id="disable">Disable</button>
+            <button id="resume" hidden>Start prepared run</button><button id="stop">Stop</button>
+          </div>
+          <p id="ack"></p><p id="path"></p>
+          <details id="snapshot" hidden><summary>Full operator snapshot</summary><pre id="json"></pre></details>
+        </div>
+        <pre id="report" hidden></pre>
+        <pre id="toml" hidden></pre>
+      </div>
+    </section>
+  </section>
+</main>
+<dialog id="mountEditor" aria-labelledby="mountTitle">
+  <form id="mountForm">
+    <div class="row mountBar">
+      <h2 id="mountTitle">Antennas &amp; mounts</h2>
+      <button type="button" id="mountCancel">Cancel</button>
+      <button class="primary">Apply changes</button>
+    </div>
+    <div class="mountLayout">
+      <section id="mountControls">
+        <div class="row">
+          <label>Mount<select id="mountList"></select></label>
+          <button type="button" id="mountAdd">＋ Add mount</button>
+        </div>
+        <div id="mountFields">
+          <label>Mount name<input id="mountName" required></label>
+          <div class="row">
+            <label>Placement preset<select id="placement"></select></label>
+            <label>Antenna pattern<select id="pattern"></select></label>
+          </div>
+          <details id="patternDetails"><summary>Pattern description</summary><p id="patternInfo"></p></details>
+          <h3>Position · meters</h3>
+          <div class="row" id="arm"></div>
+          <h3>Orientation · degrees</h3>
+          <div class="row" id="angles"></div>
+          <div class="row mountActions">
+            <button type="button" id="mountReset">Reset to template</button>
+            <button type="button" class="delete" id="mountRemove">Remove mount</button>
+          </div>
+        </div>
+        <h3>Assignments</h3>
+        <div id="mountLinks"></div>
+        <p id="mountHelp"></p>
+      </section>
+      <section class="mountScene">
+        <div id="views"></div>
+        <div class="mountKey"><span>● Selected</span><span>● Other mounts</span><span>→ Antenna +Z</span><span>＋ Origin</span></div>
+        <p id="frameInfo"></p>
+      </section>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

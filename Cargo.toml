@@ -11,6 +11,9 @@ license = "UNLICENSED"
 publish = false
 
 [workspace.dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tungstenite = "0.29"
 iqsim-core = { path = "crates/iqsim-core" }
 iqsim-units = { path = "crates/iqsim-units" }
 iqsim-contracts = { path = "crates/iqsim-contracts" }

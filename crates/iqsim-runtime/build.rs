@@ -5,9 +5,9 @@
 //! The source fingerprint is SHA-256 over, in sorted path order, each file's
 //! workspace-relative path, a NUL, its length (u64 LE) and its bytes, for the root
 //! `Cargo.toml`, `rust-toolchain.toml`, every `crates/*/Cargo.toml`, `crates/*/build.rs`
-//! and every file under `crates/*/src`, plus the same inputs in `third_party/sgp4`. Tests, docs and examples are excluded: they do
-//! not change the binary. Any source edit therefore changes the build identity, so
-//! replay refuses runs made by different code (contracts §6).
+//! and every file under `crates/*/src`, plus the same inputs in `third_party/sgp4`. The editor
+//! also embeds the reference TOML and scenario schema, so both are build inputs.
+//! Replay refuses runs made by different code (contracts §6).
 
 use std::env;
 use std::fs;
@@ -31,7 +31,12 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn source_fingerprint(root: &Path) -> String {
-    let mut files = vec![root.join("Cargo.toml"), root.join("rust-toolchain.toml")];
+    let mut files = vec![
+        root.join("Cargo.toml"),
+        root.join("rust-toolchain.toml"),
+        root.join("examples/reference_modeac.toml"),
+        root.join("schema/scenario.schema.json"),
+    ];
     let mut crates: Vec<PathBuf> = fs::read_dir(root.join("crates"))
         .map(|d| {
             d.flatten()

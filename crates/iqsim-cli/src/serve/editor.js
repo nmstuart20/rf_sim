@@ -1,0 +1,629 @@
+// Scenario data stays in authored form. The server expands library items at lint time.
+import {mountsFor, assignments, editMounts, applyMounts} from './mounts.mjs';
+
+const $ = id => document.getElementById(id);
+function el(parent, tag, text = '', cls = '') {
+  const node = document.createElement(tag);
+  node.className = cls;
+  node.textContent = text;
+  parent.append(node);
+  return node;
+}
+function button(parent, text, fn, cls) {
+  const b = el(parent, 'button', text, cls);
+  b.onclick = fn;
+  return b;
+}
+function post(data) {
+  return {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)};
+}
+// Retain the source digits of long-run picoseconds and sample indices when
+// the browser supports JSON.parse source context. Never resubmit display values.
+function parse(text) {
+  return JSON.parse(text, (key, value, context) =>
+    Number.isInteger(value) && !Number.isSafeInteger(value) && context?.source
+      ? context.source : value);
+}
+async function api(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) throw Error(await response.text());
+  return parse(await response.text());
+}
+function tab(name) {
+  for (const [id, pane] of [['live','monitor'],['log','report'],['source','toml']]) {
+    $(id).classList.toggle('active', name === id);
+    $(pane).hidden = name !== id;
+  }
+  $('panel').scrollTop = 0;
+}
+for (const id of ['live','log','source']) $(id).onclick = () => tab(id);
+$('expand').onclick = () => $('workspace').classList.toggle('expanded');
+function report(text) {
+  $('report').textContent = text;
+  tab('log');
+}
+let config, defs, draft, selected, mode = 'select';
+const canvas = document.querySelector('canvas');
+const ctx = canvas.getContext('2d');
+const wrap = x => ((x + 540) % 360) - 180;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+let lat = 52, lon = 0, scale = 500, w, h, relief, generation = 0, debounce;
+const aspect = () => Math.max(.08, Math.cos(lat*Math.PI/180));
+const xy = p => [w/2 + wrap(p.lon-lon)*scale*aspect(), h/2 - (p.lat-lat)*scale];
+const point = (x,y) => ({lat:+clamp(lat+(h/2-y)/scale,-90,90).toFixed(6),
+  lon:+wrap(lon+(x-w/2)/scale/aspect()).toFixed(6)});
+const route = p => p.trajectory?.waypoints ?? [];
+const positions = p => [p.position,...route(p)];
+const attached = (p, kind) => draft[kind].filter(e => e.platform === p.name);
+function role(p) {
+  if (attached(p,'receivers').length) return 'rx';
+  if (p.template === 'ssr_site' || attached(p,'emitters').some(e => e.preset?.startsWith('ssr_'))) return 'ssr';
+  return p.trajectory || p.template?.startsWith('generic_') ? 'air' : 'site';
+}
+const symbols = {rx:'◎', ssr:'◆', air:'✈', site:'●'};
+const colors = {rx:'#65efbc', ssr:'#ffbc6e', air:'#74cfff', site:'#b5cddc'};
+function fit() {
+  const pts = draft.platforms.flatMap(positions);
+  if (pts.length) {
+    const xs = pts.map(p => wrap(p.lon-pts[0].lon)), ys = pts.map(p => p.lat);
+    lat = (Math.min(...ys)+Math.max(...ys))/2;
+    lon = wrap(pts[0].lon+(Math.min(...xs)+Math.max(...xs))/2);
+    scale = Math.min((w-150)/aspect()/Math.max(.1,Math.max(...xs)-Math.min(...xs)),
+      (h-140)/Math.max(.1,Math.max(...ys)-Math.min(...ys)));
+  } else {
+    [lat, lon] = config.terrain ?? [52,0];
+    scale = h;
+  }
+  view();
+}
+function view() {
+  scale = clamp(scale, Math.max(w/350/aspect(),h/175,1), 1e6);
+  lat = clamp(lat,-90+h/2/scale,90-h/2/scale);
+  relief = null;
+  draw();
+  if (!config.terrain || !w || !h) return;
+  $('layer').textContent='Loading hillshade…';
+  const id = ++generation;
+  clearTimeout(debounce);
+  debounce = setTimeout(async () => {
+    const dx=w/2/scale/aspect(), dy=h/2/scale;
+    const width=Math.min(w,800), height=Math.min(h,650);
+    try {
+      const response = await fetch('/api/relief',post({west:lon-dx,east:lon+dx,
+        south:lat-dy,north:lat+dy,width,height}));
+      if (!response.ok) throw Error(await response.text());
+      const data = new Uint8Array(await response.arrayBuffer());
+      if (id !== generation) return;
+      relief = document.createElement('canvas');
+      relief.width=width; relief.height=height;
+      const context=relief.getContext('2d'), image=context.createImageData(width,height);
+      data.forEach((v,i) => {
+        if (v) image.data.set([v*.32,v*.48,v*.50,255],4*i);
+      });
+      context.putImageData(image,0,0);
+      $('layer').textContent = data.some(Boolean) ? 'Local hillshade' : 'Outside terrain coverage';
+      draw();
+    } catch(e) {
+      if (id === generation) $('layer').textContent = e.message;
+    }
+  },180);
+}
+function draw() {
+  ctx.clearRect(0,0,w,h);
+  if (relief) ctx.drawImage(relief,0,0,w,h);
+  ctx.font='11px monospace';
+  ctx.fillStyle='#a2b8c7';
+  ctx.strokeStyle='#91b6c333';
+  ctx.lineWidth=1;
+  ctx.beginPath();
+  for (const horizontal of [true,false]) {
+    const span=horizontal?h:w, center=horizontal?lat:lon;
+    const unit=horizontal?scale:scale*aspect();
+    const step=10**Math.floor(Math.log10(120/unit));
+    const tick=step*[1,2,5,10].find(n => n*step*unit>=86);
+    for (let i=Math.ceil((center-span/2/unit)/tick);i*tick<center+span/2/unit;i++) {
+      const pos=span/2+(i*tick-center)*unit*(horizontal?-1:1);
+      ctx.moveTo(horizontal?0:pos,horizontal?pos:0);
+      ctx.lineTo(horizontal?w:pos,horizontal?pos:h);
+      ctx.fillText(+(horizontal?i*tick:wrap(i*tick)).toFixed(5)+'°',horizontal?7:pos+4,horizontal?pos-5:h-8);
+    }
+  }
+  ctx.stroke();
+  for (const p of draft.platforms) {
+    const color=colors[role(p)], pts=positions(p).map(xy);
+    ctx.strokeStyle=color;
+    ctx.lineWidth=2;
+    ctx.beginPath();
+    pts.forEach(([x,y]) => ctx.lineTo(x,y));
+    ctx.stroke();
+    pts.slice(1).forEach(([x,y],i) => {
+      ctx.fillStyle=color;
+      ctx.fillRect(x-4,y-4,8,8);
+      ctx.fillText(String(i+1),x+7,y-4);
+    });
+    const [x,y]=pts[0];
+    ctx.beginPath();
+    ctx.arc(x,y,p===selected?17:12,0,2*Math.PI);
+    ctx.fillStyle='#0b1f30';
+    ctx.fill();
+    ctx.strokeStyle=p===selected?'white':color;
+    ctx.stroke();
+    ctx.fillStyle=color;
+    ctx.font='bold 18px sans-serif';
+    ctx.save();
+    ctx.translate(x,y);
+    const heading=parseFloat(p.trajectory?.heading);
+    if (Number.isFinite(heading)) ctx.rotate((heading-90)*Math.PI/180);
+    const icon=symbols[role(p)];
+    ctx.fillText(icon,-ctx.measureText(icon).width/2,6);
+    ctx.restore();
+    ctx.font='bold 13px monospace';
+    ctx.strokeStyle='#092032';
+    ctx.lineWidth=4;
+    ctx.strokeText(p.name,x+21,y+5);
+    ctx.fillStyle='#f4fbff';
+    ctx.fillText(p.name,x+21,y+5);
+  }
+}
+function tool(next) {
+  mode=next;
+  canvas.classList.toggle('draw',mode!=='select');
+  $('add').classList.toggle('active',mode==='place');
+  $('hint').textContent = {place:'Click to place a platform · Esc cancels',
+    route:'Click to add waypoints · Esc finishes',select:'Drag to pan or move a point · Scroll to zoom'}[mode];
+}
+$('fit').onclick=fit;
+$('terrain').onclick=() => { [lat,lon]=config.terrain; scale=h; view(); };
+$('plus').onclick=() => {scale*=1.5; view()};
+$('minus').onclick=() => {scale/=1.5; view()};
+$('add').onclick=() => tool(mode==='place'?'select':'place');
+window.onkeydown=e => { if (e.key==='Escape') tool('select') };
+canvas.onwheel=e => {e.preventDefault(); scale*=e.deltaY<0?1.25:.8; view()};
+let drag;
+canvas.onpointerdown=e => {
+  const x=e.offsetX,y=e.offsetY;
+  canvas.setPointerCapture(e.pointerId);
+  if (mode==='place') {
+    let n=1;
+    while (draft.platforms.some(p=>p.name==='site'+n)) n++;
+    selected={name:'site'+n,position:{...point(x,y),alt:'40 m MSL'}};
+    draft.platforms.push(selected);
+    tool('select');
+    update();
+    return;
+  }
+  if (mode==='route') {
+    route(selected).push({...point(x,y),alt:selected.position.alt});
+    update();
+    return;
+  }
+  for (const p of draft.platforms) {
+    for (const pos of positions(p)) {
+      const [a,b]=xy(pos);
+      if (Math.hypot(a-x,b-y)<16) {
+        selected=p; drag={pos,x,y}; update(); return;
+      }
+    }
+  }
+  drag={lat,lon,x,y};
+};
+canvas.onpointermove=e => {
+  const x=e.offsetX,y=e.offsetY, here=point(x,y);
+  $('coords').textContent=here.lat.toFixed(5)+'°, '+here.lon.toFixed(5)+'°';
+  if (!drag) return;
+  if (drag.pos) {
+    Object.assign(drag.pos,here);
+    draw();
+  } else {
+    lat=drag.lat+(y-drag.y)/scale;
+    lon=wrap(drag.lon-(x-drag.x)/scale/aspect());
+    view();
+  }
+};
+canvas.onlostpointercapture=()=>{ if (drag?.pos) update(); drag=null };
+
+// Reuse the published scenario schema for enumerations and name constraints.
+const choices = key => defs[key].oneOf.map(v => v.const);
+const row = parent => el(parent,'div','','row');
+function field(parent,label,obj,key,options={}) {
+  const box=el(parent,'label',label);
+  const input=el(box,options.items?'select':'input');
+  if (options.items) {
+    for (const item of options.items) input.add(new Option(item || 'None',item));
+  }
+  if (key==='name') {
+    input.pattern=defs.Ident.pattern;
+    input.title=defs.Ident.description;
+  }
+  if (key==='lat'||key==='lon') {
+    input.type='number';
+    input.step='any';
+    input.max=key==='lat'?90:180;
+    input.min=-input.max;
+  }
+  input.value=obj[key]??'';
+  input.onchange=()=>{
+    if (!input.reportValidity() || (input.type==='number' && !input.value)) { input.value=obj[key]; return; }
+    const value=input.type==='number'?input.valueAsNumber:input.value.trim();
+    if (options.set) options.set(value);
+    else if (value==='' && options.optional) delete obj[key];
+    else obj[key]=value;
+    if (options.refresh) update();
+    else changed();
+  };
+  return input;
+}
+function changed() {
+  $('title').textContent=draft.metadata.name;
+  try {
+    localStorage.setItem('iqsim.draft.v1',JSON.stringify(draft));
+  } catch {
+    $('title').textContent+=' · browser storage unavailable';
+  }
+  draw();
+}
+function settings() {
+  const box=$('settings');
+  box.replaceChildren();
+  field(box,'Scenario name',draft.metadata,'name');
+  field(box,'Epoch · UTC',draft,'epoch');
+  field(box,'Seed',draft,'seed');
+  const line=row(box);
+  field(line,'Duration',draft.render,'duration');
+  field(line,'Block',draft.render,'block');
+  field(box,'Pacing',draft,'run_mode',{items:choices('RunMode')});
+}
+function locationFields(parent,pos) {
+  const line=row(parent);
+  field(line,'Latitude',pos,'lat');
+  field(line,'Longitude',pos,'lon');
+  field(parent,'Altitude',pos,'alt');
+}
+function motion(box,p) {
+  field(box,'Motion',{kind:p.trajectory?.kind??'static'},'kind',{
+    items:['static','route','maneuvers'],refresh:true,set:kind=>{
+      tool('select');
+      delete p.trajectory;
+      if (kind==='route') {
+        p.trajectory={kind,speed:'200 kt',waypoints:[]};
+        tool('route');
+      }
+      if (kind==='maneuvers') p.trajectory={kind,speed:'250 kt',heading:'0 deg',maneuvers:[{kind:'straight',duration:'30 s'}]};
+    }
+  });
+  const t=p.trajectory;
+  if (!t) return;
+  field(box,'Speed',t,'speed');
+  if (t.kind==='route') {
+    const line=row(box);
+    button(line,'Draw route',()=>tool('route'));
+    button(line,'Finish',()=>tool('select'));
+    t.waypoints.forEach((wp,i)=>{
+      const item=el(box,'details');
+      el(item,'summary','Point '+(i+1)+' · '+wp.lat+', '+wp.lon);
+      locationFields(item,wp);
+      field(item,'Speed override',wp,'speed',{optional:true});
+      button(item,'Remove point',()=>{t.waypoints.splice(i,1);update()});
+    });
+    return;
+  }
+  field(box,'Heading',t,'heading');
+  for (const [i,m] of t.maneuvers.entries()) {
+    const item=el(box,'details');
+    el(item,'summary',(i+1)+' · '+m.kind);
+    for (const key of Object.keys(m)) {
+      if (key!=='kind') field(item,key.replaceAll('_',' '),m,key,
+        key==='direction'?{items:choices('DirectionSpec')}:{});
+    }
+    button(item,'Remove maneuver',()=>{t.maneuvers.splice(i,1);update()});
+  }
+  const presets={turn:{rate:'3 deg/s',by:'90 deg',direction:'left'},
+    speed:{speed:'220 kt'},climb:{vertical_rate:'2000 ft/min',altitude:'FL120'},straight:{duration:'30 s'}};
+  field(box,'Add maneuver',{},'add',{items:['',...choices('ManeuverKind')],refresh:true,
+    set:kind=>{if(kind)t.maneuvers.push({kind,...presets[kind]})}});
+}
+function changeTemplate(p,value) {
+  if (p.template===value) return;
+  const lib=config.library;
+  const links=[...attached(p,'emitters'),...attached(p,'receivers')];
+  // An edited template mount can be a partial override. Retain its full
+  // geometry as a custom mount when the new template lacks that mount.
+  const mounts=mountsFor(p,lib);
+  const next=lib.platforms[value]??{};
+  const keep=mounts.filter(m=>p.mounts?.some(a=>a.name===m.name) ||
+    (links.some(e=>e.mount===m.name) && !next.mounts?.some(a=>a.name===m.name)));
+  for (const m of keep) m.edited=true;
+  applyMounts(p,next,keep,[]);
+  delete p.emitters;
+  if (value) p.template=value;
+  else delete p.template;
+  // Reference aircraft already have a named transponder. Keep its settings
+  // instead of instantiating a second emitter with the same name.
+  if (next.emitters?.length && next.emitters.every(e=>links.some(t=>t.name===p.name+'_'+e.name))) {
+    p.emitters=[];
+  }
+}
+function equipment(box,p) {
+  const lib=config.library;
+  const menu=(label,kind,object,key,apply)=>{
+    const input=field(box,label,object,key,{items:['',...Object.keys(lib[kind])],refresh:true,set:apply});
+    input.title=lib[kind][object[key]]?.description??'';
+  };
+  menu('Platform template','platforms',p,'template',v=>changeTemplate(p,v));
+  const tx=attached(p,'emitters')[0];
+  menu('Emitter preset','emitters',tx??{},'preset',preset=>{
+    draft.emitters=draft.emitters.filter(e=>e!==tx);
+    if (!preset) {
+      if (p.emitters?.length===0) delete p.emitters;
+      return;
+    }
+    const e={name:tx?.name??p.name+'_tx',platform:p.name,preset};
+    if (preset==='mode_ac_transponder') e.mode_ac_transponder={squawk:'1200',reply_jitter:'50 ns'};
+    if (preset.startsWith('ssr_')) {
+      changeTemplate(p,'ssr_site');
+      e.ssr_interrogator={start_azimuth:'0 deg'};
+    }
+    draft.emitters.push(e);
+  });
+  if (tx) {
+    field(box,'Emitter name',tx,'name');
+    field(box,'Power override',tx,'power',{optional:true});
+    if (tx.mode_ac_transponder) {
+      const xp=tx.mode_ac_transponder;
+      field(box,'Squawk',xp,'squawk');
+      field(box,'Reply jitter',xp,'reply_jitter',{optional:true});
+      field(box,'IDENT at',{at:xp.ident?.[0].at},'at',{set:v=>{if(v)xp.ident=[{at:v}];else delete xp.ident}});
+    }
+    if (tx.ssr_interrogator) {
+      const ssr=tx.ssr_interrogator;
+      for (const key of ['scan_period','start_azimuth','prf','jitter']) field(box,key.replaceAll('_',' '),ssr,key,{optional:true});
+      field(box,'Stagger · comma separated',{list:ssr.stagger?.join(', ')},'list',
+        {set:v=>{if(v)ssr.stagger=v.split(',').map(s=>s.trim());else delete ssr.stagger}});
+    }
+  }
+  const rx=attached(p,'receivers')[0];
+  menu('Receiver profile','receivers',rx??{},'profile',profile=>{
+    draft.receivers=draft.receivers.filter(r=>r!==rx);
+    if (!profile) return;
+    const channels=lib.receivers[profile].channels.map(name=>({name,sinks:['recording'],thermal_noise:true}));
+    const receiver={name:rx?.name??p.name+'_rx',platform:p.name,profile,channels};
+    if (rx?.mount) receiver.mount=rx.mount;
+    else if (!rx && !lib.receivers[profile].mount) {
+      if (!mountsFor(p,lib).some(m=>m.name==='mast')) {
+        (p.mounts??=[]).push({name:'mast',antenna:'isotropic',lever_arm:{z:'-10 m'}});
+      }
+      receiver.mount='mast';
+    }
+    draft.receivers.push(receiver);
+  });
+  if (rx) {
+    field(box,'Receiver name',rx,'name');
+    el(box,'p',rx.channels.map(c=>c.name).join(' + ')+' · SigMF');
+  }
+  const open=button(box,'Antennas & mounts',()=>{
+    editMounts(p,lib,attached(p,'emitters'),attached(p,'receivers'),defs.Ident.pattern,update);
+  });
+  open.id='mountOpen';
+  for (const link of assignments(p,lib,attached(p,'emitters'),attached(p,'receivers'))) {
+    el(box,'p',link.label+' → '+(link.mount||'Origin · isotropic'));
+  }
+}
+function update() {
+  const list=$('list'), box=$('inspector');
+  list.replaceChildren();
+  box.replaceChildren();
+  $('count').textContent='Platforms · '+draft.platforms.length;
+  for (const p of draft.platforms) {
+    const b=button(list,'',()=>{selected=p;tool('select');update()},p===selected?'active':'');
+    el(b,'span',symbols[role(p)],role(p));
+    b.append(p.name);
+    b.title=p.name;
+  }
+  const p=selected;
+  if (p) {
+    const line=row(box);
+    el(line,'h2','Platform details');
+    button(line,'Remove',()=>{
+      for (const key of ['receivers','emitters']) draft[key]=draft[key].filter(e=>e.platform!==p.name);
+      draft.platforms=draft.platforms.filter(q=>q!==p);
+      selected=draft.platforms[0];
+      tool('select'); update();
+    },'delete');
+    field(box,'Platform name',p,'name',{refresh:true,set:name=>{
+      if (!name || draft.platforms.some(q=>q!==p&&q.name===name)) return;
+      for (const e of [...attached(p,'receivers'),...attached(p,'emitters')]) e.platform=name;
+      p.name=name;
+    }});
+    locationFields(box,p.position);
+    motion(box,p);
+    equipment(box,p);
+  } else el(box,'p','Choose Place, then click the map. Add a receiver profile to record IQ.');
+  changed();
+}
+function load(value) {
+  draft=structuredClone(value);
+  selected=draft.platforms[0];
+  tool('select');
+  settings();
+  update();
+  fit();
+}
+$('reference').onclick=()=>load(config.reference);
+$('new').onclick=()=>load({...config.reference,metadata:{name:'untitled'},platforms:[],emitters:[],receivers:[]});
+
+// Only v1 commands reach the scheduler. Reloads recover the original session and ack.
+const session = sessionStorage.iqsimSession ??= crypto.randomUUID();
+let active, socket, sequence=0, busy=false;
+const envelope=(msg_type,payload)=>({schema_version:1,client_session_id:session,
+  id:crypto.randomUUID(),msg_type,payload});
+function metrics(s) {
+  const box=$('metrics');
+  box.replaceChildren();
+  for (const [title,value] of [
+    ['Commit boundary',s?s.commit_ps+' ps':'—'],
+    ['Delivered blocks',s?.delivered_blocks??'—'],
+    ['Command delay',s?.command_delay_ps==null?'—':s.command_delay_ps+' ps'],
+    ['Underruns',s?.underruns??'—'],
+    ...Object.entries(s?.render??{}).map(([name,index])=>[name+' · samples',index])
+  ]) el(el(box,'div',title),'b',value);
+  if (!s) return;
+  $('state').textContent=s.state==='finished' && !active.done ? 'Finalizing' : s.state;
+  $('snapshot').hidden=false;
+  $('json').textContent=JSON.stringify(s,null,2);
+  const names=Object.keys(s.entities);
+  const target=$('target'), previous=target.value;
+  if (JSON.stringify([...target.options].map(o=>o.value))!==JSON.stringify(names)) {
+    target.replaceChildren(...names.map(name=>new Option(name,name)));
+    if (names.includes(previous)) target.value=previous;
+  }
+  $('resume').hidden=s.state!=='waiting';
+  $('stop').disabled=s.state!=='running';
+  $('enable').disabled=$('disable').disabled=!names.length||s.state!=='running';
+}
+async function request(run,env) {
+  const reply=await api('/api/runs/'+run.id+'/control',post(env));
+  if (reply.id!==env.id || reply.client_session_id!==session) throw Error('Unexpected response ID');
+  if (reply.msg_type==='error') throw Error(reply.payload.message);
+  return reply.payload;
+}
+function showAck(a) {
+  if (a) $('ack').textContent=(a.rejection??'Accepted')+' · ingress '+a.ingress+' · effective '+a.effective_ps+' ps';
+}
+async function sync(run) {
+  const command_id=sessionStorage[run.id];
+  const snapshot=await request(run,envelope('status',{command_id}));
+  if (active!==run) return;
+  showAck(snapshot.command);
+  if (snapshot.sequence<sequence) return;
+  sequence=snapshot.sequence;
+  metrics(snapshot);
+}
+async function command(kind,target) {
+  const run=active;
+  const env=envelope('command',{requested_ps:0,action:{kind,target}});
+  sessionStorage[run.id]=env.id;
+  try {
+    const ack=await request(run,env);
+    if (active===run) showAck(ack);
+  } catch (e) {
+    $('ack').textContent=e.message;
+    try { await sync(run); } catch { /* retain the original failure */ }
+  }
+}
+function connect(run) {
+  const ws=new WebSocket('ws://'+location.host+'/api/runs/'+run.id+'/ws');
+  socket=ws;
+  ws.onopen=()=>sync(run).catch(e=>{$('ack').textContent=e.message});
+  ws.onmessage=e=>{
+    if (active!==run) return;
+    const {msg_type,payload}=parse(e.data);
+    if (msg_type!=='telemetry'||payload.sequence<=sequence) return;
+    if (sequence && payload.sequence>sequence+1) sync(run).catch(()=>{});
+    sequence=payload.sequence;
+    metrics(payload);
+  };
+  ws.onclose=()=>setTimeout(()=>{
+    if (active===run && !run.done && socket===ws) connect(run);
+  },500);
+}
+function buttons() {
+  $('dry').disabled=$('save').disabled=busy;
+  $('start').disabled=$('backend').disabled=busy||Boolean(active&&!active.done);
+}
+async function watch(run,start) {
+  active=run;
+  socket?.close();
+  sequence=0;
+  metrics(null);
+  $('snapshot').hidden=true;
+  $('state').textContent='Preparing';
+  $('ack').textContent='';
+  $('path').textContent=run.id;
+  $('backend').value=run.renderer;
+  $('renderInfo').textContent='Selected backend · '+$('backend').selectedOptions[0].textContent;
+  $('commands').hidden=run.done;
+  $('enable').disabled=$('disable').disabled=$('stop').disabled=true;
+  $('resume').hidden=true;
+  buttons();
+  tab('live');
+  if (!run.done) connect(run);
+  if (start) await command('start');
+  while (!run.done && active===run) {
+    await new Promise(resolve=>setTimeout(resolve,300));
+    try {
+      const current=await api('/api/run');
+      if (current?.id!==run.id) {
+        run.done=true;run.error='Run replaced. Reload to follow the new run.';break;
+      }
+      Object.assign(run,current);
+    } catch(e) { $('path').textContent='Reconnecting… '+e.message }
+  }
+  if (active!==run) return;
+  socket?.close();
+  $('commands').hidden=true;
+  try { await sync(run); } catch(e) { $('ack').textContent=e.message }
+  $('state').textContent=run.error?'Failed':'Finished';
+  $('path').textContent=run.error??run.manifest;
+  if (run.backend) {
+    const {name,assignments,fallback}=run.backend;
+    const streams=assignments?.map(a=>a.stream+' → '+a.parts.map(([id])=>id).join(' + '));
+    $('renderInfo').textContent=[name.toUpperCase(),fallback,...(streams??[])].filter(Boolean).join(' · ');
+  }
+  buttons();
+}
+async function edit(action) {
+  busy=true;
+  buttons();
+  if (!active||active.done) $('state').textContent='Checking';
+  try {
+    const payload=action==='prepare'?{...draft,backend:$('backend').value}:draft;
+    const data=await api('/api/edit/'+action,post(payload));
+    $('toml').textContent=data.toml;
+    if (action==='prepare') {
+      watch({id:data.id,renderer:data.renderer,done:false},true).catch(e=>report(e.message));
+    } else {
+      if (!active||active.done) $('state').textContent=data.failed?'Failed':'Saved';
+      report('Saved '+data.file+'\n\n'+(data.report??data.diagnostics));
+    }
+  } catch(e) {
+    if (!active||active.done) $('state').textContent='Error';
+    report(e.message);
+  } finally {
+    busy=false; buttons();
+  }
+}
+$('save').onclick=()=>edit('save');
+$('dry').onclick=()=>edit('dry-run');
+$('start').onclick=()=>edit('prepare');
+$('resume').onclick=()=>command('start');
+$('stop').onclick=()=>command('stop');
+for (const id of ['enable','disable']) $(id).onclick=()=>command(id,$('target').value);
+
+function resize() {
+  w=canvas.clientWidth; h=canvas.clientHeight;
+  const ratio=devicePixelRatio;
+  canvas.width=w*ratio; canvas.height=h*ratio;
+  ctx.setTransform(ratio,0,0,ratio,0,0);
+}
+async function init() {
+  config=await api('/api/config');
+  defs=(await api('/scenario.schema.json')).$defs;
+  for (const {id,label} of config.renderers) $('backend').add(new Option(label,id));
+  $('backend').onchange=()=>{ $('backend').title=$('backend').selectedOptions[0].textContent };
+  $('backend').onchange();
+  $('layer').textContent=config.terrain?'Local hillshade':'Smooth Earth · no DTED';
+  $('terrain').hidden=!config.terrain;
+  resize();
+  let previous;
+  try { previous=JSON.parse(localStorage.getItem('iqsim.draft.v1')); } catch { /* no saved draft */ }
+  load(previous??config.reference);
+  new ResizeObserver(()=>{resize();view()}).observe(canvas);
+  tab('live');
+  metrics(null);
+  $('path').textContent='Operator data stays separate from recorded IQ. Raw spectrum previews are best effort.';
+  $('report').textContent='Save the draft to lint it or choose Dry run for the full report.';
+  $('toml').textContent='Save TOML to see the validated scenario.';
+  const run=await api('/api/run');
+  if (run) await watch(run,false);
+}
+init().catch(e=>report(e.message));

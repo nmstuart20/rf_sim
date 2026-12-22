@@ -36,6 +36,7 @@ Contents:
 28. Timed SDR input
 29. Waveform expansion
 30. Satellite trajectories, relays and DVB-S2 carriers
+31. Offline editor and browser control
 
 ---
 
@@ -476,7 +477,7 @@ A versioned document written alongside every run. It is never part of consumer-v
 **Implemented (settled, prompt 6).** `iqsim_contracts::RunManifest`, schema version 1, unknown fields rejected:
 
 - `numeric_contract_version` (`iqsim_core::NUMERIC_CONTRACT_VERSION`, still 0).
-- `build`: package version, rustc release (from `rustc -vV` in `iqsim-runtime/build.rs`), target triple, profile, features (none yet), the SHA-256 of the workspace `Cargo.lock` compiled into the binary, and a **source fingerprint** (SHA-256 over the root `Cargo.toml`, `rust-toolchain.toml`, every crate's `Cargo.toml`, `build.rs` and `src/` files including `third_party/sgp4`, by sorted relative path, with lengths). Any source edit, committed or not, is a different build. No git commit is recorded: the fingerprint covers what it would, without git at build time. Replay requires every field to match.
+- `build`: package version, rustc release (from `rustc -vV` in `iqsim-runtime/build.rs`), target triple, profile, features (none yet), the SHA-256 of the workspace `Cargo.lock` compiled into the binary, and a **source fingerprint** (SHA-256 over the root `Cargo.toml`, `rust-toolchain.toml`, every crate's `Cargo.toml`, `build.rs` and `src/` files including `third_party/sgp4`, plus the embedded `examples/reference_modeac.toml` and `schema/scenario.schema.json` since prompt 28, by sorted relative path, with lengths). Any source edit, committed or not, is a different build. No git commit is recorded: the fingerprint covers what it would, without git at build time. Replay requires every field to match.
 - `scenario`: absolute source path and file SHA-256, the resolved scenario (every default filled in, `iqsim_runtime::ResolvedScenario`) and its canonical SHA-256.
 - `seed`, `run_mode`, `block_ps`, `duration_ps`, `assets` (`AssetRegistry`: kind, logical name, path, length, SHA-256, format, metadata SHA-256). Since prompt 6a, each IQ-file emitter registers `<emitter>.data` (kind `iq_input`, format `sigmf/<datatype>`, metadata = the canonical JSON of the datatype, exact rate, N, start, end policy, normalization and factor, reconstruction response and meta SHA-256) and `<emitter>.meta` (format `sigmf-meta`). Large files are hashed in a streaming pass (`register_digest`) and verified the same way (`verify_digests`), `event_log` (always absent until prompt 16), `outputs` (stream, sink, tap, format, output rate, centre, first index, count, SHA-256 of the sample bytes, path, finalized, ADC clip count) and `truth` (path and SHA-256 of the canonical truth record). The truth record (schema 1) has per stream the render and output rates and counts, the output → render index factor, the decimation delay in render samples, the first sample's acquisition instant (ClockMap) and reported label (timestamp clock), and the effective full scale; and per (stream, emitter) link the range, delay (s and render samples), carrier offset, response gain and power at the target plane.
 - **Since prompt 7 (manifest schema 2, resolver version 2):** `warnings` (deterministic resolution warnings, e.g. the zero-geoid fallback; replay requires them to match), replay also requires the asset list to equal the one the re-resolved scenario produces (no omitted, extra or edited records), the resolved scenario's `world` (geoid model and file identity, pressure offset), and the `geoid` asset when a grid is configured (§12.5).
@@ -517,7 +518,7 @@ Handlers and framing are independent of transport adapters (§9). The adapters a
 
 | Use | v1 choice | Guarantee | Alternatives kept open |
 | --- | --- | --- | --- |
-| Commands and status | ZMQ ROUTER (sim) / DEALER (clients) | acknowledged, deduplicated, logged | HTTP/WebSocket (phase 12, same handlers); gRPC if a consumer requires it |
+| Commands and status | ZMQ ROUTER (sim) / DEALER (clients) | acknowledged, deduplicated, logged | HTTP/WebSocket (§31, same handlers); gRPC if a consumer requires it |
 | Operator telemetry | ZMQ PUB | best effort, sequence-numbered, snapshot resync | — |
 | Strict software IQ | framed ZMQ ROUTER/DEALER over TCP or IPC | end-to-end acknowledged or the run fails | plain framed TCP, shared memory, DDS: revisit for a concrete integration or measured bottleneck |
 | Receiver-interop IQ | VITA-49.2 over UDP | paced production; the consumer detects discontinuities | — |
@@ -607,7 +608,7 @@ iqsim-core ─┬─ iqsim-units ─┬─ iqsim-contracts ─┬─ iqsim-contr
             │               ├─ iqsim-geo ── iqsim-antenna, iqsim-terrain
             │               └─ iqsim-waveform ── iqsim-behavior   (since prompt 12)
             └─ iqsim-worklist ── iqsim-render ── iqsim-render-cuda   (both also → iqsim-receiver: prompts 20, 21)
-iqsim-cli = runtime + control + hil + scenario + contracts + io + core (wiring and reference consumers)
+iqsim-cli = runtime + control + hil + scenario + contracts + io + core + geo + terrain (wiring, editor and reference consumers)
             + iqsim-render-cuda with the `cuda` feature
 ```
 
@@ -1461,7 +1462,7 @@ Each render thread owns a contiguous chunk of output samples (`chunk_len`, defau
   - `RunOptions::backend` (`RunBackend`: a shared `Backend` plus the manifest record) replaces the per-worker CPU backend.
   - `CudaBackend` implements `Backend` as the CPU backend does: the device starts from a copy of the caller's accumulator and adds path by path with checked adds. So an overflow of what the caller already holds is reported at the same path and sample, even if a later path would cancel it. On success the result is copied back; on failure the caller's accumulator is unchanged. A driver failure is `RenderError::Device { code }`.
   - The pipeline's host finalization is unchanged. Device-side finalization is exposed and tested, and prompt 21 schedules it (§24: port taps are finalized in the parallel compute stage, receiver taps in the ordered stage with the stream's `ReceiverChannelState`).
-- **CLI.** `--backend auto|cpu|cuda|cuda:N` on `run` and `replay`. The default is `auto`, which in a build without the feature is the CPU, silently. Since prompt 21, `--backend` takes a device list and `auto` opens every usable GPU (§24.1). `sim backend [--json]` lists the build, the fatbin, the devices and the default.
+- **CLI.** `--backend auto|cpu|cuda|cuda:N` on `run`, `serve` and `replay`. The default is `auto`, which in a build without the feature is the CPU, silently. Since prompt 21, `--backend` takes a device list and `auto` opens every usable GPU (§24.1). `sim backend [--json]` lists the build, the fatbin, the devices and the default.
 
 ### 23.5 Equivalence tests (`cargo xtask gpu-test`)
 
@@ -2046,3 +2047,12 @@ Each block pulls its required native windows through that graph. Each relay owns
 [Example](../examples/dvb_s2.toml). An always-on `dvb_s2` source uses short QPSK frames per [ETSI EN 302 307-1 V1.4.1 §5.5](https://www.etsi.org/deliver/etsi_en/302300_302399/30230701/01.04.01_60/en_30230701v010401p.pdf#page=31). The 90-symbol π/2-BPSK PLHEADER signals MODCOD 4 and short-frame TYPE 10 or 11. The 26-bit SOF and 64-bit scrambled PLS code precede 90 slots of 90 payload symbols. With `pilots = true`, insert 36 pilots after each of slots 16, 32, 48, 64 and 80. Apply physical scrambling sequence zero to data and pilots, resetting after each header. Each frame has 8190 or 8370 symbols.
 
 Stream 7 supplies two low bits of Philox word zero at counter 8100 × frame + payload index. Random QPSK replaces encoded data. There is no transport, BCH or LDPC encoder. The period of `frames` frames repeats. Use `symbol_rate` in samples/s times `samples_per_symbol` (3…1024) for the native rate. Select `rolloff` 0.20, 0.25 or 0.35. The period must fit 2²⁰ native samples. The circular RRC, peak normalization, optional start and resampling follow §29.4.
+
+## 31. Offline editor and browser control (prompt 28)
+
+- **Authoring.** `sim serve` binds IPv4 loopback. The [editor](quickstart.md#offline-map-editor) embeds its UI, reference TOML and scenario schema. Drafts carry the decimal seed as text. The server supplies absolute library roots, optional terrain, schema version and the reference SigMF sink and disk resource. Save, dry run and preparation all pass the same loader and advisories as `sim lint` before writing an exclusive revision. Every run keeps its own scenario for §6 replay. The browser cannot choose output paths or external files.
+- **Mounts.** The editor catalog exposes template mount arms in meters, yaw–pitch–roll in degrees, fuselage and plate geometry in meters, and default equipment assignments. The draft stores ordinary §15.4 scenario fields and §20 overrides by name. Placement presets and projections are authoring aids only. The simulator uses the saved geometry and resolved patterns.
+- **Map.** The CLI now uses iqsim-terrain and iqsim-geo directly. The §25 cache and bilinear queries provide heights on an equirectangular viewport with zero geoid. Hillshade uses centered differences, local WGS84 curvature radii, fourfold vertical exaggeration and northwest light at 45° elevation. Missing neighbors take the center height. Missing centers produce byte zero. Display shading, viewport and cursor state have no effect on samples.
+- **Rendering.** The server opens devices at startup with the §24.1 selector and shares those handles across sequential runs. With `auto`, the operator can use the automatic set, an individual available GPU or the CPU. An explicit device list fixes that selection for all runs. The server sets worker count, partitioning and finalization. The runtime plans each run independently. Device selection stays outside the draft TOML, IQ and deterministic hashes. The operator sees the selected backend during the run and the manifest backend record on success.
+- **Control.** One active run per server. The [operator endpoints](transport.md#browser-control) exchange the §7 v1 envelope over HTTP POST and WebSocket text frames. The adapter in iqsim-control passes batches of at most 16 to the existing handler, with 64 slots for requests. Admission, durability, duplicates and replay follow §§4, 6 and 7. Delivery to a waiting reply task counts as queued. A later network failure cannot undo admission. A status query can recover that session's ack, including from the retained final snapshot and durable outcomes after the actor exits. A new run gets a distinct URL and a new queue.
+- **Telemetry.** Nominal 25 ms full operator snapshots share the runtime's sequence. Each subscriber sees the latest snapshot and may miss intermediate ones. A sequence gap or reconnect calls for status. A terminal scheduler snapshot can precede output finalization. The manifest path is available only after successful finalization. The server exposes no consumer files or IQ sockets.

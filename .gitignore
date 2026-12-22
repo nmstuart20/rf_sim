@@ -1,4 +1,36 @@
+# Build and vendored dependencies
 /target
 /vendor
+**/*.rs.bk
+*.pdb
+*.fatbin
+*.cubin
+*.ptx
+/*.rpm
+/*.tar.gz
+
+# Simulator, editor, bundle, and benchmark outputs
+/iqsim-editor/
+/out/
+/*-bundle/
+/bench-*/
+/bench.json
+/bench.txt
+/run-*/
+*.parquet
+*.iq
+*.sigmf-data
+*.sigmf-meta
+!examples/**/*.sigmf-data
+!examples/**/*.sigmf-meta
+
+# Python
 __pycache__/
 *.py[cod]
+.pytest_cache/
+
+# OS and editor scratch files
+.DS_Store
+*.swp
+*.swo
+*~

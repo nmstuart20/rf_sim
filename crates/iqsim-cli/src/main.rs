@@ -2,20 +2,23 @@
 //! Per the plan section "Interfaces" (CLI), this binary will expose scenario
 //! linting, capacity dry runs, execution, and verified replay.
 //! `sim lint`, `sim dry-run`, `sim run`, `sim replay`, `sim bundle` and `sim new` are
-//! implemented. `sim bundle` packs a run with the inputs it permits for replay on an
+//! implemented. `sim serve` provides a local map editor and operator console.
+//! `sim bundle` packs a run with the inputs it permits for replay on an
 //! air-gapped machine (`sim replay --bundle`).
 //! `sim receive framed|vita` are the reference consumers of the strict
 //! framed ZMQ and VITA-49 sinks, and `sim bridge gnuradio` adapts a framed stream to
 //! GNU Radio's ZMQ PULL Source (`docs/transport.md`).
 //!
 //! Dependencies: iqsim-runtime, iqsim-control, iqsim-hil, iqsim-scenario, iqsim-contracts,
-//! iqsim-io (reference consumers), iqsim-core (reported-time formatting), and
+//! iqsim-io (reference consumers), iqsim-core (reported-time formatting),
+//! iqsim-terrain and iqsim-geo (local relief), and
 //! iqsim-render-cuda with the `cuda` feature (off by default).
 
 #![forbid(unsafe_code)]
 
 mod backend;
 mod hil;
+mod serve;
 
 use std::env;
 use std::ffi::OsString;
@@ -25,6 +28,10 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage: sim <COMMAND>
 
 Commands:
+  serve [--port <PORT>] [--out <DIR>]    Offline map editor on 127.0.0.1 (port 8080)
+    [--terrain <DIR>] [--library <DIR>]  Local elevation tiles and starter library
+    [--backend <B>] [--threads <N>]      Auto offers usable GPUs and CPU in the browser
+    [--partition <P>] [--finalize <F>]   Explicit devices pin the server to that list
   lint [--realtime|--offline] <FILE>     Validate a scenario file: errors, warnings and
                                          the output budget (pacing: the file's run_mode)
   dry-run [--realtime|--offline] <FILE>  Run behavior and geometry without rendering:
@@ -74,8 +81,8 @@ Commands:
 Options:
   -h, --help       Print help
   -V, --version    Print version
-  --threads <N>    Render threads for run and replay (output does not depend on it)
-  --backend <B>    Render devices for run, replay and bench: auto (default; every CUDA
+  --threads <N>    Render threads for run, serve and replay (output does not depend on it)
+  --backend <B>    Render devices for run, serve, replay and bench: auto (default; every CUDA
                    device that loads when built with cuda, else the CPU, logged), or a
                    comma-separated list of cpu, cuda (device 0) and cuda:N (fail if one
                    is unavailable). Output does not depend on it.
@@ -121,6 +128,48 @@ fn plural(n: usize, what: &str) -> String {
 
 /// `sim lint [--realtime|--offline] <FILE>`: diagnostics go to stderr as
 /// `file:line:col: error: ...` (or `warning:`) with a `help:` line; errors fail.
+fn lint_source(
+    source: &str,
+    shown: &str,
+    base: &std::path::Path,
+    pacing: Option<bool>,
+) -> (usize, usize, String) {
+    let iqsim_scenario::Load { sources, result } = iqsim_scenario::load(
+        source,
+        shown,
+        base,
+        &iqsim_scenario::LibrarySearch::Scenario,
+    );
+    let diagnostics = match result {
+        Ok(loaded) => {
+            let realtime = pacing.unwrap_or_else(|| iqsim_scenario::is_realtime(&loaded.scenario));
+            let mut all = loaded.warnings;
+            match iqsim_runtime::dry_run::lint_advisories(
+                &loaded.scenario,
+                base,
+                source.len(),
+                realtime,
+            ) {
+                Ok(advisories) => all.extend(advisories),
+                Err(e) => {
+                    return (1, 0, format!("{shown}: error: {e}\n"));
+                }
+            }
+            // In file order: the scenario's spans come first, then each library file.
+            all.sort_by_key(|d| {
+                d.span
+                    .as_ref()
+                    .map_or((usize::MAX, 0), |s| (s.start, s.end))
+            });
+            all
+        }
+        Err(diagnostics) => diagnostics,
+    };
+    let text = diagnostics.iter().map(|d| sources.render(d)).collect();
+    let (errors, warnings) = counts(&diagnostics);
+    (errors, warnings, text)
+}
+
 fn lint(mut args: Vec<OsString>) -> ExitCode {
     let pacing = match take_pacing(&mut args) {
         Ok(p) => p,
@@ -146,42 +195,8 @@ fn lint(mut args: Vec<OsString>) -> ExitCode {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(std::path::Path::new("."));
-    let iqsim_scenario::Load { sources, result } = iqsim_scenario::load(
-        &source,
-        &shown,
-        base,
-        &iqsim_scenario::LibrarySearch::Scenario,
-    );
-    let diagnostics = match result {
-        Ok(loaded) => {
-            let realtime = pacing.unwrap_or_else(|| iqsim_scenario::is_realtime(&loaded.scenario));
-            let mut all = loaded.warnings;
-            match iqsim_runtime::dry_run::lint_advisories(
-                &loaded.scenario,
-                base,
-                source.len(),
-                realtime,
-            ) {
-                Ok(advisories) => all.extend(advisories),
-                Err(e) => {
-                    eprintln!("{shown}: error: {e}");
-                    return ExitCode::FAILURE;
-                }
-            }
-            // In file order: the scenario's spans come first, then each library file.
-            all.sort_by_key(|d| {
-                d.span
-                    .as_ref()
-                    .map_or((usize::MAX, 0), |s| (s.start, s.end))
-            });
-            all
-        }
-        Err(diagnostics) => diagnostics,
-    };
-    for diagnostic in &diagnostics {
-        eprint!("{}", sources.render(diagnostic));
-    }
-    let (errors, warnings) = counts(&diagnostics);
+    let (errors, warnings, text) = lint_source(&source, &shown, base, pacing);
+    eprint!("{text}");
     if errors > 0 {
         eprintln!(
             "{shown}: {}, {}",
@@ -264,10 +279,10 @@ fn dry_run(mut args: Vec<OsString>) -> ExitCode {
 fn take_run_options(
     args: &mut Vec<OsString>,
     command: &str,
-) -> Result<iqsim_runtime::RunOptions, ExitCode> {
+) -> Result<(iqsim_runtime::RunOptions, String), ExitCode> {
     let mut options = take_threads(args).map_err(|e| usage_error(&format!("{command}: {e}")))?;
     match backend::take_backend(args, &mut options) {
-        Ok(()) => Ok(options),
+        Ok(choice) => Ok((options, choice)),
         Err(backend::Refusal::Usage(e)) => Err(usage_error(&format!("{command}: {e}"))),
         Err(backend::Refusal::Unavailable(e)) => {
             eprintln!("sim {command}: error: {e}");
@@ -320,7 +335,7 @@ fn take_number(
 /// `sim bench`: device throughput, transfer rates, margins and sink delivery.
 fn bench(mut args: Vec<OsString>) -> ExitCode {
     use iqsim_runtime::bench::{BenchConfig, bench_devices, cpu_device, device_json, summary};
-    let options = match take_run_options(&mut args, "bench") {
+    let (options, _) = match take_run_options(&mut args, "bench") {
         Ok(o) => o,
         Err(code) => return code,
     };
@@ -453,7 +468,7 @@ enum Pacing {
 
 /// Record a scenario using the selected pacer.
 fn run(mut args: Vec<OsString>) -> ExitCode {
-    let options = match take_run_options(&mut args, "run") {
+    let (options, _) = match take_run_options(&mut args, "run") {
         Ok(o) => o,
         Err(code) => return code,
     };
@@ -590,7 +605,7 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
 
 /// `sim replay <MANIFEST> [--library-bundle <DIR>]` or `sim replay --bundle <DIR>`.
 fn replay(mut args: Vec<OsString>) -> ExitCode {
-    let options = match take_run_options(&mut args, "replay") {
+    let (options, _) = match take_run_options(&mut args, "replay") {
         Ok(o) => o,
         Err(code) => return code,
     };
@@ -1143,6 +1158,7 @@ fn main() -> ExitCode {
                 );
             }
         }
+        [command, rest @ ..] if command == "serve" => return serve::serve(rest),
         [command, rest @ ..] if command == "lint" => return lint(rest.to_vec()),
         [command, rest @ ..] if command == "dry-run" => return dry_run(rest.to_vec()),
         [command, rest @ ..] if command == "run" => return run(rest.to_vec()),

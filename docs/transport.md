@@ -212,3 +212,20 @@ Operator power settings accept 0 to 1,000,000 W and turn bank magnitudes accept 
 Omit `noise_rate_hz` for a CW jammer. Added sources radiate from an existing platform origin. Each name remains reserved through the end of the run. Operator PUB sends full `telemetry` messages. On a sequence gap, query `status` and resume from the returned `snapshot.sequence`. PUB is best effort and a final message can be lost.
 
 Keep `run/events.jsonl` beside `run/manifest.json`. Replay with `sim replay capture/run/manifest.json` verifies the journal, inputs, output samples, canonical truth and exports without opening operator or IQ network endpoints.
+
+## Browser control
+
+`sim serve` provides [the offline editor](quickstart.md#offline-map-editor) on IPv4 loopback. Use the printed host and port. The server rejects foreign browser origins, requires an exact origin for WebSocket upgrades and accepts POST bodies as `application/json`. There is no authentication between users of the local machine.
+
+| Request | Result |
+| --- | --- |
+| GET `/api/config` | Editable reference draft, platform templates with mounts, emitter defaults and airframe geometry, antenna patterns, emitter presets and receiver profiles, optional map center and ordered `renderers` with `id` and `label`. First is the default. |
+| POST `/api/relief` | Send south, north, west, east in degrees and width, height in pixels (1–900). Receive one shade byte per pixel, north row first. Zero marks gaps. |
+| POST `/api/edit/save` | Send the draft from config with edits, up to 1 MiB. Get revision id, file path, validated TOML and warnings. |
+| POST `/api/edit/dry-run` | Save the draft and return the CLI text report and its failure flag. |
+| POST `/api/edit/prepare` | Save the draft and prepare a controlled run. Optional top-level `backend` selects one advertised renderer id for this run only. The response includes `renderer` and the run id. Send Start to that id. |
+| GET `/api/run` | Null before preparation. Otherwise the current id, selected `renderer` and completion flag. Success adds the manifest path and its `backend` record with device assignments or fallback. Failure adds `error`. |
+| POST `/api/runs/{id}/control` | One v1 request and one reply |
+| WS `/api/runs/{id}/ws` | Bidirectional v1 text frames with interleaved best-effort operator telemetry |
+
+Both transports accept the [same commands and status queries](#operator-control) up to 65,536 bytes. Keep the session and request id when retrying. A reply timeout (30 seconds) can leave the outcome unknown. Query status with that command id. WebSocket writes time out after two seconds. Reconnect and use status on a gap. The latest run's final snapshot and acknowledgements remain available over HTTP until the next run or server exit. Operator data is privileged. Raw spectrum previews on the separate native PUB endpoint are best effort.

@@ -8,6 +8,59 @@ This page goes from a fresh install to a verified replay and a live strict strea
 sim --version          # sim 0.1.0
 ```
 
+## Offline map editor
+
+Start the editor and open the printed address in a local browser.
+
+```sh
+sim serve --out ~/iqsim/editor
+```
+
+The default address is `http://127.0.0.1:8080/`. Use `--port 0` for an available port. Over SSH, forward the same port on both ends, for example `ssh -L 8080:127.0.0.1:8080 host`, and open the numeric address above. Use a trusted host. Local users can control the run.
+
+1. Choose **Mode A/C** for the reference scenario. The eight platforms include three aircraft, four SSRs and the receiver. Choose **Fit all** after moving the map. Select an aircraft to edit its position, maneuver sequence or transponder. **Run settings** includes duration, seed and pacing.
+2. Choose **Save TOML** to lint and save a revision. **Report** shows the path and diagnostics. **TOML** shows the saved source. The three reference transponders intentionally use isotropic antennas at the platform origins. Their warnings are expected.
+3. Choose **Dry run**. Expand the panel with ↕ to inspect the link and budget tables. Choose a **Render backend** and **Start run** to record the current draft. Each action saves a fresh revision. The default 1.2 s scenario records about 96 MB of IQ. Real-time pacing requires sufficient host capacity.
+4. Watch **Operator telemetry** for commit time, command delay, delivered blocks, per-channel render progress and underruns. Expand the snapshot for entity values and links. **Stop** drains committed output. Wait for **Finished** and the manifest path before replay. For example, after the three actions above in a fresh directory, run `sim replay ~/iqsim/editor/scenario-000003/output/run/manifest.json`.
+
+To build a variant from scratch, choose **New**, then **Place** and click the map. Set a receiver profile such as `dual_1030_1090` on one platform. Place another and choose the emitter preset `ssr_terminal` to attach an SSR and its site template. Place an aircraft, set its altitude to `FL120`, and choose `generic_transport` for a built-in transponder. Select **route** under **Motion**, click waypoints and choose **Finish**. Drag markers to reposition them or expand a waypoint to edit its altitude. The map connects authored waypoints with straight lines. Dry run evaluates the actual flight.
+
+For hillshade, supply a local DTED directory at launch. **Terrain** centers the view on the first tile. The same directory becomes the saved scenario's terrain source. Without tiles the display uses a coordinate grid and the simulation uses smooth Earth.
+
+```sh
+sim serve --terrain /data/dted --library ~/iqsim/library --out ~/iqsim/editor
+```
+
+`--library` is repeatable and follows the search order of `sim new`. Drafts persist in the browser for the same address. **New** and **Mode A/C** replace that draft. Keep saved revisions for replay. The editor uses the starter SigMF sink and accepts one active run. See [browser control](transport.md#browser-control) for the local API.
+
+### Antennas and mounts
+
+Select a platform and open **Antennas & mounts** in **Platform details**. To move the reference aircraft `ac1` transponder to the roof, choose the `generic_transport` platform template first. This adds the airframe and its two blades while keeping the existing `ac1_xpdr` settings. In **Assignments**, choose `top_blade` for that emitter. Choose **Apply changes**, then **Dry run** or **Save TOML**. On a new transport the template supplies the transponder and assigns it to `bottom_blade` by default.
+
+- Use **Add mount** to create another position. Choose a unique name, a placement preset and an antenna pattern. A new mount starts with the built-in isotropic pattern. Assign it explicitly to the desired equipment. Each receiver uses one mount for all its channels. The SSR sum and control patterns share a mount.
+- Position is relative to the platform origin in meters. Positive X points forward, Y right and Z down. To put the reference receiver 15 m above the site, select its `mast` and set Z to `-15`. Yaw, pitch and roll are in degrees. The default blade points down and rolling it 180° points it up.
+- The three views show the platform body frame. The orange arrow projects the antenna +Z axis before any scan. It disappears when viewed along that axis. The views scale independently. They show the template's fuselage and plates when present. Presets are starting coordinates, with example dimensions where geometry is absent. Check the offsets for your platform. The preview does not compute gain or blockage.
+- **Reset to template** clears geometry and antenna overrides on an inherited mount. Reassign equipment before removing a custom mount. **Cancel** leaves the draft unchanged. Apply updates the browser draft. Saving or starting a run creates a new revision.
+
+### GPU rendering in the editor
+
+On a CUDA host use the installed `sim-cuda serve` or launch from the checkout with
+
+```sh
+cargo run --release --locked -p iqsim-cli --features cuda -- serve
+```
+
+**Auto** opens all usable GPUs on the server. Use **Render backend** to select a single GPU or the CPU for the next run. Automatic placement prefers whole channels and can leave some GPUs idle. After a run, **Operator telemetry** shows which devices rendered each stream. If no GPU can open, Auto uses the CPU and reports the reason. The standard `sim` build is CPU-only.
+
+To restrict every run to specific devices, set `--backend` at launch. An unavailable explicit device fails startup. Use `sim-cuda backend` to see the ordinals. For example, choose one of these commands.
+
+```sh
+sim-cuda serve --backend cuda:0
+sim-cuda serve --backend cuda:0,cuda:1 --partition split --finalize owner
+```
+
+The second command splits every channel over both GPUs. The server also accepts the same `--threads`, `--partition` and `--finalize` options as `sim run`. Dry run still surveys geometry without rendering. For replay use the same build, for example `sim-cuda replay <manifest> --backend cpu`.
+
 ## 1. A first scenario
 
 Scenario templates come with the starter library:

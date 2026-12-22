@@ -1,5 +1,5 @@
 //! `--backend` and `sim backend` (contracts §23.4). With the `cuda` feature the
-//! default is `auto`: CUDA device 0 when a driver and device are found, otherwise the
+//! default is `auto`: every usable CUDA device, otherwise the
 //! CPU backend, logged on stderr and recorded in the manifest. Without it, only `cpu`
 //! (and `auto`, which is then the CPU) exist.
 
@@ -38,8 +38,8 @@ fn take_value(
 }
 
 /// Takes `--backend <B>`, `--partition <P>` and `--finalize <F>` out of `args` and
-/// sets `options.backend` (logging the devices or a fallback).
-pub fn take_backend(args: &mut Vec<OsString>, options: &mut RunOptions) -> Result<(), Refusal> {
+/// sets `options.backend` (logging the devices or a fallback). Return the requested selector.
+pub fn take_backend(args: &mut Vec<OsString>, options: &mut RunOptions) -> Result<String, Refusal> {
     let choice = take_value(
         args,
         "--backend",
@@ -55,8 +55,9 @@ pub fn take_backend(args: &mut Vec<OsString>, options: &mut RunOptions) -> Resul
         .unwrap_or("owner")
         .parse()
         .map_err(Refusal::Usage)?;
-    options.backend = select(choice.as_deref().unwrap_or("auto"), partition, finalize)?;
-    Ok(())
+    let choice = choice.unwrap_or_else(|| "auto".into());
+    options.backend = select(&choice, partition, finalize)?;
+    Ok(choice)
 }
 
 #[cfg(feature = "cuda")]

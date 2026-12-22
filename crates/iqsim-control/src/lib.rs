@@ -7,6 +7,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod web;
+
 use iqsim_contracts::control::{
     CommandHandler, ControlService, Envelope, Message, Snapshot, VERSION,
 };

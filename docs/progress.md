@@ -2,12 +2,12 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 27, 2026-12-21)
+## Current state (after prompt 28, 2026-12-21)
 
-- **End to end:** `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
+- **End to end:** `sim serve` (including CUDA builds), `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
 - **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 17, manifest schema 3, truth schema 5, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source, 6 relay noise, 7 DVB payload.
 - **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The 4× T1000 target host has not been available. All target-host measurements are still to do.
-- **Next:** prompt 28 (map-based editor). Plan first and wait for approval. The user confirmed that the T1000 host is unavailable for prompt 27. Prompt 24 passed a B205mini USB 3 smoke test with EPEL UHD 4.6.0.0. Prompt 23 (propagation, 23a–23l) is complete with the permitted ITM deferral. See the [requirements mapping](history/prompt-23l.md#original-prompt-23-coverage).
+- **Next:** prompt 29 (atmospheric propagation). Propose design and validation changes and wait for approval. The user confirmed that the T1000 host is unavailable for prompt 27. Prompt 24 passed a B205mini USB 3 smoke test with EPEL UHD 4.6.0.0. Prompt 23 (propagation, 23a–23l) is complete with the permitted ITM deferral. See the [requirements mapping](history/prompt-23l.md#original-prompt-23-coverage).
 
 ## Prompt summaries
 
@@ -99,6 +99,12 @@ Each item says what exists and where, then the deviations or decisions that stil
   The MIT sgp4 2.4.0 source in `third_party/sgp4` supplies the verified near-Earth and deep-space models. Local edits ensure explicit libm, safe parsing and exact TLE fractions. One new package, zero new transitives. OMM reuses serde_json (MIT OR Apache-2.0).
   `sim bench` now measures 64 sampled paths. RTX 3060 and GTX 1660 SUPER achieved 529 and 255 million path-samples/s. Both replay both examples exactly. [Four-T1000 comparison](performance.md#satellite-workload-prompt-27) remains pending. No internal graph or golden changes.
 
+- **28, offline map editor** ([history](history/prompt-28.md)). [`sim serve`](quickstart.md#offline-map-editor) edits and runs the Mode A/C reference with local hillshade, forms, routes, lint and dry run. HTTP and WebSocket share v1 command handling (§31). Reference IQ goldens and replay passed.
+  [Mount editor](history/prompt-28.md#antenna-mount-editor) adds placement presets, body-frame previews, library patterns and assignment of template or explicit emitters and receivers using existing §15 and §20 fields.
+  [GPU follow-up](history/prompt-28.md#gpu-rendering-follow-up): `sim-cuda serve` offers automatic placement, GPU selection and CPU. Explicit device lists pin the server. Successful run status includes manifest backend diagnostics.
+  New CLI edges to terrain and geo provide verified elevation and zero geoid. Embedded reference TOML and scenario schema join the source fingerprint. No version bumps.
+  Axum and Tokio (MIT) handle HTTP, framing and asynchronous I/O in place of custom protocol code. Tungstenite (MIT OR Apache-2.0) tests the wire protocol. Together 40 additional locked packages. CLI reuses TOML and Serde (MIT OR Apache-2.0) and libm (MIT) for safe serialization, decoding and deterministic terrain math with no further packages.
+
 ## Decisions in force
 
 Cross-cutting choices that later work could easily break. The contracts hold the details.
@@ -166,6 +172,7 @@ Questions that need a decision from the user or a later prompt. Each item names 
 
 Declared approximations and gaps that are not bugs. Fix one only when a prompt asks for it.
 
+- **Editor (§31)** uses trusted IPv4 loopback, one active run at a time and SigMF recording. Keep each saved revision and its inputs for replay. The current draft lives in browser storage. The editor does not import arbitrary TOML.
 - **Satellite (§30):** fixed TEME alignment with UTC approximating UT1. Relay inputs are explicitly named immutable continuous sources. CPU uplink rendering and nonlinear processing require separate capacity measurements. Strong compression can alias. DVB-S2 uses periodic short QPSK frames with random payload and no FEC.
 - **HIL TX:** X410 host limits are planning estimates. Physical multi-radio timing, X410 throughput, DUT power and second-SDR reply capture remain unverified. The example calibration is synthetic (24).
 - **Rates and ranges:** `SampleRate` ≤ 1 GS/s; seeds ≤ 2⁶³−1 (TOML); no polar UPS; geoid grids are held in memory as u16 (EGM2008 1′ is 466 MB).
