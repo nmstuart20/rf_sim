@@ -168,7 +168,7 @@ fn bench_writes_a_report_with_cpu_throughput_and_margins() {
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     let cpu = &report["devices"][0];
     assert_eq!(cpu["id"], "cpu");
-    assert_eq!(cpu["render"].as_array().unwrap().len(), 2);
+    assert_eq!(cpu["render"].as_array().unwrap().len(), 3);
     assert!(cpu["render"][0]["path_samples_per_s"].as_f64().unwrap() > 0.0);
     assert_eq!(cpu["margins"][0]["rate_sps"], 10_000_000);
     assert_eq!(cpu["margins"][1]["rate_sps"], 100_000_000);
@@ -469,7 +469,15 @@ fn expanded_waveforms_replay_on_each_device() {
     let info = sim(&["backend", "--json"], &[]);
     assert!(info.status.success());
     let info: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
-    for name in ["multitone", "mode_s", "dme", "radar", "modulation"] {
+    for name in [
+        "multitone",
+        "mode_s",
+        "dme",
+        "radar",
+        "modulation",
+        "dvb_s2",
+        "satellite",
+    ] {
         let file =
             Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../examples/{name}.toml"));
         let out = temp(name);

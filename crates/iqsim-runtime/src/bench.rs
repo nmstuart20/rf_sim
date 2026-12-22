@@ -1,5 +1,5 @@
 //! `sim bench` (contracts §24.5): render throughput of every device on synthetic dense
-//! and sparse work, host↔device transfer rates, the real-time margin they give at the
+//! and sparse work, all-continuous satellite carriers, host↔device transfer rates, the real-time margin they give at the
 //! reference and target rates, and the software sinks' delivery
 //! ([`iqsim_io::bench`]). Wall-clock measurements: never part of a run, a manifest or
 //! a hash.
@@ -50,7 +50,7 @@ impl Default for BenchConfig {
 /// One device and workload.
 #[derive(Clone, Debug)]
 pub struct RenderResult {
-    /// `dense` or `sparse`.
+    /// `dense`, `sparse` or `satellite`.
     pub workload: &'static str,
     /// Paths per block.
     pub paths: usize,
@@ -110,7 +110,7 @@ fn measure(
         || config.sparse_paths == 0
         || config.sparse_paths > u32::MAX as usize / 4
         || config.dense_paths > u32::MAX as usize
-        || (config.dense_paths / 8) as u64 * (config.block_len + 8) > u64::from(u32::MAX)
+        || config.dense_paths as u64 * (config.block_len + 8) > u64::from(u32::MAX)
         || config.rates.iter().any(|(_, r)| *r == 0)
     {
         return Err("invalid benchmark dimensions, repeat count or rate".into());
@@ -133,6 +133,7 @@ fn measure(
     for (kind, paths) in [
         (Workload::Dense, config.dense_paths),
         (Workload::Sparse, config.sparse_paths),
+        (Workload::Satellite, config.dense_paths),
     ] {
         let work = work_list(kind, config.block_len, paths, 21);
         let reference = cpu.render_raw(&work).map_err(|e| e.to_string())?;
@@ -338,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cpu_device_reports_both_workloads_and_margins() {
+    fn a_cpu_device_reports_all_workloads_and_margins() {
         let config = BenchConfig {
             block_len: 2000,
             dense_paths: 4,
@@ -349,7 +350,8 @@ mod tests {
         let r = bench_device(&CpuDevice::new(CpuBackend::new(2)), &config).unwrap();
         assert_eq!(r.kind, "cpu");
         assert!(r.transfer.is_none());
-        assert_eq!(r.render.len(), 2);
+        assert_eq!(r.render.len(), 3);
+        assert_eq!(r.render[2].workload, "satellite");
         assert!(r.render.iter().all(|w| w.path_samples_per_s > 0.0));
         let j = device_json(&r, &config);
         assert_eq!(j["margins"].as_array().unwrap().len(), 2);

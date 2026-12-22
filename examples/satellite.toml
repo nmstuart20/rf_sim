@@ -1,0 +1,83 @@
+schema_version = 1
+epoch = 2000-06-27T18:50:19.733568Z
+seed = 27
+run_mode = "offline"
+
+[metadata]
+name = "satellite"
+description = "Synthetic bent pipe on the Vanguard verification orbit, with two uplink tones."
+
+[render]
+duration = "11 ms"
+block = "1 ms"
+
+[[platforms]]
+name = "spacecraft"
+trajectory = { kind = "sgp4", tle = "satellite/vanguard.tle" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[platforms]]
+name = "ground"
+position = { lat = "0°00'00.0\"N", lon = "149°55'00.0\"E", alt = "5 m MSL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[platforms]]
+name = "site"
+position = { lat = "0°00'00.0\"N", lon = "150°00'00.0\"E", alt = "10 m MSL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[emitters]]
+name = "downlink"
+platform = "spacecraft"
+mount = "origin"
+frequency = "1200 MHz"
+power = "50 dBm"
+behavior = "always_on"
+waveform = "relay"
+[emitters.relay]
+inputs = ["uplink", "interferer"]
+center_frequency = "1500 MHz"
+sample_rate = "1 MS/s"
+bandwidth = "100 kHz"
+saturation_input = "-92 dBm"
+noise_figure = "2 dB"
+phase_shift = "20 deg"
+
+[[emitters]]
+name = "uplink"
+platform = "ground"
+mount = "origin"
+frequency = "1500 MHz"
+power = "60 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[emitters]]
+name = "interferer"
+platform = "ground"
+mount = "origin"
+frequency = "1500.020 MHz"
+power = "54 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[antenna_ports]]
+name = "port"
+platform = "site"
+mount = "origin"
+center_frequency = "1200 MHz"
+sample_rate = "1 MS/s"
+bandwidth = "800 kHz"
+full_scale = "-95 dBm"
+sinks = ["recording"]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"
+resources = ["disk"]
+format = "cf32_le"
+
+[[resources]]
+name = "disk"
+kind = "disk"
+capacity = "400 MB/s"

@@ -378,8 +378,7 @@ pub struct Library {
 pub struct Platform {
     /// Unique entity name.
     pub name: Ident,
-    /// Initial position (required, except for `track` trajectories, which start at
-    /// their first point).
+    /// Initial position (required, except for track and SGP4 trajectories).
     pub position: Option<Position>,
     /// Motion model (default `static`).
     #[serde(default)]
@@ -400,6 +399,12 @@ pub struct Trajectory {
     /// The trajectory kind (default `static`).
     #[serde(default)]
     pub kind: TrajectoryKind,
+    /// One two-line element set file for SGP4.
+    #[schemars(with = "Option<String>")]
+    pub tle: Option<Spanned<String>>,
+    /// One OMM JSON object file for SGP4.
+    #[schemars(with = "Option<String>")]
+    pub omm: Option<Spanned<String>>,
     /// Truth time of the initial state (maneuvers, route, ground; default 0 s).
     #[schemars(with = "Option<Duration>")]
     pub start: Option<Spanned<Duration>>,
@@ -451,6 +456,8 @@ pub enum TrajectoryKind {
     Maneuvers,
     /// A waypoint route.
     Route,
+    /// Earth orbit from a TLE or OMM file.
+    Sgp4,
     /// A recorded track, smoothed to C2.
     Track,
     /// A ground vehicle, clamped to the ground (the `[terrain]` surface, or the
@@ -842,13 +849,17 @@ pub struct Emitter {
     /// `ssr_interrogator` (with [`Self::ssr_interrogator`]) or `mode_ac_transponder`
     /// (with [`Self::mode_ac_transponder`]).
     pub behavior: LibraryRef,
-    /// Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.
+    /// Always-on emitters accept cw, multitone, am, fm, psk, qam, dvb_s2, relay, sdr_rx or iq_file.
     /// Periodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,
     /// mode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.
     pub waveform: LibraryRef,
     /// The recording an `iq_file` waveform plays (required exactly when
     /// `waveform = "iq_file"`).
     pub iq_file: Option<IqFileSpec>,
+    /// Bent-pipe translation from the named uplink emitters.
+    pub relay: Option<RelaySpec>,
+    /// Short-frame QPSK carrier.
+    pub dvb_s2: Option<DvbSpec>,
     /// Native periodic waveform settings, required for `multitone` only.
     pub multitone: Option<MultitoneSpec>,
     /// Sinusoidal modulation for am and fm.
@@ -925,6 +936,8 @@ impl Emitter {
                 "fm",
                 "psk",
                 "qam",
+                "relay",
+                "dvb_s2",
             ],
             "periodic" => &["pulse", "adsb", "dme", "radar"],
             "responder" => &["pulse", "mode_s_reply", "dme"],
@@ -937,6 +950,13 @@ impl Emitter {
     /// Validate the symbol and tone bandwidths and bounded period lengths.
     pub fn check_modulation(&self) -> Result<(), &'static str> {
         let kind = self.waveform.as_str();
+        if (kind == "relay") != self.relay.is_some() || (kind == "dvb_s2") != self.dvb_s2.is_some()
+        {
+            return Err("supply relay or dvb_s2 settings exactly for the matching waveform");
+        }
+        if let Some(d) = &self.dvb_s2 {
+            d.period()?;
+        }
         if matches!(kind, "am" | "fm") != self.analog.is_some()
             || matches!(kind, "psk" | "qam") != self.digital.is_some()
         {
@@ -1933,4 +1953,130 @@ pub enum Injection {
     Low,
     /// LO above RF (spectral inversion).
     High,
+}
+
+/// Bent-pipe receive channel. The surrounding emitter sets output frequency and saturation power.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RelaySpec {
+    /// Explicit incident signals, including interferers.
+    pub inputs: Vec<Ident>,
+    /// Onboard receive tuning.
+    pub center_frequency: Frequency,
+    /// Internal sample rate, at least eight times the passband.
+    pub sample_rate: SampleRate,
+    /// Full receive passband width. The stopband is twice as wide.
+    pub bandwidth: Frequency,
+    /// Input power at peak AM/AM output.
+    pub saturation_input: Power,
+    /// Thermal noise figure at 290 K. Omit to disable onboard noise.
+    pub noise_figure: Option<Gain>,
+    /// Asymptotic phase shift of the Saleh amplifier, default zero.
+    pub phase_shift: Option<Angle>,
+}
+
+impl Scenario {
+    /// Stable topological order of the relay subgraph, or offending emitter and reason.
+    pub fn relay_order(&self) -> Result<Vec<usize>, (usize, String)> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let names: BTreeMap<_, _> = self
+            .emitters
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.name.as_str(), i))
+            .collect();
+        let mut pending = BTreeMap::new();
+        for (i, e) in self.emitters.iter().enumerate() {
+            let Some(r) = &e.relay else { continue };
+            let err = |msg: &str| (i, format!("relay {}: {msg}", e.name.as_str()));
+            let rate = r.sample_rate.get();
+            let bw = r.bandwidth.as_micro_hz();
+            if bw < 2
+                || i128::from(bw) * 8 * i128::from(rate.den()) > i128::from(rate.num()) * 1_000_000
+                || r.center_frequency.as_micro_hz() <= 0
+                || r.saturation_input.watts() <= 0.
+                || r.noise_figure
+                    .is_some_and(|g| !(0.0..=100.).contains(&g.db()))
+            {
+                return Err(err(
+                    "use positive center, saturation power and bandwidth, sample_rate ≥ 8 × bandwidth and 0…100 dB noise figure",
+                ));
+            }
+            let mut inputs = BTreeSet::new();
+            for input in &r.inputs {
+                let Some(&index) = names.get(input.as_str()) else {
+                    return Err(err(&format!("unknown input {}", input.as_str())));
+                };
+                let src = &self.emitters[index];
+                if src.behavior.as_str() != "always_on"
+                    || src.sdr_rx.is_some()
+                    || !inputs.insert(index)
+                {
+                    return Err(err(
+                        "list distinct always_on inputs without live SDR capture",
+                    ));
+                }
+            }
+            if inputs.is_empty() {
+                return Err(err("list at least one uplink input"));
+            }
+            pending.insert(i, inputs);
+        }
+        let mut order = Vec::new();
+        while let Some((&first, _)) = pending.first_key_value() {
+            let Some((&ready, _)) = pending
+                .iter()
+                .find(|(_, deps)| deps.iter().all(|j| !pending.contains_key(j)))
+            else {
+                return Err((
+                    first,
+                    "relay inputs form a cycle. Remove the feedback edge".into(),
+                ));
+            };
+            pending.remove(&ready);
+            order.push(ready);
+        }
+        Ok(order)
+    }
+}
+
+/// DVB-S2 PL framing, short QPSK frames and a seeded periodic random payload.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DvbSpec {
+    /// Symbol rate in symbols per second, written as a sample rate.
+    pub symbol_rate: SampleRate,
+    /// Native interpolation factor.
+    pub samples_per_symbol: u32,
+    /// Root-raised-cosine excess bandwidth, 0.20, 0.25 or 0.35.
+    pub rolloff: f64,
+    /// Insert pilot blocks.
+    pub pilots: bool,
+    /// Number of distinct frames in the repeated period.
+    pub frames: u32,
+    /// First header symbol, default epoch.
+    pub start: Option<Duration>,
+}
+
+impl DvbSpec {
+    /// Validated length of the full native period.
+    pub fn period(&self) -> Result<u32, &'static str> {
+        let count = if self.pilots { 8370_u32 } else { 8190 };
+        let n = count
+            .checked_mul(self.frames)
+            .and_then(|n| n.checked_mul(self.samples_per_symbol));
+        let r = self.symbol_rate.get();
+        if !(3..=1024).contains(&self.samples_per_symbol)
+            || ![0.20, 0.25, 0.35].contains(&self.rolloff)
+            || self.start.is_some_and(|t| t.get().as_ps() < 0)
+            || u128::from(r.num()) * u128::from(self.samples_per_symbol)
+                > 1_000_000_000 * u128::from(r.den())
+        {
+            return Err(
+                "use 3…1024 samples per symbol, ≤1 GS/s native, rolloff 0.20, 0.25 or 0.35 and nonnegative start",
+            );
+        }
+        n.filter(|x| (1..=1 << 20).contains(x))
+            .ok_or("use at least one DVB-S2 frame and ≤1048576 native samples per period")
+    }
 }

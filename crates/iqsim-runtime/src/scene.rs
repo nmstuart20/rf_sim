@@ -498,6 +498,17 @@ pub(crate) struct ResponseCache {
     kernels: Mutex<BTreeMap<ResampleKey, Arc<ResampleKernel>>>,
 }
 
+impl ResponseCache {
+    // Moving uplinks can produce a new Doppler key on every segment.
+    // The private relay cache is a memo only. Eviction never affects IQ.
+    pub(crate) fn trim_relay_kernels(&self, limit: usize) {
+        let mut kernels = self.kernels.lock().unwrap();
+        if kernels.len() > limit {
+            kernels.clear();
+        }
+    }
+}
+
 /// Builds work lists for one target of a [`Scene`].
 pub struct SceneBuilder<'c> {
     response: TapResponse,

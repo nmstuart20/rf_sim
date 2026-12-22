@@ -52,7 +52,9 @@ type Key<'t> = Spanned<Cow<'t, str>>;
 pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
 
 /// The built-in waveforms. Any other plain name is a waveform preset.
-pub const BUILTIN_WAVEFORMS: [&str; 15] = [
+pub const BUILTIN_WAVEFORMS: [&str; 17] = [
+    "relay",
+    "dvb_s2",
     "am",
     "fm",
     "psk",
@@ -623,6 +625,13 @@ fn expand<'t>(root: &mut DeTable<'t>, cat: &mut Catalog<'t>) {
                         ("position", "the scenario places each platform"),
                     ],
                 );
+                if let Some(DeValue::Table(t)) = item.get("trajectory").map(Spanned::get_ref) {
+                    cat.forbid(
+                        LibraryKind::Platform,
+                        t,
+                        &[("tle", NO_FILES), ("omm", NO_FILES)],
+                    );
+                }
                 if let Some(DeValue::Table(af)) = item.get("airframe").map(Spanned::get_ref) {
                     cat.forbid(LibraryKind::Platform, af, &[("path", NO_FILES)]);
                 }
@@ -802,7 +811,9 @@ fn waveform_preset<'t>(et: &mut DeTable<'t>, cat: &mut Catalog<'t>) {
     let Some(item) = cat.get(LibraryKind::Waveform, &name, span.clone()) else {
         return;
     };
-    const FIELDS: [&str; 7] = [
+    const FIELDS: [&str; 9] = [
+        "relay",
+        "dvb_s2",
         "pulse",
         "multitone",
         "mode_s",

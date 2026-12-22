@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod continuous;
+pub mod dvb_s2;
 pub mod edge;
 pub mod mode_ac;
 pub mod mode_s;

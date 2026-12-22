@@ -158,6 +158,8 @@ pub enum AssetKind {
     LiveTimingRecord,
     /// Frequency-dependent electrical properties for ground reflection.
     GroundTable,
+    /// SGP4 orbital elements.
+    OrbitElements,
 }
 
 /// One external input and its content identity.

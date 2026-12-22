@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "tests/tools", "xtask"]
+exclude = ["third_party/sgp4"]
 
 [workspace.package]
 edition = "2024"
@@ -34,6 +35,7 @@ xtask = { path = "xtask" }
 sha2 = "0.10.9"
 hex = "0.4.3"
 libm = "0.2.16"
+sgp4 = { path = "third_party/sgp4", version = "=2.4.0", default-features = false, features = ["libm", "serde"] }
 serde = { version = "1.0.229", features = ["derive"] }
 toml = { version = "1.2.1", default-features = false, features = ["std", "serde", "parse"] }
 schemars = "1.2.3"

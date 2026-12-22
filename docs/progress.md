@@ -2,12 +2,12 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 26, 2026-12-21)
+## Current state (after prompt 27, 2026-12-21)
 
 - **End to end:** `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
-- **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 16, manifest schema 3, truth schema 5, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source.
+- **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 17, manifest schema 3, truth schema 5, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source, 6 relay noise, 7 DVB payload.
 - **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The 4× T1000 target host has not been available. All target-host measurements are still to do.
-- **Next:** prompt 27 (satellite). Plan first and wait for approval. Prompt 24 passed a B205mini USB 3 smoke test with EPEL UHD 4.6.0.0. Prompt 23 (propagation, 23a–23l) is complete with the permitted ITM deferral. See the [requirements mapping](history/prompt-23l.md#original-prompt-23-coverage).
+- **Next:** prompt 28 (map-based editor). Plan first and wait for approval. The user confirmed that the T1000 host is unavailable for prompt 27. Prompt 24 passed a B205mini USB 3 smoke test with EPEL UHD 4.6.0.0. Prompt 23 (propagation, 23a–23l) is complete with the permitted ITM deferral. See the [requirements mapping](history/prompt-23l.md#original-prompt-23-coverage).
 
 ## Prompt summaries
 
@@ -95,6 +95,10 @@ Each item says what exists and where, then the deviations or decisions that stil
   `LinkQuery::aircraft` supplies emission-time truth for DF17. DF4 and DME use link-level responders. Radar uses signed chips and the existing mount scan. All periodic modulation uses §5.7 with one shared native period per emitter.
   Independent IQ receivers in `iqsim-runtime/tests/waveforms.rs` and exact CPU/CUDA replays on both dev GPUs. No new dependencies, graph edges or goldens.
 
+- **27, satellite** ([history](history/prompt-27.md)). Resolver 17 adds TLE and OMM JSON SGP4 trajectories with verified orbit assets, [bent pipes](../examples/satellite.toml) and [DVB-S2 PL frames](../examples/dvb_s2.toml) (§30). Independent acquisition finds the header after a moving two-leg link at 5.22 ms.
+  The MIT sgp4 2.4.0 source in `third_party/sgp4` supplies the verified near-Earth and deep-space models. Local edits ensure explicit libm, safe parsing and exact TLE fractions. One new package, zero new transitives. OMM reuses serde_json (MIT OR Apache-2.0).
+  `sim bench` now measures 64 sampled paths. RTX 3060 and GTX 1660 SUPER achieved 529 and 255 million path-samples/s. Both replay both examples exactly. [Four-T1000 comparison](performance.md#satellite-workload-prompt-27) remains pending. No internal graph or golden changes.
+
 ## Decisions in force
 
 Cross-cutting choices that later work could easily break. The contracts hold the details.
@@ -162,6 +166,7 @@ Questions that need a decision from the user or a later prompt. Each item names 
 
 Declared approximations and gaps that are not bugs. Fix one only when a prompt asks for it.
 
+- **Satellite (§30):** fixed TEME alignment with UTC approximating UT1. Relay inputs are explicitly named immutable continuous sources. CPU uplink rendering and nonlinear processing require separate capacity measurements. Strong compression can alias. DVB-S2 uses periodic short QPSK frames with random payload and no FEC.
 - **HIL TX:** X410 host limits are planning estimates. Physical multi-radio timing, X410 throughput, DUT power and second-SDR reply capture remain unverified. The example calibration is synthetic (24).
 - **Rates and ranges:** `SampleRate` ≤ 1 GS/s; seeds ≤ 2⁶³−1 (TOML); no polar UPS; geoid grids are held in memory as u16 (EGM2008 1′ is 466 MB).
 - **Trajectories:** wind is constant and horizontal; ground vehicles cannot stop (derived attitude needs ≥ 0.1 m/s); tracks are inline only (no track file asset).

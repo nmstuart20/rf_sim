@@ -874,6 +874,27 @@ mod tests {
     }
 
     #[test]
+    fn relay_dependencies_are_immutable() {
+        let plan = plan("satellite.toml");
+        let mut p = live(&plan);
+        let ack = submit(
+            &mut p,
+            0,
+            Action::Disable {
+                target: "uplink".into(),
+            },
+        );
+        assert!(ack.rejection.is_some());
+        send(
+            &mut p,
+            0,
+            Action::Disable {
+                target: "downlink".into(),
+            },
+        );
+    }
+
+    #[test]
     fn max_time_change_is_pending_and_never_renders() {
         let plan = plan("minimal.toml");
         let cpu = CpuBackend::new(1);

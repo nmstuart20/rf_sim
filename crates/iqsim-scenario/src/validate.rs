@@ -1230,11 +1230,30 @@ impl Validator {
             TrajectoryKind::Maneuvers => "maneuvers",
             TrajectoryKind::Route => "route",
             TrajectoryKind::Track => "track",
+            TrajectoryKind::Sgp4 => "sgp4",
             TrajectoryKind::Ground => "ground",
         };
         let name_span = p.name.span();
         let track = kind == TrajectoryKind::Track;
-        match (&p.position, track) {
+        let orbit = kind == TrajectoryKind::Sgp4;
+        if (orbit
+            && (t.tle.is_some() == t.omm.is_some()
+                || t.tle
+                    .as_ref()
+                    .or(t.omm.as_ref())
+                    .is_some_and(|s| s.get_ref().is_empty())))
+            || (!orbit && (t.tle.is_some() || t.omm.is_some()))
+        {
+            self.error(
+                name_span.clone(),
+                format!("{user}: supply exactly one tle or omm file for sgp4 only"),
+            );
+        }
+        match (&p.position, track || orbit) {
+            (Some(_), true) if orbit => self.error(
+                name_span.clone(),
+                format!("{user}: remove position for sgp4"),
+            ),
             (None, false) => self.error(name_span.clone(), format!("{user} needs a position")),
             (Some(_), true) => self.error(
                 name_span.clone(),
@@ -1311,11 +1330,11 @@ impl Validator {
             limits.vertical_jerk.as_ref().map(Spanned::span),
             limits.climb_rate.as_ref().map(Spanned::span),
         ];
-        if !moving {
+        if !moving || orbit {
             for span in limit_spans.iter().flatten() {
                 self.error(
                     span.clone(),
-                    format!("{user}: a static trajectory has no limits"),
+                    format!("{user}: a {kind_name} trajectory has no limits"),
                 );
             }
         }
@@ -1329,7 +1348,7 @@ impl Validator {
             }
         };
         match kind {
-            TrajectoryKind::Static | TrajectoryKind::Track => {}
+            TrajectoryKind::Static | TrajectoryKind::Track | TrajectoryKind::Sgp4 => {}
             TrajectoryKind::Maneuvers => {
                 need(self, t.heading.is_some(), "heading");
                 need(self, t.speed.is_some(), "speed");
@@ -1837,6 +1856,9 @@ impl Validator {
                     "consumer_knowledge.survey_error must be from 0 m to 10 km".to_owned(),
                 );
             }
+        }
+        if let Err((index, msg)) = s.relay_order() {
+            self.error(s.emitters[index].waveform.span(), msg);
         }
         let mut behaviors: BTreeMap<&str, &str> = BTreeMap::new();
         for e in &s.emitters {

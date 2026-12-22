@@ -91,6 +91,8 @@ Put this table in the host's notes, filled in from `bench.json` (medians of thre
 | --- | --- | --- | --- | --- | --- | --- |
 | Dense path-samples/s | `devices[i].render[0].path_samples_per_s` | | | | | |
 | Dense, with download | `…render[0].path_samples_per_s_with_download` | | | | | |
+| Satellite path-samples/s | `…render[2].path_samples_per_s` | | | | | |
+| Satellite paths at 100 MS/s | `margins[1].render[2].max_paths` | | | | | |
 | Sparse path-samples/s (dense-equivalent) | `…render[1].path_samples_per_s` | | | | | |
 | H2D GB/s (one block of sums) | `devices[i].transfer.h2d_bytes_per_s` | – | | | | |
 | D2H GB/s | `devices[i].transfer.d2h_bytes_per_s` | – | | | | |
@@ -159,7 +161,7 @@ Then `sim-cuda dry-run --realtime scenario.toml` shows how the planner places ea
 ## 6. Reading the numbers
 
 - **Render margin** at a rate is `1 − rate × paths / measured`. 0.25 means a quarter of the device is idle. Below 0 it cannot keep up with that many paths, and the planner (which fills devices to 80 %) spreads the streams or splits a channel.
-- **Sparse versus dense.** Sparse blocks report dense-equivalent path-samples: block samples × paths, though most of each block is skipped. Use the dense figure for `path_rate`. Pulsed scenarios get the sparse figure's headroom on top.
+- **Sparse versus dense.** Sparse blocks report dense-equivalent path-samples: block samples × paths, though most of each block is skipped. Use the dense figure for `path_rate` for a mixed load. For sampled carriers use the satellite figure. Pulsed scenarios get the sparse figure's headroom on top.
 - **With download** includes copying the raw sums to the host: the cost of a partition or of host finalization. A whole channel finalized on its GPU pays only for its output.
 - **Transfers.** A 100 MS/s partition returns 1.6 GB/s and a 100 MS/s sc16 output 400 MB/s (contracts §24.4). `max_partition_channels` is how many 100 MS/s partitions one link carries. `max_finalize_channels` gives the reverse limit for uploads. These are synchronized copies between reusable buffers. Use the slower measured direction for a shared capacity setting. On a shared root, divide the concurrent figure among the cards.
 - **Memory.** A 4 GB T1000 keeps 256 MiB in reserve, then 15 % headroom. The planner charges concurrent partitions, IQ source windows, work-list data, overlapping receiver scratch and 16 B per resident sample. Check `devices.memory_error` and `devices.max_inflight_blocks` in the dry-run JSON (contracts §24.3).
@@ -184,3 +186,17 @@ The review rerun used the full-band Philox workloads. All four sinks had zero la
 | Preview | 404 | 2604 | +0.914 | 0 |
 
 A T1000 is expected near the GTX 1660 SUPER (both Turing, sm_75) but has fewer cores. Measure it rather than assume.
+
+## Satellite workload (prompt 27)
+
+`sim-cuda bench --no-sinks --block 100000 --repeats 10 --out bench.json` includes a `satellite` row on every device. Use the `workload` field to select it. All 64 paths run the six-tap Farrow kernel on independent, precomputed windows, with one window sample per output sample. Each work list includes about 51.2 MB of sample data. The timed render includes work-list upload. The second rate includes raw-sum download as well. Neither includes SGP4, relay CPU work, stage-1 window generation, receiver processing or sink delivery.
+
+| Development host, 2026-12-21 | Million path-samples/s | Including download | Equivalent paths at 100 MS/s |
+| --- | ---: | ---: | ---: |
+| CPU, 8 workers | 173.9 | 174.0 | 1.74 |
+| RTX 3060 | 529.1 | 523.3 | 5.29 |
+| GTX 1660 SUPER | 255.1 | 253.0 | 2.55 |
+
+These figures come from one release run. Device results matched the CPU raw sums before timing. Equivalent paths divide throughput by 10⁸ and assume linear scaling from 64 paths. The plan's 10–20 B per path-sample at 160 GB/s gives an 8–16 billion path-sample/s device-memory ceiling for a T1000. The upload alone would need 51.2 GB/s at 64 paths and 100 MS/s with this layout. Both development devices fell short of the plan's few dozen carriers per card. Increasing device memory bandwidth alone cannot remove host transfer costs.
+
+On the four-T1000 host, collect the median of three runs for each card, then use the concurrent measurement in §3 to quantify contention. Compare each rate and the concurrent sum with the plan. Record actual PCIe widths and link speeds. Measure the full scenario separately with the intended sources, receiver and sinks. The T1000 host was unavailable for prompt 27.

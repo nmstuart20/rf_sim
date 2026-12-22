@@ -124,6 +124,10 @@ pub enum StreamKind {
     ReceiverClock = 4,
     /// Gaussian injection, keyed by emitter and native sample index.
     InjectedNoise = 5,
+    /// Onboard thermal noise indexed by relay native sample.
+    RelayNoise = 6,
+    /// DVB-S2 payload indexed by data symbol.
+    DvbPayload = 7,
 }
 
 impl StreamKind {
@@ -140,6 +144,8 @@ impl StreamKind {
             3 => Some(Self::SurveyError),
             4 => Some(Self::ReceiverClock),
             5 => Some(Self::InjectedNoise),
+            6 => Some(Self::RelayNoise),
+            7 => Some(Self::DvbPayload),
             _ => None,
         }
     }
@@ -319,11 +325,13 @@ mod tests {
             StreamKind::SurveyError,
             StreamKind::ReceiverClock,
             StreamKind::InjectedNoise,
+            StreamKind::RelayNoise,
+            StreamKind::DvbPayload,
         ] {
             assert_eq!(StreamKind::from_code(kind.code()), Some(kind));
         }
         assert_eq!(StreamKind::SurveyError.code(), 3);
         assert_eq!(StreamKind::ReceiverClock.code(), 4);
-        assert_eq!(StreamKind::from_code(6), None);
+        assert_eq!(StreamKind::from_code(8), None);
     }
 }

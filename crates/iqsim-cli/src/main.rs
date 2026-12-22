@@ -66,7 +66,7 @@ Commands:
                                          GNU Radio ZMQ PULL Source (optionally with tags)
   backend [--json]                       Show the build's CUDA support and the GPUs found
   bench [--out <FILE>] [--no-sinks]      Measure render throughput per device (synthetic
-    [--block <SAMPLES>] [--repeats <N>]  dense and sparse work), host<->GPU copy rates,
+    [--block <SAMPLES>] [--repeats <N>]  dense, sparse, satellite), host<->GPU copies,
     [--sink-blocks <N>]                  real-time margins at 10 and 100 MS/s and each
                                          software sink's delivery; write a JSON report
                                          (docs/performance.md). Devices: --backend

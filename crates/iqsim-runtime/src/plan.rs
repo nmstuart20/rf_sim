@@ -144,7 +144,7 @@ pub struct ResolvedResponse {
 }
 
 impl ResolvedResponse {
-    fn spec(self) -> ResponseSpec {
+    pub(crate) fn spec(self) -> ResponseSpec {
         ResponseSpec {
             passband_edge_uhz: self.passband_edge_uhz,
             stopband_edge_uhz: self.stopband_edge_uhz,
@@ -399,6 +399,23 @@ pub struct ResolvedResponder {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Generator {
+    /// Sampled output of a relay with fixed dependencies.
+    Relay(crate::relay::Config),
+    /// Short-frame DVB-S2 structure.
+    DvbS2 {
+        /// Scenario seed.
+        seed: u64,
+        /// Payload stream identity.
+        entity: u32,
+        /// PL frames per period.
+        frames: u32,
+        /// Pilot block insertion.
+        pilots: bool,
+        /// Native interpolation.
+        samples_per_symbol: u32,
+        /// RRC excess bandwidth.
+        rolloff: f64,
+    },
     /// Equal-amplitude signed bins in accumulation order.
     Multitone(Vec<i32>),
     /// Amplitude modulation depth.
@@ -430,6 +447,22 @@ impl Generator {
             modulation::{Analog, Constellation},
         };
         match self {
+            Self::DvbS2 {
+                seed,
+                entity,
+                frames,
+                pilots,
+                samples_per_symbol,
+                rolloff,
+            } => MemorySource::dvb_s2(
+                *seed,
+                *entity,
+                *frames,
+                *pilots,
+                *samples_per_symbol,
+                *rolloff,
+            ),
+            Self::Relay(_) => Err(iqsim_waveform::ContinuousError::Range),
             Self::Multitone(bins) => MemorySource::multitone(n, bins),
             Self::Am(m) => MemorySource::analog(n, Analog::Am(*m)),
             Self::Fm(b) => MemorySource::analog(n, Analog::Fm(*b)),
@@ -457,7 +490,7 @@ impl Generator {
 /// the finalized recording and its actual length.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ResolvedIqSource {
-    /// One generated period, shared by all render targets.
+    /// Periodic generator or shared relay source for every render target.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generator: Option<Generator>,
     /// Live acquisition settings. The finalized files are run inputs.
@@ -716,6 +749,11 @@ pub fn resolution_warnings(resolved: &ResolvedScenario) -> Vec<String> {
 /// configuration in the manifest.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ResolvedScenario {
+    /// Indices of relays in upstream-first order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub relay_order: Vec<usize>,
+    /// Conservative extra reservation for the longest relay chain.
+    pub relay_lead_ps: i64,
     /// Resolution rules version.
     pub resolver_version: u32,
     /// Scenario name.
@@ -835,6 +873,9 @@ impl ResolvedScenario {
             a.model.map_input_paths(f);
         }
         for p in &mut self.platforms {
+            if let Some(o) = &mut p.orbit {
+                o.path = f(&o.path);
+            }
             if let Some(file) = p.airframe.as_mut().and_then(|a| a.file.as_mut()) {
                 file.path = f(&file.path);
             }
@@ -916,12 +957,28 @@ impl PartialEq for Trajectories {
     }
 }
 
+/// Verified orbital elements used for a trajectory.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OrbitFile {
+    /// Absolute file name.
+    pub path: String,
+    /// TLE or OMM JSON.
+    pub format: String,
+    /// Input size in bytes.
+    pub byte_len: u64,
+    /// Hex digest of the original input.
+    pub sha256: String,
+}
+
 /// One resolved platform.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ResolvedPlatform {
+    /// File used by the SGP4 trajectory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orbit: Option<OrbitFile>,
     /// Name.
     pub name: String,
-    /// Trajectory kind: `static`, `maneuvers`, `route`, `track` or `ground`.
+    /// Trajectory kind: `static`, `maneuvers`, `route`, `track`, `sgp4` or `ground`.
     pub kind: String,
     /// Trajectory span start, ps (absent: unbounded).
     pub span_start_ps: Option<i64>,
@@ -992,12 +1049,14 @@ fn resolved_platform(
         }
     }
     Ok(ResolvedPlatform {
+        orbit: None,
         name: name.to_owned(),
         kind: match kind {
             TrajectoryKind::Static => "static",
             TrajectoryKind::Maneuvers => "maneuvers",
             TrajectoryKind::Route => "route",
             TrajectoryKind::Track => "track",
+            TrajectoryKind::Sgp4 => "sgp4",
             TrajectoryKind::Ground => "ground",
         }
         .to_owned(),
@@ -1210,6 +1269,29 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
     if duration_ps <= 0 || block_ps <= 0 {
         return err("render duration and block must be positive");
     }
+    let relay_order = scenario
+        .relay_order()
+        .map_err(|(_, why)| ResolveError(why))?;
+    let mut relays = BTreeMap::new();
+    let mut leads = BTreeMap::new();
+    for &i in &relay_order {
+        let e = &scenario.emitters[i];
+        let cfg = crate::relay::Config::resolve(e.relay.as_ref().unwrap())?;
+        let upstream = cfg
+            .inputs
+            .iter()
+            .filter_map(|s| leads.get(s))
+            .copied()
+            .max()
+            .unwrap_or(0);
+        let total = cfg
+            .lead_ps
+            .checked_add(upstream)
+            .ok_or_else(|| ResolveError("relay latency overflow".into()))?;
+        leads.insert(e.name.as_str().to_owned(), total);
+        relays.insert(e.name.as_str(), cfg);
+    }
+    let relay_lead_ps = leads.values().copied().max().unwrap_or(0);
     let (world, model, ground) = resolve_world(scenario, base)?;
     let propagation = crate::propagation::resolve_propagation(scenario, base)
         .map_err(|d| ResolveError(d.message))?;
@@ -1339,6 +1421,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             .and_then(|t| t.checked_add(clock_margin))
             .and_then(|t| t.checked_add(1_000_000_000))
             .and_then(|t| t.checked_add(behavior_margin))
+            .and_then(|t| t.checked_add(relay_lead_ps))
             // Held propagation queries the far endpoint of the final survey interval.
             .and_then(|t| {
                 t.checked_add(if propagation.is_some() {
@@ -1353,8 +1436,45 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
     let mut trajectories = Trajectories::default();
     for p in &scenario.platforms {
         let name = p.name.as_str().to_owned();
-        let t = crate::trajectory::build_until(p, &model, ground.ground(), until)?;
+        let mut file = None;
+        let t: Arc<dyn Trajectory> = if p.trajectory.kind == TrajectoryKind::Sgp4 {
+            let (format, input) = match (&p.trajectory.tle, &p.trajectory.omm) {
+                (Some(t), None) => ("tle", t),
+                (None, Some(t)) => ("omm-json", t),
+                _ => return err(format!("platform {name}: supply a tle or omm file")),
+            };
+            let error =
+                |why: String| ResolveError(format!("platform {name} orbital elements: {why}"));
+            let path = std::path::absolute(base.join(input.get_ref()))
+                .map_err(|e| error(e.to_string()))?;
+            check_input(&path, &name)?;
+            let text = std::fs::read_to_string(&path).map_err(|e| error(e.to_string()))?;
+            let parse = if format == "tle" {
+                iqsim_geo::orbit::Orbit::tle
+            } else {
+                iqsim_geo::orbit::Orbit::omm
+            };
+            let orbit = parse(
+                &text,
+                scenario.epoch.unix_seconds(),
+                scenario.epoch.nanosecond(),
+            )
+            .map_err(|e| error(e.to_string()))?;
+            file = Some(OrbitFile {
+                path: path
+                    .to_str()
+                    .ok_or_else(|| error("expected UTF-8 path".into()))?
+                    .to_owned(),
+                format: format.into(),
+                byte_len: text.len() as u64,
+                sha256: hex::encode(Sha256::digest(text.as_bytes())),
+            });
+            Arc::new(orbit)
+        } else {
+            crate::trajectory::build_until(p, &model, ground.ground(), until)?
+        };
         let mut rp = resolved_platform(&name, p.trajectory.kind, &*t, until)?;
+        rp.orbit = file;
         rp.mounts = resolve_mounts(p);
         rp.airframe = resolve_airframe(p, base)?;
         platforms.push(rp);
@@ -1409,8 +1529,39 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             ));
         }
         let source = match (&e.iq_file, waveform) {
-            (None, "multitone" | "am" | "fm" | "psk" | "qam") => {
-                let (rate, start, period, generator) = if let Some(a) = &e.analog {
+            (None, "dvb_s2" | "relay" | "multitone" | "am" | "fm" | "psk" | "qam") => {
+                let (rate, start, period, generator) = if let Some(r) = &e.relay {
+                    (
+                        r.sample_rate.get(),
+                        None,
+                        0,
+                        Generator::Relay(
+                            relays
+                                .remove(e.name.as_str())
+                                .ok_or_else(|| ResolveError("missing relay".into()))?,
+                        ),
+                    )
+                } else if let Some(d) = &e.dvb_s2 {
+                    let rate = d.symbol_rate.get();
+                    let native = SampleRate::from_ratio(
+                        rate.num() * u64::from(d.samples_per_symbol),
+                        rate.den(),
+                    )
+                    .map_err(|e| ResolveError(format!("{owner}: {e}")))?;
+                    (
+                        native,
+                        d.start,
+                        d.period().map_err(|s| ResolveError(s.into()))?,
+                        Generator::DvbS2 {
+                            seed: scenario.seed,
+                            entity: entity_id(e.name.as_str()),
+                            frames: d.frames,
+                            pilots: d.pilots,
+                            samples_per_symbol: d.samples_per_symbol,
+                            rolloff: d.rolloff,
+                        },
+                    )
+                } else if let Some(a) = &e.analog {
                     let g = if waveform == "am" {
                         Generator::Am(a.index)
                     } else {
@@ -1444,13 +1595,22 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
                 };
                 Some(ResolvedIqSource {
                     generator: Some(generator),
-                    sample_count: u64::from(period),
+                    sample_count: if e.relay.is_some() {
+                        u64::MAX
+                    } else {
+                        u64::from(period)
+                    },
                     start_ps: start.map_or(0, |s| s.get().as_ps()),
                     rx: None,
                     rate_num: rate.num(),
                     rate_den: rate.den(),
                     datatype: "generated".into(),
-                    end: "loop".into(),
+                    end: if e.relay.is_some() {
+                        "zero_pad"
+                    } else {
+                        "loop"
+                    }
+                    .into(),
                     normalization: "full_scale".into(),
                     scale: 1.0,
                     // Includes sincos rounding and the ordered sum of up to 64 terms.
@@ -1910,6 +2070,8 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         }
     });
     Ok(ResolvedScenario {
+        relay_order,
+        relay_lead_ps,
         resolver_version: RESOLVER_VERSION,
         name: scenario.metadata.name.get_ref().clone(),
         epoch_unix_seconds: scenario.epoch.unix_seconds(),
@@ -1957,8 +2119,9 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
 /// prompt 17: library items; 11 since prompt 22: terrain, `world.terrain`;
 /// 12 since prompt 23f: propagation settings and ground materials; 13 since prompt 24:
 /// hardware-in-the-loop radios, mappings and calibration; 14 since prompt 25:
-/// timed SDR input; 15 since prompt 26: generated multitone periods; 16: expanded waveform library).
-pub const RESOLVER_VERSION: u32 = 16;
+/// timed SDR input; 15 since prompt 26: generated multitone periods; 16: expanded waveform library;
+/// 17 since prompt 27: SGP4, relay dependencies and PL frames).
+pub const RESOLVER_VERSION: u32 = 17;
 
 /// Default pulse rise and fall, ps (50 ns; the scenario's default).
 pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;
@@ -2504,6 +2667,7 @@ impl RunPlan {
                 channels.push((index, iqsim_behavior::CONTROL_CHANNEL));
             }
         }
+        crate::relay::bind(&resolved, &channels, &mut emitters)?;
         // One oscillator per receiver profile, shared by its channels (coherence).
         let mut oscillators = Vec::new();
         for p in &resolved.receiver_clocks {
@@ -2591,7 +2755,10 @@ impl iqsim_waveform::ContinuousSource for IqFileSource {
 }
 
 /// Default reconstruction for generated periods and timed input.
-fn native_response(rate: SampleRate, owner: &str) -> Result<ResolvedResponse, ResolveError> {
+pub(crate) fn native_response(
+    rate: SampleRate,
+    owner: &str,
+) -> Result<ResolvedResponse, ResolveError> {
     let hz = rate_uhz(rate);
     let response = ResolvedResponse {
         passband_edge_uhz: hz / 5 * 2,
@@ -2605,7 +2772,10 @@ fn native_response(rate: SampleRate, owner: &str) -> Result<ResolvedResponse, Re
 
 fn open_source(src: &ResolvedIqSource, name: &str) -> Result<ContinuousSpec, ResolveError> {
     let owner = format!("emitter \"{name}\"");
-    let source = if let Some(generator) = &src.generator {
+    let source = if matches!(src.generator, Some(Generator::Relay(_))) {
+        // Replaced in topological order after resolving every antenna mount.
+        SharedSource::new(crate::rx::Unbound(src.sample_count))
+    } else if let Some(generator) = &src.generator {
         let period = u32::try_from(src.sample_count)
             .map_err(|_| ResolveError(format!("{owner}: invalid generated period")))?;
         SharedSource::new(

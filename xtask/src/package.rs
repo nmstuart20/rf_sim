@@ -193,7 +193,7 @@ fn shipped_crates(
         };
         // Workspace crates print their path, proc-macros " (proc-macro)": neither is
         // third-party code linked into the binary.
-        if p.contains(" (") {
+        if p.contains(" (") && !p.starts_with("sgp4 v") {
             continue;
         }
         let mut parts = p.split_whitespace();

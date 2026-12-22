@@ -1296,6 +1296,20 @@ pub fn asset_registry(resolved: &ResolvedScenario) -> Result<AssetRegistry, RunE
         )
         .map_err(|e| RunError::Io(e.to_string()))?;
     }
+    for p in &resolved.platforms {
+        if let Some(o) = &p.orbit {
+            reg.register_digest(
+                AssetKind::OrbitElements,
+                &p.name,
+                &o.path,
+                o.byte_len,
+                sha(&o.sha256)?,
+                &o.format,
+                None,
+            )
+            .map_err(|e| RunError::Io(e.to_string()))?;
+        }
+    }
     if let ResolvedGeoid::Grid {
         path,
         byte_len,

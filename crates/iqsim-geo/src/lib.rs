@@ -43,6 +43,7 @@ pub mod geoid;
 pub mod gillham;
 pub mod light_time;
 pub mod ned;
+pub mod orbit;
 pub mod quat;
 pub mod trajectory;
 pub mod vec;

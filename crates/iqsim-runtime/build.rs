@@ -5,7 +5,7 @@
 //! The source fingerprint is SHA-256 over, in sorted path order, each file's
 //! workspace-relative path, a NUL, its length (u64 LE) and its bytes, for the root
 //! `Cargo.toml`, `rust-toolchain.toml`, every `crates/*/Cargo.toml`, `crates/*/build.rs`
-//! and every file under `crates/*/src`. Tests, docs and examples are excluded: they do
+//! and every file under `crates/*/src`, plus the same inputs in `third_party/sgp4`. Tests, docs and examples are excluded: they do
 //! not change the binary. Any source edit therefore changes the build identity, so
 //! replay refuses runs made by different code (contracts §6).
 
@@ -40,6 +40,7 @@ fn source_fingerprint(root: &Path) -> String {
                 .collect()
         })
         .unwrap_or_default();
+    crates.push(root.join("third_party/sgp4"));
     crates.sort();
     for c in &crates {
         println!("cargo:rerun-if-changed={}", c.join("src").display());

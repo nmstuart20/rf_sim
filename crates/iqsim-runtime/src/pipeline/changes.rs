@@ -196,6 +196,29 @@ impl<'p> Changes<'p> {
         for e in entries {
             let at = TruthTime::from_ps(e.ack.effective_ps);
             let action = &e.command.action;
+            for &node in &r.relay_order {
+                let relay = &r.emitters[node];
+                let cfg = crate::relay::config(relay).ok_or("missing relay")?;
+                let protected = match action {
+                    Action::Maneuver { platform, .. } => {
+                        *platform == relay.platform
+                            || r.emitters
+                                .iter()
+                                .any(|p| p.platform == *platform && cfg.inputs.contains(&p.name))
+                    }
+                    Action::Enable { target }
+                    | Action::Disable { target }
+                    | Action::RemoveEntity { target }
+                    | Action::Set { target, .. } => cfg.inputs.contains(target),
+                    _ => false,
+                };
+                if protected {
+                    return Err(format!(
+                        "command changes a fixed input to relay {}",
+                        relay.name
+                    ));
+                }
+            }
             match action {
                 Action::Start {} | Action::Stop {} => {}
                 Action::Maneuver {

@@ -232,6 +232,12 @@ fn build_inner(
     };
     let mode = attitude(p);
     let flight = match t.kind {
+        TrajectoryKind::Sgp4 => {
+            return Err(bad(
+                owner,
+                "SGP4 requires the run epoch and verified elements in plan::resolve",
+            ));
+        }
         TrajectoryKind::Static => {
             let a = t.attitude.as_ref().map(|a| a.get_ref());
             let angle = |x: Option<iqsim_units::Angle>| x.map_or(0.0, |a| a.radians());

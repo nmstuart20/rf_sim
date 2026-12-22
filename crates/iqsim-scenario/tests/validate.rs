@@ -304,7 +304,7 @@ fn behaviors_and_their_tables() {
     let messages: Vec<String> = errors(&body).into_iter().map(|(_, _, m)| m).collect();
     for needle in [
         "emitter \"unknown\": unknown behavior \"blink\"",
-        "emitter \"wrong\": behavior \"always_on\" takes the waveform \"cw\" or \"iq_file\" or \"sdr_rx\" or \"multitone\" or \"am\" or \"fm\" or \"psk\" or \"qam\", not \"pulse\"",
+        "emitter \"wrong\": behavior \"always_on\" takes the waveform \"cw\" or \"iq_file\" or \"sdr_rx\" or \"multitone\" or \"am\" or \"fm\" or \"psk\" or \"qam\" or \"relay\" or \"dvb_s2\", not \"pulse\"",
         "emitter \"bare\": waveform \"pulse\" needs a pulse table",
         "emitter \"bare\": behavior \"periodic\" needs a periodic table",
         "emitter \"bad\": a responder table needs behavior = \"responder\"",

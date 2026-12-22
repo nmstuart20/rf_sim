@@ -694,6 +694,10 @@
           "description": "X or Y spacing for a DME interrogation or response.",
           "$ref": "#/$defs/DmeMode"
         },
+        "dvb_s2": {
+          "description": "Short-frame QPSK carrier.",
+          "$ref": "#/$defs/PartialDvbSpec"
+        },
         "frequency": {
           "description": "Carrier frequency.",
           "$ref": "#/$defs/Frequency"
@@ -750,6 +754,10 @@
           "description": "Phase code, PRI offsets and scan for a periodic radar.",
           "$ref": "#/$defs/PartialRadarSpec"
         },
+        "relay": {
+          "description": "Bent-pipe translation from the named uplink emitters.",
+          "$ref": "#/$defs/PartialRelaySpec"
+        },
         "responder": {
           "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
           "$ref": "#/$defs/PartialResponderSpec"
@@ -763,7 +771,7 @@
           "$ref": "#/$defs/PartialSsrInterrogatorSpec"
         },
         "waveform": {
-          "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
+          "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, dvb_s2, relay, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -794,6 +802,10 @@
               "dme": {
                 "description": "X or Y spacing for a DME interrogation or response.",
                 "$ref": "#/$defs/DmeMode"
+              },
+              "dvb_s2": {
+                "description": "Short-frame QPSK carrier.",
+                "$ref": "#/$defs/DvbSpec"
               },
               "frequency": {
                 "description": "Carrier frequency.",
@@ -843,6 +855,10 @@
                 "description": "Phase code, PRI offsets and scan for a periodic radar.",
                 "$ref": "#/$defs/RadarSpec"
               },
+              "relay": {
+                "description": "Bent-pipe translation from the named uplink emitters.",
+                "$ref": "#/$defs/RelaySpec"
+              },
               "responder": {
                 "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
                 "$ref": "#/$defs/ResponderSpec"
@@ -856,7 +872,7 @@
                 "$ref": "#/$defs/SsrInterrogatorSpec"
               },
               "waveform": {
-                "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
+                "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, dvb_s2, relay, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
                 "$ref": "#/$defs/LibraryRef"
               }
             },
@@ -903,7 +919,7 @@
           "$ref": "#/$defs/Ident"
         },
         "position": {
-          "description": "Initial position (required, except for `track` trajectories, which start at\ntheir first point).",
+          "description": "Initial position (required, except for track and SGP4 trajectories).",
           "$ref": "#/$defs/Position"
         },
         "template": {
@@ -952,7 +968,7 @@
                 "$ref": "#/$defs/Ident"
               },
               "position": {
-                "description": "Initial position (required, except for `track` trajectories, which start at\ntheir first point).",
+                "description": "Initial position (required, except for track and SGP4 trajectories).",
                 "$ref": "#/$defs/Position"
               },
               "trajectory": {
@@ -1384,6 +1400,49 @@
       ],
       "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:s|ms|us|µs|μs|ns|ps)\\s*$"
     },
+    "DvbSpec": {
+      "description": "DVB-S2 PL framing, short QPSK frames and a seeded periodic random payload.",
+      "type": "object",
+      "properties": {
+        "frames": {
+          "description": "Number of distinct frames in the repeated period.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "pilots": {
+          "description": "Insert pilot blocks.",
+          "type": "boolean"
+        },
+        "rolloff": {
+          "description": "Root-raised-cosine excess bandwidth, 0.20, 0.25 or 0.35.",
+          "type": "number",
+          "format": "double"
+        },
+        "samples_per_symbol": {
+          "description": "Native interpolation factor.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "start": {
+          "description": "First header symbol, default epoch.",
+          "$ref": "#/$defs/Duration"
+        },
+        "symbol_rate": {
+          "description": "Symbol rate in symbols per second, written as a sample rate.",
+          "$ref": "#/$defs/SampleRate"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "symbol_rate",
+        "samples_per_symbol",
+        "rolloff",
+        "pilots",
+        "frames"
+      ]
+    },
     "Emitter": {
       "description": "An RF emitter on a platform.",
       "type": "object",
@@ -1403,6 +1462,10 @@
         "dme": {
           "description": "X or Y spacing for a DME interrogation or response.",
           "$ref": "#/$defs/DmeMode"
+        },
+        "dvb_s2": {
+          "description": "Short-frame QPSK carrier.",
+          "$ref": "#/$defs/DvbSpec"
         },
         "frequency": {
           "description": "Carrier frequency.",
@@ -1452,6 +1515,10 @@
           "description": "Phase code, PRI offsets and scan for a periodic radar.",
           "$ref": "#/$defs/RadarSpec"
         },
+        "relay": {
+          "description": "Bent-pipe translation from the named uplink emitters.",
+          "$ref": "#/$defs/RelaySpec"
+        },
         "responder": {
           "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
           "$ref": "#/$defs/ResponderSpec"
@@ -1465,7 +1532,7 @@
           "$ref": "#/$defs/SsrInterrogatorSpec"
         },
         "waveform": {
-          "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
+          "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, dvb_s2, relay, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -2708,6 +2775,42 @@
       },
       "additionalProperties": false
     },
+    "PartialDvbSpec": {
+      "description": "DVB-S2 PL framing, short QPSK frames and a seeded periodic random payload.",
+      "type": "object",
+      "properties": {
+        "frames": {
+          "description": "Number of distinct frames in the repeated period.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "pilots": {
+          "description": "Insert pilot blocks.",
+          "type": "boolean"
+        },
+        "rolloff": {
+          "description": "Root-raised-cosine excess bandwidth, 0.20, 0.25 or 0.35.",
+          "type": "number",
+          "format": "double"
+        },
+        "samples_per_symbol": {
+          "description": "Native interpolation factor.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "start": {
+          "description": "First header symbol, default epoch.",
+          "$ref": "#/$defs/Duration"
+        },
+        "symbol_rate": {
+          "description": "Symbol rate in symbols per second, written as a sample rate.",
+          "$ref": "#/$defs/SampleRate"
+        }
+      },
+      "additionalProperties": false
+    },
     "PartialEmitter": {
       "description": "An RF emitter on a platform.",
       "type": "object",
@@ -2727,6 +2830,10 @@
         "dme": {
           "description": "X or Y spacing for a DME interrogation or response.",
           "$ref": "#/$defs/DmeMode"
+        },
+        "dvb_s2": {
+          "description": "Short-frame QPSK carrier.",
+          "$ref": "#/$defs/PartialDvbSpec"
         },
         "frequency": {
           "description": "Carrier frequency.",
@@ -2776,6 +2883,10 @@
           "description": "Phase code, PRI offsets and scan for a periodic radar.",
           "$ref": "#/$defs/PartialRadarSpec"
         },
+        "relay": {
+          "description": "Bent-pipe translation from the named uplink emitters.",
+          "$ref": "#/$defs/PartialRelaySpec"
+        },
         "responder": {
           "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
           "$ref": "#/$defs/PartialResponderSpec"
@@ -2789,7 +2900,7 @@
           "$ref": "#/$defs/PartialSsrInterrogatorSpec"
         },
         "waveform": {
-          "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
+          "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, dvb_s2, relay, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -3216,7 +3327,7 @@
           "$ref": "#/$defs/Ident"
         },
         "position": {
-          "description": "Initial position (required, except for `track` trajectories, which start at\ntheir first point).",
+          "description": "Initial position (required, except for track and SGP4 trajectories).",
           "$ref": "#/$defs/Position"
         },
         "trajectory": {
@@ -3371,6 +3482,44 @@
           "description": "Its own fractional frequency error, ppm (`independent` only): every channel's\nLO is off by its centre frequency times this.",
           "type": "number",
           "format": "double"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PartialRelaySpec": {
+      "description": "Bent-pipe receive channel. The surrounding emitter sets output frequency and saturation power.",
+      "type": "object",
+      "properties": {
+        "bandwidth": {
+          "description": "Full receive passband width. The stopband is twice as wide.",
+          "$ref": "#/$defs/Frequency"
+        },
+        "center_frequency": {
+          "description": "Onboard receive tuning.",
+          "$ref": "#/$defs/Frequency"
+        },
+        "inputs": {
+          "description": "Explicit incident signals, including interferers.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ident"
+          }
+        },
+        "noise_figure": {
+          "description": "Thermal noise figure at 290 K. Omit to disable onboard noise.",
+          "$ref": "#/$defs/Gain"
+        },
+        "phase_shift": {
+          "description": "Asymptotic phase shift of the Saleh amplifier, default zero.",
+          "$ref": "#/$defs/Angle"
+        },
+        "sample_rate": {
+          "description": "Internal sample rate, at least eight times the passband.",
+          "$ref": "#/$defs/SampleRate"
+        },
+        "saturation_input": {
+          "description": "Input power at peak AM/AM output.",
+          "$ref": "#/$defs/Power"
         }
       },
       "additionalProperties": false
@@ -3607,6 +3756,10 @@
             "$ref": "#/$defs/PartialManeuverSpec"
           }
         },
+        "omm": {
+          "description": "One OMM JSON object file for SGP4.",
+          "type": "string"
+        },
         "points": {
           "description": "Recorded positions, in increasing time order (track; at least two).",
           "type": "array",
@@ -3625,6 +3778,10 @@
         "start": {
           "description": "Truth time of the initial state (maneuvers, route, ground; default 0 s).",
           "$ref": "#/$defs/Duration"
+        },
+        "tle": {
+          "description": "One two-line element set file for SGP4.",
+          "type": "string"
         },
         "waypoints": {
           "description": "Waypoints, flown over in order (route; ground).",
@@ -3759,7 +3916,7 @@
           "$ref": "#/$defs/Ident"
         },
         "position": {
-          "description": "Initial position (required, except for `track` trajectories, which start at\ntheir first point).",
+          "description": "Initial position (required, except for track and SGP4 trajectories).",
           "$ref": "#/$defs/Position"
         },
         "trajectory": {
@@ -3791,6 +3948,10 @@
         "dme": {
           "description": "X or Y spacing for a DME interrogation or response.",
           "$ref": "#/$defs/DmeMode"
+        },
+        "dvb_s2": {
+          "description": "Short-frame QPSK carrier.",
+          "$ref": "#/$defs/PartialDvbSpec"
         },
         "frequency": {
           "description": "Carrier frequency.",
@@ -3844,6 +4005,10 @@
           "description": "Phase code, PRI offsets and scan for a periodic radar.",
           "$ref": "#/$defs/PartialRadarSpec"
         },
+        "relay": {
+          "description": "Bent-pipe translation from the named uplink emitters.",
+          "$ref": "#/$defs/PartialRelaySpec"
+        },
         "responder": {
           "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
           "$ref": "#/$defs/PartialResponderSpec"
@@ -3857,7 +4022,7 @@
           "$ref": "#/$defs/PartialSsrInterrogatorSpec"
         },
         "waveform": {
-          "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
+          "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, dvb_s2, relay, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
           "$ref": "#/$defs/LibraryRef"
         }
       },
@@ -4181,6 +4346,51 @@
           "table"
         ]
       }
+    },
+    "RelaySpec": {
+      "description": "Bent-pipe receive channel. The surrounding emitter sets output frequency and saturation power.",
+      "type": "object",
+      "properties": {
+        "bandwidth": {
+          "description": "Full receive passband width. The stopband is twice as wide.",
+          "$ref": "#/$defs/Frequency"
+        },
+        "center_frequency": {
+          "description": "Onboard receive tuning.",
+          "$ref": "#/$defs/Frequency"
+        },
+        "inputs": {
+          "description": "Explicit incident signals, including interferers.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ident"
+          }
+        },
+        "noise_figure": {
+          "description": "Thermal noise figure at 290 K. Omit to disable onboard noise.",
+          "$ref": "#/$defs/Gain"
+        },
+        "phase_shift": {
+          "description": "Asymptotic phase shift of the Saleh amplifier, default zero.",
+          "$ref": "#/$defs/Angle"
+        },
+        "sample_rate": {
+          "description": "Internal sample rate, at least eight times the passband.",
+          "$ref": "#/$defs/SampleRate"
+        },
+        "saturation_input": {
+          "description": "Input power at peak AM/AM output.",
+          "$ref": "#/$defs/Power"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "inputs",
+        "center_frequency",
+        "sample_rate",
+        "bandwidth",
+        "saturation_input"
+      ]
     },
     "Render": {
       "description": "Render settings (`sim run`).",
@@ -4647,6 +4857,10 @@
                 "description": "X or Y spacing for a DME interrogation or response.",
                 "$ref": "#/$defs/DmeMode"
               },
+              "dvb_s2": {
+                "description": "Short-frame QPSK carrier.",
+                "$ref": "#/$defs/DvbSpec"
+              },
               "frequency": {
                 "description": "Carrier frequency.",
                 "$ref": "#/$defs/Frequency"
@@ -4691,6 +4905,10 @@
                 "description": "Phase code, PRI offsets and scan for a periodic radar.",
                 "$ref": "#/$defs/RadarSpec"
               },
+              "relay": {
+                "description": "Bent-pipe translation from the named uplink emitters.",
+                "$ref": "#/$defs/RelaySpec"
+              },
               "responder": {
                 "description": "Trigger of a `responder` emitter (required exactly when\n`behavior = \"responder\"`).",
                 "$ref": "#/$defs/ResponderSpec"
@@ -4704,7 +4922,7 @@
                 "$ref": "#/$defs/SsrInterrogatorSpec"
               },
               "waveform": {
-                "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
+                "description": "Always-on emitters accept cw, multitone, am, fm, psk, qam, dvb_s2, relay, sdr_rx or iq_file.\nPeriodic emitters accept pulse, adsb, dme or radar. Responders accept pulse,\nmode_s_reply or dme. SSR and Mode A/C retain their dedicated waveforms.",
                 "$ref": "#/$defs/LibraryRef"
               }
             },
@@ -4876,6 +5094,10 @@
             "$ref": "#/$defs/ManeuverSpec"
           }
         },
+        "omm": {
+          "description": "One OMM JSON object file for SGP4.",
+          "type": "string"
+        },
         "points": {
           "description": "Recorded positions, in increasing time order (track; at least two).",
           "type": "array",
@@ -4894,6 +5116,10 @@
         "start": {
           "description": "Truth time of the initial state (maneuvers, route, ground; default 0 s).",
           "$ref": "#/$defs/Duration"
+        },
+        "tle": {
+          "description": "One two-line element set file for SGP4.",
+          "type": "string"
         },
         "waypoints": {
           "description": "Waypoints, flown over in order (route; ground).",
@@ -4926,6 +5152,11 @@
           "description": "A waypoint route.",
           "type": "string",
           "const": "route"
+        },
+        {
+          "description": "Earth orbit from a TLE or OMM file.",
+          "type": "string",
+          "const": "sgp4"
         },
         {
           "description": "A recorded track, smoothed to C2.",

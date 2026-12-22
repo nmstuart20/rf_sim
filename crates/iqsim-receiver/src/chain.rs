@@ -305,7 +305,11 @@ fn finite_f32(x: f64, what: &'static str) -> Result<f32, ChainError> {
 /// The digital equivalent of a response: `t_m = scale·h(τ_g + (m − c)·T)·T` for
 /// m = 0..L, with L = 2·⌈T_h/T⌉ + 1 and c = (L − 1)/2, so its DTFT is H(f) up to the
 /// response's own truncation and the aliasing of |H| beyond F_s/2 (below the stopband).
-fn sampled_response(resp: &TapResponse, rate_hz: f64, scale: f64) -> Result<Vec<f32>, ChainError> {
+pub fn sampled_response(
+    resp: &TapResponse,
+    rate_hz: f64,
+    scale: f64,
+) -> Result<Vec<f32>, ChainError> {
     let t = 1.0 / rate_hz;
     let half = libm::ceil(resp.half_width_s() * rate_hz);
     if !(half.is_finite() && half <= 1_000_000.0) {

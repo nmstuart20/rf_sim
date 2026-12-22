@@ -6,6 +6,7 @@
 //! - **Dense:** every path covers the whole block. Seven in eight are CW carriers at
 //!   random frequency offsets and phases; one in eight plays a sampled source (an
 //!   IQ-file window at the target rate through the 6-tap Farrow kernel).
+//! - **Satellite:** every path uses a distinct continuous sample window.
 //! - **Sparse:** every path is a pulse train of four short pulses (about 4.5 samples
 //!   each, Mode A/C-like at 10 MS/s) at random places in the block, so the kernels skip
 //!   most chunks.
@@ -28,14 +29,17 @@ pub enum Workload {
     Dense,
     /// Short pulse trains.
     Sparse,
+    /// One independent continuous Farrow window per satellite carrier.
+    Satellite,
 }
 
 impl Workload {
-    /// `dense` or `sparse`.
+    /// Benchmark workload label.
     pub fn name(self) -> &'static str {
         match self {
             Self::Dense => "dense",
             Self::Sparse => "sparse",
+            Self::Satellite => "satellite",
         }
     }
 }
@@ -126,7 +130,7 @@ pub fn work_list(kind: Workload, len: u64, paths: usize, seed: u64) -> BlockWork
             len: len as u32,
         };
         match kind {
-            Workload::Dense if p % 8 == 7 => {
+            Workload::Dense | Workload::Satellite if kind == Workload::Satellite || p % 8 == 7 => {
                 let samples: Vec<[f32; 2]> = (0..len + 8)
                     .map(|_| [rng.signed() * 0.7, rng.signed() * 0.7])
                     .collect();
@@ -140,7 +144,7 @@ pub fn work_list(kind: Workload, len: u64, paths: usize, seed: u64) -> BlockWork
                 seg.coord_units = COORD_NATIVE_SAMPLES;
                 seg.coord = linear(3_i128 << 96, one);
             }
-            Workload::Dense => {
+            Workload::Dense | Workload::Satellite => {
                 seg.emission.index = list.cw.len() as u32;
                 list.cw.push(CwEmission {
                     envelope: [1.0, 0.0],
@@ -185,7 +189,7 @@ mod tests {
 
     #[test]
     fn synthetic_lists_are_valid_deterministic_and_render() {
-        for kind in [Workload::Dense, Workload::Sparse] {
+        for kind in [Workload::Dense, Workload::Sparse, Workload::Satellite] {
             let a = work_list(kind, 4096, 17, 7);
             a.validate().unwrap();
             assert!(
@@ -206,6 +210,10 @@ mod tests {
             CpuBackend::new(2).render(&a, &mut acc).unwrap();
             assert!(acc.iter().any(|&v| v != 0));
         }
+        assert_eq!(
+            work_list(Workload::Satellite, 64, 16, 1).continuous.len(),
+            16
+        );
         assert_eq!(work_list(Workload::Dense, 64, 16, 1).continuous.len(), 2);
     }
 }

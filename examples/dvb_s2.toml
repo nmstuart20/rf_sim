@@ -1,0 +1,53 @@
+schema_version = 1
+epoch = 2000-06-27T18:50:19.733568Z
+seed = 27
+run_mode = "offline"
+
+[metadata]
+name = "dvb_s2"
+description = "Short QPSK physical frames at 250 ksymbols/s."
+
+[render]
+duration = "70 ms"
+block = "1 ms"
+
+[[platforms]]
+name = "ground"
+position = { lat = "0°00'00.0\"N", lon = "149°55'00.0\"E", alt = "5 m MSL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[platforms]]
+name = "site"
+position = { lat = "0°00'00.0\"N", lon = "150°00'00.0\"E", alt = "10 m MSL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[emitters]]
+name = "carrier"
+platform = "ground"
+mount = "origin"
+frequency = "1200 MHz"
+power = "30 dBm"
+behavior = "always_on"
+waveform = "dvb_s2"
+dvb_s2 = { symbol_rate = "250 kS/s", samples_per_symbol = 4, rolloff = 0.25, pilots = true, frames = 2 }
+
+[[antenna_ports]]
+name = "port"
+platform = "site"
+mount = "origin"
+center_frequency = "1200 MHz"
+sample_rate = "1 MS/s"
+bandwidth = "800 kHz"
+full_scale = "-70 dBm"
+sinks = ["recording"]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"
+resources = ["disk"]
+format = "cf32_le"
+
+[[resources]]
+name = "disk"
+kind = "disk"
+capacity = "400 MB/s"

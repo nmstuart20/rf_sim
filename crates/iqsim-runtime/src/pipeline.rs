@@ -328,6 +328,9 @@ impl<'p> Pipeline<'p> {
                 );
             }
         }
+        source_lead_ps = source_lead_ps
+            .checked_add(r.relay_lead_ps)
+            .ok_or_else(overflow)?;
         let lookahead_ps = lookahead_ps
             .checked_add(source_lead_ps)
             .ok_or_else(overflow)?;

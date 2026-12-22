@@ -974,7 +974,16 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
             .iter()
             .filter(|l| l.emitter == plan.channel_name(k))
             .any(|l| l.band != "stop");
-        if heard || plan.streams.is_empty() {
+        // A translated carrier can reach a sink even if every direct
+        // receiver rejects its original frequency. Only named edges count.
+        let uplink = r.relay_order.iter().any(|&i| {
+            crate::relay::config(&r.emitters[i]).is_some_and(|node| {
+                node.inputs.contains(&emitter.name)
+                    && emitter.carrier_uhz.abs_diff(node.center_uhz)
+                        < node.receive.stopband_edge_uhz.unsigned_abs()
+            })
+        });
+        if heard || uplink || plan.streams.is_empty() {
             continue;
         }
         out_of_band.push(emitter.name.clone());
