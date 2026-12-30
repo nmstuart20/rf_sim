@@ -953,4 +953,49 @@ mod tests {
         assert!(open_bundle(&moved).is_err());
         fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn ionex_replay_and_relocation() {
+        let root = std::env::temp_dir().join(format!("iqsim-ionex-bundle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let input = root.join("input");
+        let source = input.join("scenario.toml");
+        let path = input.join("local/maps.26i");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let maps = include_str!("../../iqsim-geo/tests/data/synthetic.ionex");
+        let base = include_str!("../../../examples/minimal.toml");
+        fs::write(&path, maps).unwrap();
+        let text = format!("{base}\n[atmosphere.ionosphere]\nionex={{path='local/maps.26i'}}");
+        let template = iqsim_scenario::instantiate_template(&text, &input, "demo").unwrap();
+        assert!(template.contains(path.to_str().unwrap()));
+        fs::write(&source, text).unwrap();
+        let out = root.join("out");
+        let m = crate::run_offline(&source, &out, RunOptions::default()).unwrap();
+        let manifest = out.join("run/manifest.json");
+        let [asset] = m.assets.as_slice() else {
+            panic!()
+        };
+        assert_eq!(asset.kind, AssetKind::IonexMap);
+        assert_eq!(asset.logical_name, "atmosphere.ionosphere.ionex");
+        assert_eq!(asset.format, "ionex/1");
+        assert_eq!(asset.byte_len, maps.len() as u64);
+        assert_eq!(asset.sha256, sha256_hex(maps.as_bytes()));
+        assert_eq!(
+            m.scenario.resolved["atmosphere"]["ionosphere"]["path"],
+            asset.resolved_path
+        );
+        let bundle = root.join("bundle");
+        write_bundle(&manifest, &bundle).unwrap();
+        fs::write(&path, maps.replace("Synthetic", "synthetic")).unwrap();
+        assert!(
+            matches!(crate::replay(&manifest,RunOptions::default()),Err(RunError::Replay(e)) if e.contains("changed") && e.contains("ionex"))
+        );
+        fs::remove_dir_all(input).unwrap();
+        let moved = root.join("moved");
+        fs::rename(bundle, &moved).unwrap();
+        let replay = replay_bundle(&moved, RunOptions::default()).unwrap();
+        assert_eq!(replay.outputs_matched, m.outputs.len());
+        assert_eq!(replay.deterministic_sha256, m.deterministic_sha256());
+        fs::remove_dir_all(root).unwrap();
+    }
 }

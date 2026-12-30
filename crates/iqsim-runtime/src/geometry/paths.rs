@@ -295,7 +295,14 @@ impl PathModel<'_> {
         t: AcqInstant,
         s: &PathSolution,
     ) -> Result<super::Eval, FitError> {
-        let mut e = self.eval_ray(t, s.tau_s, s.tau_rate, s.range_m, Some(s.gain))?;
+        let mut e = self.eval_ray(
+            t,
+            s.tau_s,
+            s.tau_rate,
+            s.range_m,
+            Some(s.gain),
+            &self.solution_excess(s)?,
+        )?;
         if self.antennas.is_none() {
             e.dirs = None;
         }
@@ -541,7 +548,11 @@ impl Start {
 // Express each endpoint in the bounce frame by the relative rotation over its
 // own leg. Using short positive Q64.64 intervals avoids subtracting two large
 // absolute angles, especially for short links late in a run.
-fn rotations(tx: PathEnd, rx: PathEnd, bounce: AcqInstant) -> (EarthOrientation, EarthOrientation) {
+pub(super) fn rotations(
+    tx: PathEnd,
+    rx: PathEnd,
+    bounce: AcqInstant,
+) -> (EarthOrientation, EarthOrientation) {
     let rotation = |a: AcqInstant, b: AcqInstant| {
         EarthOrientation::at(AcqInstant::from_q64_64(b.to_q64_64() - a.to_q64_64()))
     };
@@ -549,7 +560,7 @@ fn rotations(tx: PathEnd, rx: PathEnd, bounce: AcqInstant) -> (EarthOrientation,
 }
 
 // Both endpoints in the Earth-fixed frame at bounce time.
-fn bounce_frame(tx: PathEnd, rx: PathEnd, bounce: AcqInstant) -> (Ecef, Ecef) {
+pub(super) fn bounce_frame(tx: PathEnd, rx: PathEnd, bounce: AcqInstant) -> (Ecef, Ecef) {
     let (left, right) = rotations(tx, rx, bounce);
     (
         Ecef::from_vec(left.vector_to_ecef(tx.state.position.vec())),

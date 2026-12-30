@@ -116,13 +116,18 @@ use iqsim_core::{
     AcqInstant, ClockMap, DelayPoly, NumericError, OffsetFrequency, Phase, PhasePoly, SampleIndex,
     SampleRate, TapResponse, TimeError, TruthTime,
 };
+use iqsim_geo::atmosphere::delay::{AtmosphereModel, Excess};
 use iqsim_geo::light_time::{self, LightTime};
 use iqsim_geo::{GeoError, Trajectory, Vec3};
 
 use iqsim_worklist::AmplitudePoly;
 
+mod excess;
 mod paths;
 mod track;
+use excess::emission_cuts;
+pub use excess::{EXCESS_SPREAD_PS, direct_excess, reflected_excess};
+pub(crate) use excess::{direct_elevation, excess_spread_ps, reflected_elevation};
 pub use paths::{
     ExactPath, FULL_QUERY_ROUNDS, HELD_EXCESS_SLACK_PS, Held, Interaction, LinkPaths,
     MAX_REFLECTED_EXCESS_PS, PathSolution, Propagation,
@@ -232,6 +237,8 @@ pub struct PathModel<'a> {
     /// the largest |f_inst − offset| that keeps the response error within a quarter of
     /// the budgets ([`doppler_tolerance_hz`]). `None` for CW.
     pub filtered: Option<(&'a TapResponse, f64)>,
+    /// The atmosphere that delays this path (contracts §32), or `None` for vacuum.
+    pub atmosphere: Option<&'a AtmosphereModel>,
     /// Amplitude × range: `√(P·R₀)·λ/(4π)`, V·m.
     pub volts_m: f64,
     /// The path's antennas, with `geometry` on their phase centres. `None`: isotropic
@@ -388,6 +395,9 @@ pub enum SplitReason {
     /// A terrain update instant or stretch end where an obstructed direct ray's
     /// interpolated diffraction loss changes slope.
     TerrainUpdate,
+    /// An atmospheric model's formula or slope changes, for example a Klobuchar day or
+    /// night boundary or an IONEX grid cell (contracts §32.1).
+    Atmosphere,
 }
 
 impl SplitReason {
@@ -405,6 +415,7 @@ impl SplitReason {
             Self::ReflectionDisappears => "reflection_disappears",
             Self::ReflectionSwitch => "reflection_switch",
             Self::TerrainUpdate => "terrain_update",
+            Self::Atmosphere => "atmosphere",
         }
     }
 }
@@ -522,6 +533,16 @@ pub fn carrier_phase(carrier_uhz: i64, tau_s: f64) -> Result<Phase, FitError> {
     Ok(Phase::from_bits(q as u64))
 }
 
+/// [`carrier_phase`] for a delay of either sign. A carrier can arrive ahead of a very
+/// short path through a dense ionosphere.
+fn signed_carrier_phase(carrier_uhz: i64, tau_s: f64) -> Result<Phase, FitError> {
+    if tau_s < 0.0 {
+        Ok(Phase::ZERO.wrapping_sub(carrier_phase(carrier_uhz, -tau_s)?))
+    } else {
+        carrier_phase(carrier_uhz, tau_s)
+    }
+}
+
 /// Q32.32 samples at `rate` in the interval `ps + frac·2⁻⁶⁴` picoseconds:
 /// ⌊dt·num/(den·10¹²)·2³²⌋ to within one unit (the low 32 bits of the fractional
 /// product are dropped).
@@ -562,8 +583,14 @@ struct Eval {
     /// Instant the geometry is evaluated at (the acquisition instant, or for CW with a
     /// group delay `t − τ_g`), Q64.64 ps.
     t: i128,
+    /// Envelope delay: light time plus the excess group delay, seconds.
     tau: f64,
-    /// Instantaneous offset f_off − f_e·τ̇, Hz.
+    /// Carrier-phase delay: light time plus the excess phase delay, seconds. The same
+    /// bits as `tau` without an ionosphere.
+    tau_phase: f64,
+    /// Which formulas the atmosphere used ([`Excess::branch`]).
+    branch: [u64; 2],
+    /// Instantaneous offset f_off − f_e·dτ_phase/dt, Hz.
     f_inst: f64,
     /// Exact phase, including the CW fold.
     phase: Phase,
@@ -687,6 +714,7 @@ impl PathModel<'_> {
             lt.tau_rate,
             lt.range_m,
             self.antennas.map(|a| a.evaluate(&lt)),
+            &self.excess(&lt)?,
         )
     }
 
@@ -697,13 +725,18 @@ impl PathModel<'_> {
         tau_rate: f64,
         range_m: f64,
         coupling: Option<LinkGain>,
+        excess: &Excess,
     ) -> Result<Eval, FitError> {
-        let f_inst = self.offset_hz - self.carrier_hz() * tau_rate;
+        // The envelope and the carrier take different delays (contracts §14.3, §32.1).
+        // A zero excess leaves every bit unchanged.
+        let tau_phase = tau + excess.phase_s();
+        let tau = tau + excess.group_s();
+        let f_inst = self.offset_hz - self.carrier_hz() * (tau_rate + excess.phase_rate());
         let gain = self.fold.map_or(1.0, |h| h.magnitude(f_inst));
         let mut phase = self
             .offset
             .phase_at(t)
-            .wrapping_sub(carrier_phase(self.carrier_uhz, tau)?);
+            .wrapping_sub(signed_carrier_phase(self.carrier_uhz, tau_phase)?);
         let coord = match self.coord {
             Some(c) => {
                 let ps = i128::from(t.ps().as_ps()) - i128::from(c.origin.as_ps());
@@ -727,6 +760,8 @@ impl PathModel<'_> {
         Ok(Eval {
             t: t.to_q64_64(),
             tau,
+            tau_phase,
+            branch: excess.branch,
             f_inst,
             phase,
             coord,
@@ -866,7 +901,7 @@ fn resolve_branch(nodes: impl Iterator<Item = (f64, f64)>) -> Vec<(f64, f64)> {
 enum Fitted {
     /// A segment (accepted or not), boxed: it is far larger than a split.
     Segment(Box<Segment>),
-    /// The gain state changes inside the interval: split at this block-local sample
+    /// The gain state or the atmosphere's branch changes inside the interval: split at this block-local sample
     /// (the first in the new state), for this reason.
     Split(u64, SplitReason),
 }
@@ -904,19 +939,24 @@ fn fit_interval(
     // new state and split there (module docs).
     for w in checks.windows(2) {
         let ((mut lo, a), (mut hi, b)) = (w[0], w[1]);
-        if a.state != b.state {
-            let mut right = b.state;
+        if (a.state, a.branch) != (b.state, b.branch) {
+            let mut right = b;
             while hi - lo > 1 {
                 let mid = lo + (hi - lo) / 2;
-                let s = at(mid)?.state;
-                if s == a.state {
+                let s = at(mid)?;
+                if (s.state, s.branch) == (a.state, a.branch) {
                     lo = mid;
                 } else {
                     hi = mid;
                     right = s;
                 }
             }
-            return Ok(Fitted::Split(first + hi, state_reason(a.state, right)));
+            let reason = if a.state == right.state {
+                SplitReason::Atmosphere
+            } else {
+                state_reason(a.state, right.state)
+            };
+            return Ok(Fitted::Split(first + hi, reason));
         }
     }
 
@@ -962,7 +1002,7 @@ fn fit_interval(
         .iter()
         .zip(&branch)
         .map(|(e, &(psi, _))| {
-            let v = model.offset_hz * dt(e) - f_e * (e.tau - e0.tau);
+            let v = model.offset_hz * dt(e) - f_e * (e.tau_phase - e0.tau_phase);
             if model.antennas.is_some() {
                 v + (psi - branch[0].0) / two_pi
             } else {
@@ -1226,15 +1266,16 @@ pub fn fit_path(
     let geo = model.geometry;
     let receive = |j| model.receive_instant(clock, n0.checked_add(j)?);
     let span = (receive(0)?, receive(len - 1)?);
-    let emit = (geo.at(span.0)?.tx.instant, geo.at(span.1)?.tx.instant);
+    let ends = (geo.at(span.0)?, geo.at(span.1)?);
+    let emit = (ends.0.tx.instant, ends.1.tx.instant);
     let map = |e: AcqInstant| -> Result<Option<AcqInstant>, FitError> {
         Ok(Some(
             light_time::solve_emit(&*geo.rx, &*geo.tx, e)?.rx.instant,
         ))
     };
-    let emit_cut = |e: AcqInstant| -> Result<Option<u64>, FitError> {
-        inverse_emit_cut((0, len), emit, e, |j| Ok(geo.at(receive(j)?)?.tx.instant))
-    };
+    let emitted = |j| model.emitted(&geo.at(receive(j)?)?);
+    let waveform = (model.emitted(&ends.0)?, model.emitted(&ends.1)?);
+    let emit_cut = |e| emission_cuts((0, len), waveform, e, model.branch_step_ps(), &emitted);
     let index = |t| track::first_at_or_after(model, clock, t);
     let cuts = knot_cuts(model, n0, len, span, emit, &map, &emit_cut, &index)?;
     let v_ref = model.eval(clock, n0)?.v_ref;
@@ -1275,7 +1316,7 @@ fn inverse_emit_cut(
 /// (module docs). `emit` spans the emission instants of the block's first and last
 /// samples on this path; `map` takes a transmitter knot's emission instant to its
 /// receive instant on this path (`None`: the path is absent then); `emit_cut`
-/// locates an emission [`Boundary`] on the same inverse light-time clock as epoch
+/// locates every crossing of an emission [`Boundary`] on the same inverse light-time clock as epoch
 /// filtering.
 #[allow(clippy::too_many_arguments)]
 fn knot_cuts(
@@ -1285,7 +1326,7 @@ fn knot_cuts(
     (t_lo, t_hi): (AcqInstant, AcqInstant),
     emit: (AcqInstant, AcqInstant),
     map: &dyn Fn(AcqInstant) -> Result<Option<AcqInstant>, FitError>,
-    emit_cut: &dyn Fn(AcqInstant) -> Result<Option<u64>, FitError>,
+    emit_cut: &dyn Fn(AcqInstant) -> Result<Vec<u64>, FitError>,
     index: &dyn Fn(AcqInstant) -> Result<u64, FitError>,
 ) -> Result<Vec<(u64, SplitReason)>, FitError> {
     let mut cuts: Vec<(u64, SplitReason)> = Vec::new();
@@ -1311,16 +1352,14 @@ fn knot_cuts(
     }
     for b in model.boundaries {
         let at = AcqInstant::from_truth_time(b.at);
-        let cut = match b.side {
+        let at_boundary = match b.side {
             // Only inside the block: the boundary list spans the whole run, and an
             // instant before the receiver clock's start has no sample (review fix).
-            BoundarySide::Receive if t_lo < at && at <= t_hi => local(at)?,
-            BoundarySide::Receive => None,
+            BoundarySide::Receive if t_lo < at && at <= t_hi => local(at)?.into_iter().collect(),
+            BoundarySide::Receive => Vec::new(),
             BoundarySide::Emit => emit_cut(at)?,
         };
-        if let Some(c) = cut {
-            cuts.push((c, SplitReason::Boundary));
-        }
+        cuts.extend(at_boundary.into_iter().map(|c| (c, SplitReason::Boundary)));
     }
     Ok(cuts)
 }
@@ -1368,6 +1407,27 @@ fn fit_ranges(
         }
     }
     Ok((segments, splits))
+}
+
+/// Behavior's arrival windows assume a reflection's excess stays near the direct
+/// ray's (contracts §32.5). A path outside that is an error, never a lost pulse.
+fn check_spread(
+    model: &PathModel<'_>,
+    reflected: &PathSolution,
+    direct: iqsim_geo::light_time::LightTime,
+) -> Result<(), FitError> {
+    let Some(atmosphere) = model.atmosphere else {
+        return Ok(());
+    };
+    let allowed = excess_spread_ps(atmosphere, &direct.tx, &direct.rx, model.carrier_hz())?;
+    let spread = model.solution_excess(reflected)?.group_s() - model.excess(&direct)?.group_s();
+    if spread.abs() > allowed as f64 * 1e-12 {
+        return Err(FitError::Geo(GeoError::LightTime(format!(
+            "the atmosphere delays a reflection {spread} s more than the direct ray, \
+             beyond the arrival windows"
+        ))));
+    }
+    Ok(())
 }
 
 /// Held geometry at the first sample of a terrain piece within a fitted block.
@@ -1474,15 +1534,16 @@ pub fn fit_paths(
     let receive = |j| model.receive_instant(clock, n0.checked_add(j)?);
     let index = |t| track::first_at_or_after(model, clock, t);
     let span = (receive(0)?, receive(len - 1)?);
-    let emit = (geo.at(span.0)?.tx.instant, geo.at(span.1)?.tx.instant);
+    let ends = (geo.at(span.0)?, geo.at(span.1)?);
+    let emit = (ends.0.tx.instant, ends.1.tx.instant);
     let map = |e: AcqInstant| -> Result<Option<AcqInstant>, FitError> {
         Ok(Some(
             light_time::solve_emit(&*geo.rx, &*geo.tx, e)?.rx.instant,
         ))
     };
-    let emit_cut = |e: AcqInstant| -> Result<Option<u64>, FitError> {
-        inverse_emit_cut((0, len), emit, e, |j| Ok(geo.at(receive(j)?)?.tx.instant))
-    };
+    let emitted = |j| model.emitted(&geo.at(receive(j)?)?);
+    let waveform = (model.emitted(&ends.0)?, model.emitted(&ends.1)?);
+    let emit_cut = |e| emission_cuts((0, len), waveform, e, model.branch_step_ps(), &emitted);
     let mut cuts = knot_cuts(model, n0, len, span, emit, &map, &emit_cut, &index)?;
     for w in pieces.windows(2) {
         let reason = if w[0].obstructed != w[1].obstructed {
@@ -1562,15 +1623,27 @@ pub fn fit_paths(
         if first >= end {
             continue;
         }
-        let emitted = |j| -> Result<AcqInstant, FitError> {
+        let solved = |j| -> Result<PathSolution, FitError> {
             let t = receive(j)?;
             reflected_at(BoundarySide::Receive, t, piece_at(n0.get() + j)?)?
-                .map(|s| s.tx.instant)
                 .ok_or_else(|| FitError::Geo(GeoError::LightTime("held reflection absent".into())))
         };
-        let emit = (emitted(first)?, emitted(end - 1)?);
-        let emit_cut = |e| inverse_emit_cut((first, end), emit, e, emitted);
-        let map = |e| emit_cut(e)?.map(receive).transpose();
+        // Trajectory knots follow the geometric emission instant, operator epochs the
+        // waveform's.
+        let radiated = |j| -> Result<AcqInstant, FitError> { Ok(solved(j)?.tx.instant) };
+        let emitted = |j| model.solution_emitted(&solved(j)?);
+        let (a, b) = (solved(first)?, solved(end - 1)?);
+        check_spread(model, &a, geo.at(receive(first)?)?)?;
+        check_spread(model, &b, geo.at(receive(end - 1)?)?)?;
+        let emit = (a.tx.instant, b.tx.instant);
+        let waveform = (model.solution_emitted(&a)?, model.solution_emitted(&b)?);
+        let step = model.branch_step_ps();
+        let emit_cut = |e| emission_cuts((first, end), waveform, e, step, &emitted);
+        let map = |e| {
+            inverse_emit_cut((first, end), emit, e, radiated)?
+                .map(receive)
+                .transpose()
+        };
         let span = (receive(first)?, receive(end - 1)?);
         cuts.extend(
             knot_cuts(model, n0, len, span, emit, &map, &emit_cut, &index)?

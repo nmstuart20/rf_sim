@@ -7,8 +7,8 @@
 //!
 //! - **Truth tables** (privileged, `run/truth/<table>.parquet`, written with
 //!   [`iqsim_io::table`]): `platform_states`, `emissions`, `pulses`, `causal_links`,
-//!   `arrivals` (with render and output sample indices), `receptions`, `entity_states`
-//!   and `admissions`. Column lists are in contracts §18.1.
+//!   `arrivals` (with render and output sample indices), `receptions`, `entity_states`,
+//!   `admissions` and, with an atmosphere, `path_delays`. Column lists are in contracts §18.1.
 //! - **Consumer knowledge** (`consumer/knowledge.json`, consumer-visible): what a
 //!   consumer of the receiver streams is allowed to know: each SSR interrogator's
 //!   surveyed antenna position (with the drawn survey error), carrier, nominal PRF/PRI,
@@ -271,6 +271,31 @@ pub fn truth_tables(plan: &RunPlan, run: &PipelineResult) -> Result<Vec<ExportFi
                 ("lon_deg", f64_col(lon)),
                 ("height_m", f64_col(h)),
                 ("pressure_altitude_ft", ColumnData::OptFloat64(pa)),
+            ])?,
+        )?);
+    }
+
+    // Atmospheric delays of every ray at the truth-state interval (contracts §32.6).
+    if plan.resolved.atmosphere.is_some() {
+        let rows = crate::path_delays::path_delays(plan, run)?;
+        let part = |f: fn(&crate::path_delays::RayDelays) -> f64| {
+            f64_col(rows.iter().map(|r| f(&r.delays)))
+        };
+        files.push(parquet_file(
+            "path_delays",
+            &table(vec![
+                ("time_ps", i64_col(rows.iter().map(|r| r.time_ps))),
+                ("stream", str_col(rows.iter().map(|r| r.stream.as_str()))),
+                ("emitter", str_col(rows.iter().map(|r| r.emitter.as_str()))),
+                ("ray", str_col(rows.iter().map(|r| r.ray))),
+                ("geometric_delay_s", part(|d| d.geometric_delay_s)),
+                ("troposphere_delay_s", part(|d| d.troposphere_delay_s)),
+                (
+                    "ionosphere_group_delay_s",
+                    part(|d| d.ionosphere_group_delay_s),
+                ),
+                ("slant_tec_tecu", part(|d| d.slant_tec_tecu)),
+                ("elevation_rad", part(|d| d.elevation_rad)),
             ])?,
         )?);
     }

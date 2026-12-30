@@ -1,0 +1,68 @@
+schema_version = 1
+epoch = 2000-06-27T18:50:19.733568Z
+seed = 27
+run_mode = "offline"
+
+[metadata]
+name = "atmosphere_leo"
+description = "L-band CW from the Vanguard verification orbit with separate physical and broadcast Klobuchar coefficients."
+
+[render]
+duration = "10 ms"
+block = "1 ms"
+
+[atmosphere]
+# GPST minus UTC at the June 2000 TLE epoch.
+gps_utc_offset = 13
+
+[atmosphere.troposphere]
+model = "refractivity"
+
+[atmosphere.ionosphere]
+klobuchar = { alpha = [1.21e-8, 1.49e-8, -5.96e-8, -1.19e-7], beta = [1.17e5, 1.31e5, -6.55e4, -2.62e5] }
+
+[atmosphere.broadcast]
+klobuchar = { alpha = [9.31e-9, 7.45e-9, -5.96e-8, 0.0], beta = [1.15e5, 9.83e4, -1.31e5, -1.97e5] }
+
+[[platforms]]
+name = "spacecraft"
+trajectory = { kind = "sgp4", tle = "satellite/vanguard.tle" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[platforms]]
+name = "site"
+position = { lat = "0°00'00.0\"N", lon = "150°00'00.0\"E", alt = "10 m MSL" }
+mounts = [{ name = "origin", antenna = "isotropic" }]
+
+[[emitters]]
+name = "downlink"
+platform = "spacecraft"
+mount = "origin"
+frequency = "1575.42 MHz"
+power = "50 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "origin"
+
+[[receivers.channels]]
+name = "ch0"
+center_frequency = "1575.42 MHz"
+sample_rate = "1 MS/s"
+bandwidth = "800 kHz"
+front_end = { gain = "50 dB", noise_figure = "5 dB" }
+adc = { full_scale = "-35 dBm", bits = 16 }
+sinks = ["recording"]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"
+resources = ["scratch_disk"]
+
+[[resources]]
+name = "scratch_disk"
+kind = "disk"
+capacity = "400 MB/s"

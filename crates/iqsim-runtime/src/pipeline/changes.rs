@@ -155,6 +155,14 @@ fn check_frequency(plan: &RunPlan, frequency: i64) -> Result<(), String> {
     if frequency <= 0 {
         return Err("expected positive frequency".into());
     }
+    if plan
+        .resolved
+        .atmosphere
+        .as_ref()
+        .is_some_and(|a| a.ionosphere.is_some())
+    {
+        crate::atmosphere::check_carrier(frequency)?;
+    }
     if let Some(r) = plan
         .resolved
         .propagation
@@ -362,6 +370,9 @@ impl<'p> Changes<'p> {
         }
         let mut links = LinkModel::new();
         links.set_altitude(r.altitude.clone());
+        if let Some(a) = &r.atmosphere {
+            links.set_atmosphere(Arc::clone(&a.model));
+        }
         if let Some(p) = &r.propagation {
             links.set_propagation(
                 p,
@@ -408,6 +419,9 @@ impl<'p> Changes<'p> {
                     .with_propagation(p.clone(), r.ground.terrain().cloned())
                     .map_err(|e| e.to_string())?;
             }
+            if let Some(a) = &r.atmosphere {
+                builder = builder.with_atmosphere(Arc::clone(&a.model));
+            }
             // All epochs of a channel share mounts, trajectories and pulse shapes.
             // Its initial Doppler fit and table keys are independent of power.
             let mut warmed = BTreeSet::new();
@@ -443,4 +457,20 @@ impl<'p> Changes<'p> {
 fn injected_peak_covers_the_smallest_radius_uniform() {
     let radius = (65. * core::f64::consts::LN_2).sqrt();
     assert!(NOISE_PEAK >= radius * (1. + 1e-6));
+}
+
+#[test]
+fn ionosphere_limits_live_retunes() {
+    use iqsim_geo::atmosphere::ionosphere::MIN_CARRIER_UHZ;
+    let base = include_str!("../../../../examples/minimal.toml");
+    let source =
+        format!("{base}\n[atmosphere.ionosphere]\nklobuchar={{alpha=[0,0,0,0],beta=[0,0,0,0]}}");
+    let s = iqsim_scenario::parse(&source).unwrap();
+    let plan = RunPlan::new(crate::resolve(&s, std::path::Path::new(".")).unwrap()).unwrap();
+    assert!(
+        check_frequency(&plan, MIN_CARRIER_UHZ - 1)
+            .unwrap_err()
+            .contains("100 MHz")
+    );
+    assert!(check_frequency(&plan, MIN_CARRIER_UHZ).is_ok());
 }

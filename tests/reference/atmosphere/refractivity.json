@@ -1,0 +1,1997 @@
+{
+ "constants": {
+  "c_m_s": 299792458.0,
+  "p835_g_const": 34.163,
+  "p835_re_km": 6356.766,
+  "p835_top_m": 86000.0,
+  "surface_gm_m_s2": 9.784,
+  "surface_rd_m2_s2_k": 287.05307,
+  "surface_top_m": 100000.0,
+  "surface_wet_scale_m": 2000.0,
+  "wgs84_a_m": 6378137.0,
+  "wgs84_f": 0.0033528106647474805
+ },
+ "method": "Two N(h) profiles (h<0 uses N(0), zero at and above top): ITU-R P.835-7 mean annual global atmosphere (34.163 pressure constant, total pressure scaled by pressure_scale, vapour 7.5 exp(-h/2km) g/m^3 without mixing-ratio floor, top 86 km) and two-scale surface exponential (top 100 km). Straight-line WGS84 ECEF path integral via exact tangent/layer/sea-level breakpoints and adaptive Simpson quadrature converged <= 1e-8 m.",
+ "path": [
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 20200000.000246517,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 20200000.000044886,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Reference ground-space (45N 0E, h=0 to 20200 km altitude), elevation 90 deg.",
+   "expected": {
+    "estimated_error_m": 3.356209785332502e-12,
+    "excess_m": 2.4010241825420344
+   },
+   "id": "ref_meo_el90",
+   "inputs": {
+    "end_ecef_m": [
+     18801147.859,
+     0.0,
+     18770905.389
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 20199999.999635916,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 22811175.751252256,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Reference ground-space (45N 0E, h=0 to 20200 km altitude), elevation 30 deg.",
+   "expected": {
+    "estimated_error_m": 3.6230334882727084e-12,
+    "excess_m": 4.786129089356933
+   },
+   "id": "ref_meo_el30",
+   "inputs": {
+    "end_ecef_m": [
+     12582559.409,
+     19755057.691,
+     12552316.939
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 20199999.99999812,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 24206196.768517975,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Reference ground-space (45N 0E, h=0 to 20200 km altitude), elevation 15 deg.",
+   "expected": {
+    "estimated_error_m": 4.161491635931793e-12,
+    "excess_m": 9.138655619394742
+   },
+   "id": "ref_meo_el15",
+   "inputs": {
+    "end_ecef_m": [
+     8947632.352,
+     23381390.615,
+     8917389.882
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 20200000.000540026,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 25253984.93004361,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Reference ground-space (45N 0E, h=0 to 20200 km altitude), elevation 5 deg.",
+   "expected": {
+    "estimated_error_m": 3.3387174916065385e-12,
+    "excess_m": 24.581794788056623
+   },
+   "id": "ref_meo_el5",
+   "inputs": {
+    "end_ecef_m": [
+     6073953.986,
+     25157885.893,
+     6043711.516
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 20199999.9998543,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 25692508.975552645,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Reference ground-space (45N 0E, h=0 to 20200 km altitude), elevation 1 deg.",
+   "expected": {
+    "estimated_error_m": 2.5618305705875223e-12,
+    "excess_m": 61.22382220318762
+   },
+   "id": "ref_meo_el1",
+   "inputs": {
+    "end_ecef_m": [
+     4834654.808,
+     25688595.882,
+     4804412.338
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 20199999.999672893,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 25803488.934,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Reference ground-space (45N 0E, h=0 to 20200 km altitude), elevation 0 deg.",
+   "expected": {
+    "estimated_error_m": 2.7070210835970126e-12,
+    "excess_m": 87.78761448798022
+   },
+   "id": "ref_meo_el0",
+   "inputs": {
+    "end_ecef_m": [
+     4517590.879,
+     25803488.934,
+     4487348.409
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 550000.0006929273,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 550000.0004912969,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Reference ground-space (45N 0E, h=0 to 550 km altitude), elevation 90 deg.",
+   "expected": {
+    "estimated_error_m": 3.3561917443495242e-12,
+    "excess_m": 2.4010241825420344
+   },
+   "id": "ref_leo_el90",
+   "inputs": {
+    "end_ecef_m": [
+     4906499.609,
+     0.0,
+     4876257.139
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 550000.0000434918,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 992892.9005755212,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Reference ground-space (45N 0E, h=0 to 550 km altitude), elevation 30 deg.",
+   "expected": {
+    "estimated_error_m": 3.6251265002761583e-12,
+    "excess_m": 4.7861028045021285
+   },
+   "id": "ref_leo_el30",
+   "inputs": {
+    "end_ecef_m": [
+     4438696.293,
+     608020.244,
+     5268324.298
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 550000.0003597587,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 1518521.461065248,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Reference ground-space (45N 0E, h=0 to 550 km altitude), elevation 15 deg.",
+   "expected": {
+    "estimated_error_m": 4.16604553058285e-12,
+    "excess_m": 9.138436406053076
+   },
+   "id": "ref_leo_el15",
+   "inputs": {
+    "end_ecef_m": [
+     4062110.046,
+     1037169.446,
+     5498646.673
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 549999.9998585396,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 2206477.2635729495,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Reference ground-space (45N 0E, h=0 to 550 km altitude), elevation 5 deg.",
+   "expected": {
+    "estimated_error_m": 3.336068231739609e-12,
+    "excess_m": 24.578120792334396
+   },
+   "id": "ref_leo_el5",
+   "inputs": {
+    "end_ecef_m": [
+     3554532.103,
+     1554277.946,
+     5722370.585
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 550000.0001869192,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 2597217.6432825406,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Reference ground-space (45N 0E, h=0 to 550 km altitude), elevation 1 deg.",
+   "expected": {
+    "estimated_error_m": 2.5550549920897358e-12,
+    "excess_m": 61.19130168006838
+   },
+   "id": "ref_leo_el1",
+   "inputs": {
+    "end_ecef_m": [
+     3251231.364,
+     1836230.498,
+     5817810.969
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 8,
+    "breakpoint_count": 10,
+    "end_height_m": 550000.0002483064,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 2706372.750039962,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Reference ground-space (45N 0E, h=0 to 550 km altitude), elevation 0 deg.",
+   "expected": {
+    "estimated_error_m": 2.2226244397822566e-12,
+    "excess_m": 87.7195793074711
+   },
+   "id": "ref_leo_el0",
+   "inputs": {
+    "end_ecef_m": [
+     3164404.504,
+     1913694.524,
+     5840534.784
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 0.00020163040608167648,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 25253984.93004361,
+    "start_height_m": 20200000.000540026
+   },
+   "description": "Exact endpoints of ref_meo_el5 swapped (space-to-ground symmetry check).",
+   "expected": {
+    "estimated_error_m": 3.331058867256961e-12,
+    "excess_m": 24.581794788057024
+   },
+   "id": "ref_meo_el5_swapped",
+   "inputs": {
+    "end_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     6073953.986,
+     25157885.893,
+     6043711.516
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 20199999.99987812,
+    "min_height_m": 0.00015807710587978363,
+    "segment_length_m": 25251583.422996376,
+    "start_height_m": 0.00015807710587978363
+   },
+   "description": "Equatorial ground-space (0N 30E, 5 deg el to 20200 km).",
+   "expected": {
+    "estimated_error_m": 3.3300556368037865e-12,
+    "excess_m": 24.57799348028605
+   },
+   "id": "ref_equator_el5",
+   "inputs": {
+    "end_ecef_m": [
+     -5148151.622,
+     26074775.191,
+     0.0
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     5523628.671,
+     3189068.5,
+     0.0
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 10,
+    "end_height_m": 20200000.000374593,
+    "min_height_m": -0.0003926428034901619,
+    "segment_length_m": 25247672.968981195,
+    "start_height_m": -0.0003926428034901619
+   },
+   "description": "High-latitude ground-space (75N 100W, 5 deg el to 20200 km).",
+   "expected": {
+    "estimated_error_m": 3.324532284258415e-12,
+    "excess_m": 24.583971950085456
+   },
+   "id": "ref_arctic_el5",
+   "inputs": {
+    "end_ecef_m": [
+     -4605161.313,
+     -26117167.629,
+     1754553.281
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     -287554.949,
+     -1630805.154,
+     6138765.682
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 7,
+    "breakpoint_count": 9,
+    "end_height_m": 20199999.99999812,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 24206196.768517975,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Reference ground-space (15 deg el) with pressure_scale = 0.95.",
+   "expected": {
+    "estimated_error_m": 4.1243647948654205e-12,
+    "excess_m": 8.699829339666282
+   },
+   "id": "ref_meo_el15_pscale095",
+   "inputs": {
+    "end_ecef_m": [
+     8947632.352,
+     23381390.615,
+     8917389.882
+    ],
+    "pressure_scale": 0.95,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 1,
+    "breakpoint_count": 3,
+    "end_height_m": -0.0004214337095618248,
+    "min_height_m": -0.0004214337095618248,
+    "segment_length_m": 75056.87815281993,
+    "start_height_m": 10000.000292504206
+   },
+   "description": "Air-to-ground slant path from 10 km altitude to sea-level ground (~74 km horizontal).",
+   "expected": {
+    "estimated_error_m": 3.2738816287588197e-12,
+    "excess_m": 13.590085575159238
+   },
+   "id": "ref_air_ground_10km_slant",
+   "inputs": {
+    "end_ecef_m": [
+     -1266325.909,
+     -4725992.631,
+     4077985.572
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     -1203293.922,
+     -4720710.124,
+     4118391.001
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 1,
+    "breakpoint_count": 3,
+    "end_height_m": 10000.000292504206,
+    "min_height_m": -0.0004214337095618248,
+    "segment_length_m": 75056.87815281993,
+    "start_height_m": -0.0004214337095618248
+   },
+   "description": "Exact endpoints of ref_air_ground_10km_slant swapped (ground-to-air).",
+   "expected": {
+    "estimated_error_m": 3.273389429884569e-12,
+    "excess_m": 13.590085575159236
+   },
+   "id": "ref_ground_air_10km_swapped",
+   "inputs": {
+    "end_ecef_m": [
+     -1203293.922,
+     -4720710.124,
+     4118391.001
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     -1266325.909,
+     -4725992.631,
+     4077985.572
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 1,
+    "breakpoint_count": 3,
+    "end_height_m": 10000.000187017024,
+    "min_height_m": -0.0004214337095618248,
+    "segment_length_m": 10000.000608451022,
+    "start_height_m": -0.0004214337095618248
+   },
+   "description": "Exact vertical path along WGS84 normal from 0 m to 10 km altitude (40N 105W).",
+   "expected": {
+    "estimated_error_m": 3.70165437653854e-12,
+    "excess_m": 1.795175953994693
+   },
+   "id": "ref_vertical_0_10km",
+   "inputs": {
+    "end_ecef_m": [
+     -1268308.578,
+     -4733392.053,
+     4084413.448
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     -1266325.909,
+     -4725992.631,
+     4077985.572
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 2,
+    "breakpoint_count": 5,
+    "end_height_m": 0.00025364942848682404,
+    "min_height_m": -70.67579627968371,
+    "segment_length_m": 60002.67295205243,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "60 km sea-level ground-ground chord dipping ~71 m below WGS84 ellipsoid (N clamped to N(0)).",
+   "expected": {
+    "estimated_error_m": 8.64114778357262e-20,
+    "excess_m": 19.064071389642987
+   },
+   "id": "ref_ground_ground_60km_dip",
+   "inputs": {
+    "end_ecef_m": [
+     4474963.149,
+     0.0,
+     4529576.331
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 2,
+    "breakpoint_count": 5,
+    "end_height_m": 20.000245871022344,
+    "min_height_m": -50.67611885257065,
+    "segment_length_m": 60002.86175079903,
+    "start_height_m": 20.000009830109775
+   },
+   "description": "60 km ground-ground chord from h=20 m dipping to ~-51 m (crosses sea level h=0 twice).",
+   "expected": {
+    "estimated_error_m": 1.51785991183336e-14,
+    "excess_m": 19.059882647065415
+   },
+   "id": "ref_ground_ground_60km_cross0",
+   "inputs": {
+    "end_ecef_m": [
+     4474977.157,
+     0.0,
+     4529590.606
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4517605.021,
+     0.0,
+     4487362.551
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 1,
+    "breakpoint_count": 4,
+    "end_height_m": -0.0003278106451034546,
+    "min_height_m": -3141.918755553663,
+    "segment_length_m": 400008.60411340505,
+    "start_height_m": 6.825197488069534e-05
+   },
+   "description": "400 km sea-level ground-ground chord dipping ~3.1 km below WGS84 ellipsoid.",
+   "expected": {
+    "estimated_error_m": 2.6046263128069737e-21,
+    "excess_m": 127.09088129096023
+   },
+   "id": "ref_ground_ground_400km_dip",
+   "inputs": {
+    "end_ecef_m": [
+     4373921.967,
+     0.0,
+     4626573.039
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     4656771.701,
+     0.0,
+     4343725.18
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 4,
+    "breakpoint_count": 5,
+    "end_height_m": 11999.999901121482,
+    "min_height_m": 4927.126897358336,
+    "segment_length_m": 601474.382,
+    "start_height_m": 11999.999901121482
+   },
+   "description": "600 km air-to-air chord at 12 km altitude dipping to ~4.9 km (crosses tropopause twice).",
+   "expected": {
+    "estimated_error_m": 2.511851837638801e-12,
+    "excess_m": 79.38397700269103
+   },
+   "id": "ref_air_air_12km_600km",
+   "inputs": {
+    "end_ecef_m": [
+     5231619.926,
+     300737.191,
+     3644749.827
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     5231619.926,
+     -300737.191,
+     3644749.827
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 14,
+    "breakpoint_count": 17,
+    "end_height_m": 549999.9998916173,
+    "min_height_m": 10000.0,
+    "segment_length_m": 5363128.922,
+    "start_height_m": 549999.9998916173
+   },
+   "description": "Satellite-to-satellite 550 km LEO limb path with 10 km tangent altitude (crosses all layers twice).",
+   "expected": {
+    "estimated_error_m": 2.5496409197259297e-12,
+    "excess_m": 47.789204196762874
+   },
+   "id": "ref_sat_sat_limb_10km",
+   "inputs": {
+    "end_ecef_m": [
+     6388137.0,
+     2681564.461,
+     0.0
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     6388137.0,
+     -2681564.461,
+     0.0
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 10,
+    "breakpoint_count": 13,
+    "end_height_m": 549999.9999886388,
+    "min_height_m": 25000.0,
+    "segment_length_m": 5291093.97,
+    "start_height_m": 549999.9999886388
+   },
+   "description": "Satellite-to-satellite 550 km LEO limb path with 25 km stratospheric tangent altitude.",
+   "expected": {
+    "estimated_error_m": 2.6726425553339228e-12,
+    "excess_m": 4.564041577789206
+   },
+   "id": "ref_sat_sat_limb_25km",
+   "inputs": {
+    "end_ecef_m": [
+     6403137.0,
+     2645546.985,
+     0.0
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     6403137.0,
+     -2645546.985,
+     0.0
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 14,
+    "breakpoint_count": 19,
+    "end_height_m": 549999.9999456452,
+    "min_height_m": -500.0,
+    "segment_length_m": 5412884.106,
+    "start_height_m": 549999.9999456452
+   },
+   "description": "Satellite-to-satellite 550 km LEO limb path grazing -500 m below ellipsoid (exercises h<0 and all layers twice).",
+   "expected": {
+    "estimated_error_m": 3.2906685232718918e-12,
+    "excess_m": 185.1633828678597
+   },
+   "id": "ref_sat_sat_limb_dip_neg",
+   "inputs": {
+    "end_ecef_m": [
+     6377637.0,
+     2706442.053,
+     0.0
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     6377637.0,
+     -2706442.053,
+     0.0
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 2,
+    "breakpoint_count": 3,
+    "end_height_m": 100.00051714200526,
+    "min_height_m": 99.99993022158742,
+    "segment_length_m": 99.9994619385562,
+    "start_height_m": 99.99994435999542
+   },
+   "description": "Short 100 m horizontal path at 100 m altitude (~30.4 mm excess).",
+   "expected": {
+    "estimated_error_m": 9.043691721425754e-17,
+    "excess_m": 0.03130182993283691
+   },
+   "id": "ref_short_100m",
+   "inputs": {
+    "end_ecef_m": [
+     5339943.632,
+     1430937.111,
+     3170423.735
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     5339969.514,
+     1430840.519,
+     3170423.735
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 0,
+    "breakpoint_count": 2,
+    "end_height_m": 550000.0,
+    "min_height_m": 90000.0,
+    "segment_length_m": 460000.0,
+    "start_height_m": 90000.0
+   },
+   "description": "Vertical segment from 90 km to 550 km (entirely above 86 km top): excess_m = 0.",
+   "expected": {
+    "estimated_error_m": 0.0,
+    "excess_m": 0.0
+   },
+   "id": "ref_above_top_zero",
+   "inputs": {
+    "end_ecef_m": [
+     6928137.0,
+     0.0,
+     0.0
+    ],
+    "pressure_scale": 1.0,
+    "start_ecef_m": [
+     6468137.0,
+     0.0,
+     0.0
+    ]
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 1,
+    "breakpoint_count": 3,
+    "end_height_m": 20200000.000246517,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 20200000.000044886,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Surface exponential ground-space (45N 0E, h0=0 to 20200 km), elevation 90 deg.",
+   "expected": {
+    "estimated_error_m": 3.418765280902699e-12,
+    "excess_m": 2.3965540489453634
+   },
+   "id": "surf_meo_el90",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "end_ecef_m": [
+     18801147.859,
+     0.0,
+     18770905.389
+    ],
+    "h0_m": 0.0,
+    "p0_hpa": 1013.25,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ],
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 1,
+    "breakpoint_count": 3,
+    "end_height_m": 20199999.999635916,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 22811175.751252256,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Surface exponential ground-space (45N 0E, h0=0 to 20200 km), elevation 30 deg.",
+   "expected": {
+    "estimated_error_m": 3.152444223661129e-12,
+    "excess_m": 4.77491011233549
+   },
+   "id": "surf_meo_el30",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "end_ecef_m": [
+     12582559.409,
+     19755057.691,
+     12552316.939
+    ],
+    "h0_m": 0.0,
+    "p0_hpa": 1013.25,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ],
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 1,
+    "breakpoint_count": 3,
+    "end_height_m": 20199999.99999812,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 24206196.768517975,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Surface exponential ground-space (45N 0E, h0=0 to 20200 km), elevation 15 deg.",
+   "expected": {
+    "estimated_error_m": 3.404713611093919e-12,
+    "excess_m": 9.102718743795192
+   },
+   "id": "surf_meo_el15",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "end_ecef_m": [
+     8947632.352,
+     23381390.615,
+     8917389.882
+    ],
+    "h0_m": 0.0,
+    "p0_hpa": 1013.25,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ],
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 1,
+    "breakpoint_count": 3,
+    "end_height_m": 20200000.000540026,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 25253984.93004361,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Surface exponential ground-space (45N 0E, h0=0 to 20200 km), elevation 5 deg.",
+   "expected": {
+    "estimated_error_m": 3.2222054424614278e-12,
+    "excess_m": 24.26159882604584
+   },
+   "id": "surf_meo_el5",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "end_ecef_m": [
+     6073953.986,
+     25157885.893,
+     6043711.516
+    ],
+    "h0_m": 0.0,
+    "p0_hpa": 1013.25,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ],
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 1,
+    "breakpoint_count": 3,
+    "end_height_m": 20199999.9998543,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 25692508.975552645,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Surface exponential ground-space (45N 0E, h0=0 to 20200 km), elevation 1 deg.",
+   "expected": {
+    "estimated_error_m": 3.0099992753129932e-12,
+    "excess_m": 59.69103376465867
+   },
+   "id": "surf_meo_el1",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "end_ecef_m": [
+     4834654.808,
+     25688595.882,
+     4804412.338
+    ],
+    "h0_m": 0.0,
+    "p0_hpa": 1013.25,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ],
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 1,
+    "breakpoint_count": 3,
+    "end_height_m": 20199999.999672893,
+    "min_height_m": 0.00020163040608167648,
+    "segment_length_m": 25803488.934,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Surface exponential ground-space (45N 0E, h0=0 to 20200 km), elevation 0 deg.",
+   "expected": {
+    "estimated_error_m": 2.9965027369218003e-12,
+    "excess_m": 85.87456071616536
+   },
+   "id": "surf_meo_el0",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "end_ecef_m": [
+     4517590.879,
+     25803488.934,
+     4487348.409
+    ],
+    "h0_m": 0.0,
+    "p0_hpa": 1013.25,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ],
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 1,
+    "breakpoint_count": 3,
+    "end_height_m": 10000.000187017024,
+    "min_height_m": -0.0004214337095618248,
+    "segment_length_m": 10000.000608451022,
+    "start_height_m": -0.0004214337095618248
+   },
+   "description": "Surface exponential exact vertical path 0 to 10 km (matches closed-form analytic integral).",
+   "expected": {
+    "estimated_error_m": 3.645642005870956e-12,
+    "excess_m": 1.6891418535173612
+   },
+   "id": "surf_vertical_0_10km",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "end_ecef_m": [
+     -1268308.578,
+     -4733392.053,
+     4084413.448
+    ],
+    "h0_m": 0.0,
+    "p0_hpa": 1013.25,
+    "start_ecef_m": [
+     -1266325.909,
+     -4725992.631,
+     4077985.572
+    ],
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 2,
+    "breakpoint_count": 3,
+    "end_height_m": 100.00051714200526,
+    "min_height_m": 99.99993022158742,
+    "segment_length_m": 99.9994619385562,
+    "start_height_m": 99.99994435999542
+   },
+   "description": "Surface exponential short 100 m path at 100 m altitude.",
+   "expected": {
+    "estimated_error_m": 1.0414123267447433e-16,
+    "excess_m": 0.03123227235156287
+   },
+   "id": "surf_short_100m",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "end_ecef_m": [
+     5339943.632,
+     1430937.111,
+     3170423.735
+    ],
+    "h0_m": 0.0,
+    "p0_hpa": 1013.25,
+    "start_ecef_m": [
+     5339969.514,
+     1430840.519,
+     3170423.735
+    ],
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 2,
+    "breakpoint_count": 5,
+    "end_height_m": 0.00025364942848682404,
+    "min_height_m": -70.67579627968371,
+    "segment_length_m": 60002.67295205243,
+    "start_height_m": 0.00020163040608167648
+   },
+   "description": "Surface exponential 60 km ground-ground chord dipping below ellipsoid.",
+   "expected": {
+    "estimated_error_m": 9.928637863399157e-20,
+    "excess_m": 19.064071389642905
+   },
+   "id": "surf_ground_ground_60km_dip",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "end_ecef_m": [
+     4474963.149,
+     0.0,
+     4529576.331
+    ],
+    "h0_m": 0.0,
+    "p0_hpa": 1013.25,
+    "start_ecef_m": [
+     4517590.879,
+     0.0,
+     4487348.409
+    ],
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 1,
+    "breakpoint_count": 3,
+    "end_height_m": 550000.000031949,
+    "min_height_m": 1499.999905044213,
+    "segment_length_m": 1810078.6105984426,
+    "start_height_m": 1499.999905044213
+   },
+   "description": "Surface exponential from elevated station h0=1500 m, 10 deg el to 550 km.",
+   "expected": {
+    "estimated_error_m": 3.359154319586061e-12,
+    "excess_m": 11.00707651135755
+   },
+   "id": "surf_elevated_h0_1500m_el10",
+   "inputs": {
+    "e0_hpa": 6.0,
+    "end_ecef_m": [
+     -2227089.619,
+     -6118878.44,
+     2358808.414
+    ],
+    "h0_m": 1500.0,
+    "p0_hpa": 845.6,
+    "start_ecef_m": [
+     -1789331.587,
+     -4916148.132,
+     3638727.274
+    ],
+    "t0_k": 278.4
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "active_subintervals": 1,
+    "breakpoint_count": 3,
+    "end_height_m": 1499.999905044213,
+    "min_height_m": 1499.999905044213,
+    "segment_length_m": 1810078.6105984426,
+    "start_height_m": 550000.000031949
+   },
+   "description": "Exact endpoints of surf_elevated_h0_1500m_el10 swapped.",
+   "expected": {
+    "estimated_error_m": 3.3544471713767955e-12,
+    "excess_m": 11.007076511357598
+   },
+   "id": "surf_elevated_h0_1500m_swapped",
+   "inputs": {
+    "e0_hpa": 6.0,
+    "end_ecef_m": [
+     -1789331.587,
+     -4916148.132,
+     3638727.274
+    ],
+    "h0_m": 1500.0,
+    "p0_hpa": 845.6,
+    "start_ecef_m": [
+     -2227089.619,
+     -6118878.44,
+     2358808.414
+    ],
+    "t0_k": 278.4
+   },
+   "model": "surface"
+  }
+ ],
+ "profile": [
+  {
+   "breakdown": {
+    "geopotential_km": 0.0,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "vapour_density_g_m3": 7.5,
+    "vapour_hpa": 9.972888786340564
+   },
+   "description": "Negative altitude (-500 m): uses N(0).",
+   "expected": {
+    "n_units": 317.7203689721863
+   },
+   "id": "ref_neg_500m",
+   "inputs": {
+    "height_m": -500.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 0.0,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "vapour_density_g_m3": 7.5,
+    "vapour_hpa": 9.972888786340564
+   },
+   "description": "Negative altitude (-1 m): uses N(0).",
+   "expected": {
+    "n_units": 317.7203689721863
+   },
+   "id": "ref_neg_1m",
+   "inputs": {
+    "height_m": -1.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 0.0,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "vapour_density_g_m3": 7.5,
+    "vapour_hpa": 9.972888786340564
+   },
+   "description": "Sea level (0 m), standard pressure_scale = 1.",
+   "expected": {
+    "n_units": 317.7203689721863
+   },
+   "id": "ref_0m",
+   "inputs": {
+    "height_m": 0.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 0.9998427120469674,
+    "pressure_hpa": 898.7634661288288,
+    "temperature_k": 281.6510223716947,
+    "vapour_density_g_m3": 4.54897994784475,
+    "vapour_hpa": 5.912435870137575
+   },
+   "description": "1 km geometric height.",
+   "expected": {
+    "n_units": 275.4577566309137
+   },
+   "id": "ref_1000m",
+   "inputs": {
+    "height_m": 1000.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 1.999370947130308,
+    "pressure_hpa": 795.0153456241843,
+    "temperature_k": 275.15408884365297,
+    "vapour_density_g_m3": 2.7590958087858173,
+    "vapour_hpa": 3.503352530220597
+   },
+   "description": "2 km geometric height (one water vapour scale height).",
+   "expected": {
+    "n_units": 241.49448732031186
+   },
+   "id": "ref_2000m",
+   "inputs": {
+    "height_m": 2000.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 4.996070273568692,
+    "pressure_hpa": 540.4847976369687,
+    "temperature_k": 255.67554322180348,
+    "vapour_density_g_m3": 0.615637489679241,
+    "vapour_hpa": 0.7263657111280453
+   },
+   "description": "5 km geometric height.",
+   "expected": {
+    "n_units": 168.19330714732808
+   },
+   "id": "ref_5000m",
+   "inputs": {
+    "height_m": 5000.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 9.984293438772527,
+    "pressure_hpa": 265.0010073268992,
+    "temperature_k": 223.25209264797854,
+    "vapour_density_g_m3": 0.050534602493141005,
+    "vapour_hpa": 0.052062555411755806
+   },
+   "description": "10 km geometric height (cruise altitude).",
+   "expected": {
+    "n_units": 92.50187379884758
+   },
+   "id": "ref_10000m",
+   "inputs": {
+    "height_m": 10000.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 10.999999999999998,
+    "pressure_hpa": 226.32257351041983,
+    "temperature_k": 216.64999999999998,
+    "vapour_density_g_m3": 0.030359952365103825,
+    "vapour_hpa": 0.03035294729995267
+   },
+   "description": "Exact geopotential layer boundary H = 11 km' (h = 11019.068 m).",
+   "expected": {
+    "n_units": 81.30625301886617
+   },
+   "id": "ref_layer_11km_gp",
+   "inputs": {
+    "height_m": 11019.067832000108,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 20.0,
+    "pressure_hpa": 54.749797399528916,
+    "temperature_k": 216.65,
+    "vapour_density_g_m3": 0.00032992050703044057,
+    "vapour_hpa": 0.00032984438324017054
+   },
+   "description": "Exact geopotential layer boundary H = 20 km' (h = 20063.124 m).",
+   "expected": {
+    "n_units": 19.61298573506542
+   },
+   "id": "ref_layer_20km_gp",
+   "inputs": {
+    "height_m": 20063.12368170136,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 32.0,
+    "pressure_hpa": 8.680422362780357,
+    "temperature_k": 228.65,
+    "vapour_density_g_m3": 7.783818752654318e-07,
+    "vapour_hpa": 8.21306025747305e-07
+   },
+   "description": "Exact geopotential layer boundary H = 32 km' (h = 32161.903 m).",
+   "expected": {
+    "n_units": 2.945996578808711
+   },
+   "id": "ref_layer_32km_gp",
+   "inputs": {
+    "height_m": 32161.903222980898,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 47.0,
+    "pressure_hpa": 1.10910615503519,
+    "temperature_k": 270.65,
+    "vapour_density_g_m3": 3.9184957363283967e-10,
+    "vapour_hpa": 4.894051089235259e-10
+   },
+   "description": "Exact geopotential layer boundary H = 47 km' (h = 47350.092 m).",
+   "expected": {
+    "n_units": 0.3179997720527875
+   },
+   "id": "ref_layer_47km_gp",
+   "inputs": {
+    "height_m": 47350.09222212044,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 51.0,
+    "pressure_hpa": 0.6694166710290692,
+    "temperature_k": 270.65,
+    "vapour_density_g_m3": 5.140237222203228e-11,
+    "vapour_hpa": 6.419959410195218e-11
+   },
+   "description": "Exact geopotential layer boundary H = 51 km' (h = 51412.480 m).",
+   "expected": {
+    "n_units": 0.19193324869923598
+   },
+   "id": "ref_layer_51km_gp",
+   "inputs": {
+    "height_m": 51412.47962579011,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 71.00000000000001,
+    "pressure_hpa": 0.03956649357424777,
+    "temperature_k": 214.64999999999998,
+    "vapour_density_g_m3": 1.9207084034196354e-15,
+    "vapour_hpa": 1.902538342381286e-15
+   },
+   "description": "Exact geopotential layer boundary H = 71 km' (h = 71801.971 m).",
+   "expected": {
+    "n_units": 0.014304029356463731
+   },
+   "id": "ref_layer_71km_gp",
+   "inputs": {
+    "height_m": 71801.97067469583,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 10.980998045468379,
+    "pressure_hpa": 227.00154309343105,
+    "temperature_k": 216.77351270445553,
+    "vapour_density_g_m3": 0.0306507857884805,
+    "vapour_hpa": 0.030661183675684
+   },
+   "description": "11 km geometric (just below 11 km' geopotential).",
+   "expected": {
+    "n_units": 81.50529600106303
+   },
+   "id": "ref_11000m_geom",
+   "inputs": {
+    "height_m": 11000.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 14.964687968767214,
+    "pressure_hpa": 121.1197234943411,
+    "temperature_k": 216.65,
+    "vapour_density_g_m3": 0.0041481327761087525,
+    "vapour_hpa": 0.0041471756619472135
+   },
+   "description": "15 km geometric (isothermal lower stratosphere).",
+   "expected": {
+    "n_units": 43.415858182269574
+   },
+   "id": "ref_15000m",
+   "inputs": {
+    "height_m": 15000.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 24.90206472628423,
+    "pressure_hpa": 25.492765040893815,
+    "temperature_k": 221.55206472628424,
+    "vapour_density_g_m3": 2.7949898790590032e-05,
+    "vapour_hpa": 2.857571659412043e-05
+   },
+   "description": "25 km geometric (layer 20-32 km').",
+   "expected": {
+    "n_units": 8.929218407317073
+   },
+   "id": "ref_25000m",
+   "inputs": {
+    "height_m": 25000.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 39.74987360800755,
+    "pressure_hpa": 2.8715355709895647,
+    "temperature_k": 250.34964610242113,
+    "vapour_density_g_m3": 1.5458652168289185e-08,
+    "vapour_hpa": 1.7859105212513256e-08
+   },
+   "description": "40 km geometric (layer 32-47 km').",
+   "expected": {
+    "n_units": 0.8900798959742096
+   },
+   "id": "ref_40000m",
+   "inputs": {
+    "height_m": 40000.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 48.62518143809812,
+    "pressure_hpa": 0.9034040928291605,
+    "temperature_k": 270.65,
+    "vapour_density_g_m3": 1.7173011342341648e-10,
+    "vapour_hpa": 2.144843340934364e-10
+   },
+   "description": "49 km geometric (isothermal stratopause 47-51 km').",
+   "expected": {
+    "n_units": 0.25902145907822355
+   },
+   "id": "ref_49000m",
+   "inputs": {
+    "height_m": 49000.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 59.438969724001154,
+    "pressure_hpa": 0.21959722201001486,
+    "temperature_k": 247.02088477279676,
+    "vapour_density_g_m3": 7.018217226630131e-13,
+    "vapour_hpa": 8.000213331102256e-13
+   },
+   "description": "60 km geometric (mesosphere 51-71 km').",
+   "expected": {
+    "n_units": 0.06898503519190614
+   },
+   "id": "ref_60000m",
+   "inputs": {
+    "height_m": 60000.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 79.00571187456558,
+    "pressure_hpa": 0.010525423887978285,
+    "temperature_k": 198.63857625086885,
+    "vapour_density_g_m3": 3.186265691468692e-17,
+    "vapour_hpa": 2.9206981103383994e-17
+   },
+   "description": "80 km geometric (upper mesosphere 71-84.852 km').",
+   "expected": {
+    "n_units": 0.004111854349356762
+   },
+   "id": "ref_80000m",
+   "inputs": {
+    "height_m": 80000.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 84.85199999999999,
+    "pressure_hpa": 0.003734102192572185,
+    "temperature_k": 186.94600000000003,
+    "vapour_density_g_m3": 1.5863856321840401e-18,
+    "vapour_hpa": 1.3685669053727624e-18
+   },
+   "description": "Exact H = 84.852 km' geopotential (h = 85999.953 m, just below 86 km).",
+   "expected": {
+    "n_units": 0.0015500001612423066
+   },
+   "id": "ref_84852m_gp",
+   "inputs": {
+    "height_m": 85999.95290624202,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 84.85107236318568,
+    "pressure_hpa": 0.0037347352435073843,
+    "temperature_k": 186.94785527362865,
+    "vapour_density_g_m3": 1.5871416506589985e-18,
+    "vapour_hpa": 1.3692327069965231e-18
+   },
+   "description": "1 m below geometric top (85999 m): non-zero.",
+   "expected": {
+    "n_units": 0.0015502475515003027
+   },
+   "id": "ref_below_top_85999m",
+   "inputs": {
+    "height_m": 85999.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 84.85204584490573,
+    "pressure_hpa": 0.0,
+    "temperature_k": 0.0,
+    "vapour_density_g_m3": 0.0,
+    "vapour_hpa": 0.0
+   },
+   "description": "At geometric top (86000 m): exactly zero.",
+   "expected": {
+    "n_units": 0.0
+   },
+   "id": "ref_at_top_86000m",
+   "inputs": {
+    "height_m": 86000.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 88.74355607136974,
+    "pressure_hpa": 0.0,
+    "temperature_k": 0.0,
+    "vapour_density_g_m3": 0.0,
+    "vapour_hpa": 0.0
+   },
+   "description": "Above geometric top (90000 m): exactly zero.",
+   "expected": {
+    "n_units": 0.0
+   },
+   "id": "ref_above_top_90000m",
+   "inputs": {
+    "height_m": 90000.0,
+    "pressure_scale": 1.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 0.0,
+    "pressure_hpa": 962.5875,
+    "temperature_k": 288.15,
+    "vapour_density_g_m3": 7.5,
+    "vapour_hpa": 9.972888786340564
+   },
+   "description": "Sea level with pressure_scale = 0.95 (scales P only, not e).",
+   "expected": {
+    "n_units": 304.07674585922433
+   },
+   "id": "ref_pscale_095_0m",
+   "inputs": {
+    "height_m": 0.0,
+    "pressure_scale": 0.95
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 4.996070273568692,
+    "pressure_hpa": 567.5090375188171,
+    "temperature_k": 255.67554322180348,
+    "vapour_density_g_m3": 0.615637489679241,
+    "vapour_hpa": 0.7263657111280453
+   },
+   "description": "5 km with pressure_scale = 1.05.",
+   "expected": {
+    "n_units": 176.3954253022592
+   },
+   "id": "ref_pscale_105_5km",
+   "inputs": {
+    "height_m": 5000.0,
+    "pressure_scale": 1.05
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "geopotential_km": 0.0,
+    "pressure_hpa": 0.0,
+    "temperature_k": 288.15,
+    "vapour_density_g_m3": 7.5,
+    "vapour_hpa": 9.972888786340564
+   },
+   "description": "Sea level with pressure_scale = 0.0 (isolates wet term only).",
+   "expected": {
+    "n_units": 44.84790671294635
+   },
+   "id": "ref_pscale_0_0m",
+   "inputs": {
+    "height_m": 0.0,
+    "pressure_scale": 0.0
+   },
+   "model": "reference"
+  },
+  {
+   "breakdown": {
+    "hh_m": 8454.041508636548,
+    "n_dry": 272.87246225923997,
+    "n_wet": 44.84790671294635
+   },
+   "description": "Surface profile at -200 m (h0=0): uses N(0).",
+   "expected": {
+    "n_units": 317.7203689721863
+   },
+   "id": "surf_neg_200m",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "h0_m": 0.0,
+    "height_m": -200.0,
+    "p0_hpa": 1013.25,
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "hh_m": 8454.041508636548,
+    "n_dry": 272.87246225923997,
+    "n_wet": 44.84790671294635
+   },
+   "description": "Surface profile at sea level (h0=0, ISA + 7.5 g/m3).",
+   "expected": {
+    "n_units": 317.7203689721863
+   },
+   "id": "surf_0m",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "h0_m": 0.0,
+    "height_m": 0.0,
+    "p0_hpa": 1013.25,
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "hh_m": 8454.041508636548,
+    "n_dry": 215.3858937012809,
+    "n_wet": 16.49862285926768
+   },
+   "description": "Surface profile at 2000 m (one wet scale height).",
+   "expected": {
+    "n_units": 231.88451656054858
+   },
+   "id": "surf_2000m",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "h0_m": 0.0,
+    "height_m": 2000.0,
+    "p0_hpa": 1013.25,
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "hh_m": 8454.041508636548,
+    "n_dry": 83.60792475928616,
+    "n_wet": 0.3021828184517618
+   },
+   "description": "Surface profile at 10 km.",
+   "expected": {
+    "n_units": 83.91010757773793
+   },
+   "id": "surf_10000m",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "h0_m": 0.0,
+    "height_m": 10000.0,
+    "p0_hpa": 1013.25,
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "hh_m": 8454.041508636548,
+    "n_dry": 0.7368827337483524,
+    "n_wet": 6.22845210890542e-10
+   },
+   "description": "Surface profile at 50 km.",
+   "expected": {
+    "n_units": 0.7368827343711977
+   },
+   "id": "surf_50000m",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "h0_m": 0.0,
+    "height_m": 50000.0,
+    "p0_hpa": 1013.25,
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "hh_m": 8454.041508636548,
+    "n_dry": 0.0019901619671702786,
+    "n_wet": 8.654365426507397e-21
+   },
+   "description": "1 m below surface top (99999 m): non-zero.",
+   "expected": {
+    "n_units": 0.0019901619671702786
+   },
+   "id": "surf_below_top_99999m",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "h0_m": 0.0,
+    "height_m": 99999.0,
+    "p0_hpa": 1013.25,
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "hh_m": 8454.041508636548,
+    "n_dry": 0.0,
+    "n_wet": 0.0
+   },
+   "description": "At surface top (100000 m): exactly zero.",
+   "expected": {
+    "n_units": 0.0
+   },
+   "id": "surf_at_top_100000m",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "h0_m": 0.0,
+    "height_m": 100000.0,
+    "p0_hpa": 1013.25,
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "hh_m": 8454.041508636548,
+    "n_dry": 0.0,
+    "n_wet": 0.0
+   },
+   "description": "Above surface top (120000 m): exactly zero.",
+   "expected": {
+    "n_units": 0.0
+   },
+   "id": "surf_above_top_120000m",
+   "inputs": {
+    "e0_hpa": 9.972888786340564,
+    "h0_m": 0.0,
+    "height_m": 120000.0,
+    "p0_hpa": 1013.25,
+    "t0_k": 288.15
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "hh_m": 8167.985965658217,
+    "n_dry": 235.69885057471265,
+    "n_wet": 28.909111177170043
+   },
+   "description": "Elevated station h0=1500 m evaluated at h=1500 m.",
+   "expected": {
+    "n_units": 264.60796175188267
+   },
+   "id": "surf_elevated_h0_at_h0",
+   "inputs": {
+    "e0_hpa": 6.0,
+    "h0_m": 1500.0,
+    "height_m": 1500.0,
+    "p0_hpa": 845.6,
+    "t0_k": 278.4
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "hh_m": 8167.985965658217,
+    "n_dry": 283.21285014650925,
+    "n_wet": 61.200588842326646
+   },
+   "description": "Elevated station h0=1500 m extrapolated down to h=0 m.",
+   "expected": {
+    "n_units": 344.4134389888359
+   },
+   "id": "surf_elevated_h0_at_0m",
+   "inputs": {
+    "e0_hpa": 6.0,
+    "h0_m": 1500.0,
+    "height_m": 0.0,
+    "p0_hpa": 845.6,
+    "t0_k": 278.4
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "hh_m": 8167.985965658217,
+    "n_dry": 283.21285014650925,
+    "n_wet": 61.200588842326646
+   },
+   "description": "Elevated station h0=1500 m at h=-300 m: clamps to N(0).",
+   "expected": {
+    "n_units": 344.4134389888359
+   },
+   "id": "surf_elevated_h0_neg",
+   "inputs": {
+    "e0_hpa": 6.0,
+    "h0_m": 1500.0,
+    "height_m": -300.0,
+    "p0_hpa": 845.6,
+    "t0_k": 278.4
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "hh_m": 8167.985965658217,
+    "n_dry": 153.55406621036042,
+    "n_wet": 5.023650250904178
+   },
+   "description": "Elevated station h0=1500 m evaluated at h=5000 m.",
+   "expected": {
+    "n_units": 158.5777164612646
+   },
+   "id": "surf_elevated_h0_5km",
+   "inputs": {
+    "e0_hpa": 6.0,
+    "h0_m": 1500.0,
+    "height_m": 5000.0,
+    "p0_hpa": 845.6,
+    "t0_k": 278.4
+   },
+   "model": "surface"
+  },
+  {
+   "breakdown": {
+    "hh_m": 8948.404164963205,
+    "n_dry": 242.5246159850982,
+    "n_wet": 93.75547495220346
+   },
+   "description": "Hot humid sea-level station (T=305 K, e=30 hPa) at 500 m.",
+   "expected": {
+    "n_units": 336.2800909373017
+   },
+   "id": "surf_dry_humid",
+   "inputs": {
+    "e0_hpa": 30.0,
+    "h0_m": 0.0,
+    "height_m": 500.0,
+    "p0_hpa": 1008.0,
+    "t0_k": 305.0
+   },
+   "model": "surface"
+  }
+ ],
+ "schema_version": 1,
+ "source": "ITU-R P.835-7 (08/2024) Annex 1 Section 1.1; ITU-R P.453-14 Eq. (2)"
+}

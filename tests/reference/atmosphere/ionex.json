@@ -1,0 +1,2183 @@
+{
+ "cases": [
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 29.699999997320717,
+    "e1_tecu": 29.449999997261443,
+    "lon_rot0_deg": -20.000000001159254,
+    "lon_rot1_deg": -50.00000000115925,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     5809109.694840919,
+     -2114343.0166424215,
+     2882679.163778145
+    ],
+    "r_lower_m": 6371000.000001333,
+    "r_upper_m": 26571000.00010699,
+    "shell_radius_m": 6821000.0,
+    "w0": 1.0,
+    "w1": 0.0
+   },
+   "description": "Exact map 1 epoch (22:00 UT), radial through grid node (25N, -20W), mapping=1.",
+   "expected": {
+    "delay_s": 1.6086000704764902e-08,
+    "mapping": 1.0000000000000002,
+    "pierce_lat_rad": 0.4363323130705396,
+    "pierce_lon_rad": -0.3490658504190987,
+    "stec_tecu": 29.699999997320724,
+    "vtec_tecu": 29.699999997320717
+   },
+   "id": "epoch0_exact_grid_node",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     5425866.862,
+     -1974854.033,
+     2692500.946
+    ],
+    "unix_seconds_ut": 1767304800.0,
+    "upper_ecef_m": [
+     22629211.803,
+     -8236359.521,
+     11229389.833
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 22.449999998482866,
+    "e1_tecu": 21.599999998587858,
+    "lon_rot0_deg": 9.999999998840746,
+    "lon_rot1_deg": -20.000000001159254,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     5809109.694840919,
+     -2114343.0166424215,
+     2882679.163778145
+    ],
+    "r_lower_m": 6371000.000001333,
+    "r_upper_m": 26571000.00010699,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.0,
+    "w1": 1.0
+   },
+   "description": "Exact map 2 epoch (00:00 UT midnight), radial through grid node (25N, -20W).",
+   "expected": {
+    "delay_s": 1.169890960375592e-08,
+    "mapping": 1.0000000000000002,
+    "pierce_lat_rad": 0.4363323130705396,
+    "pierce_lon_rad": -0.3490658504190987,
+    "stec_tecu": 21.59999999858786,
+    "vtec_tecu": 21.599999998587858
+   },
+   "id": "epoch1_midnight_grid_node",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     5425866.862,
+     -1974854.033,
+     2692500.946
+    ],
+    "unix_seconds_ut": 1767312000.0,
+    "upper_ecef_m": [
+     22629211.803,
+     -8236359.521,
+     11229389.833
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 19.449999998775397,
+    "e1_tecu": 17.82999999894731,
+    "lon_rot0_deg": 9.999999998840746,
+    "lon_rot1_deg": -20.000000001159254,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     5809109.694840919,
+     -2114343.0166424215,
+     2882679.163778145
+    ],
+    "r_lower_m": 6371000.000001333,
+    "r_upper_m": 26571000.00010699,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.0,
+    "w1": 1.0
+   },
+   "description": "Exact map 3 epoch (02:00 UT, EXPONENT -2), radial through (25N, -20W).",
+   "expected": {
+    "delay_s": 9.657016585013418e-09,
+    "mapping": 1.0000000000000002,
+    "pierce_lat_rad": 0.4363323130705396,
+    "pierce_lon_rad": -0.3490658504190987,
+    "stec_tecu": 17.829999998947315,
+    "vtec_tecu": 17.82999999894731
+   },
+   "id": "epoch2_exp_m2_grid_node",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     5425866.862,
+     -1974854.033,
+     2692500.946
+    ],
+    "unix_seconds_ut": 1767319200.0,
+    "upper_ecef_m": [
+     22629211.803,
+     -8236359.521,
+     11229389.833
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 22.00499999819806,
+    "e1_tecu": 19.9999999983187,
+    "lon_rot0_deg": 9.999999998840746,
+    "lon_rot1_deg": -20.000000001159254,
+    "map_indices": [
+     2,
+     3
+    ],
+    "pierce_ecef_m": [
+     5809109.694840919,
+     -2114343.0166424215,
+     2882679.163778145
+    ],
+    "r_lower_m": 6371000.000001333,
+    "r_upper_m": 26571000.00010699,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.0,
+    "w1": 1.0
+   },
+   "description": "Exact map 4 epoch (04:00 UT, EXPONENT set back to -1), radial through (25N, -20W).",
+   "expected": {
+    "delay_s": 1.0832323706978974e-08,
+    "mapping": 1.0000000000000002,
+    "pierce_lat_rad": 0.4363323130705396,
+    "pierce_lon_rad": -0.3490658504190987,
+    "stec_tecu": 19.999999998318703,
+    "vtec_tecu": 19.9999999983187
+   },
+   "id": "epoch3_reverted_exp_m1",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     5425866.862,
+     -1974854.033,
+     2692500.946
+    ],
+    "unix_seconds_ut": 1767326400.0,
+    "upper_ecef_m": [
+     22629211.803,
+     -8236359.521,
+     11229389.833
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 15.300000001721857,
+    "e1_tecu": 15.800000001680434,
+    "lon_rot0_deg": -89.99999999691224,
+    "lon_rot1_deg": -119.99999999691224,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     -2793718.046842884,
+     -4838861.599756196,
+     -3912364.8721903856
+    ],
+    "r_lower_m": 6371000.00029236,
+    "r_upper_m": 26570999.999776512,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.0,
+    "w1": 1.0
+   },
+   "description": "Exact grid node (-35S, -120W) at UTC midnight.",
+   "expected": {
+    "delay_s": 8.557535730142927e-09,
+    "mapping": 1.0,
+    "pierce_lat_rad": -0.6108652381693618,
+    "pierce_lon_rad": -2.0943951023393037,
+    "stec_tecu": 15.800000001680434,
+    "vtec_tecu": 15.800000001680434
+   },
+   "id": "grid_node_south_west",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -2609408.837,
+     -4519628.684,
+     -3654255.476
+    ],
+    "unix_seconds_ut": 1767312000.0,
+    "upper_ecef_m": [
+     -10882844.484,
+     -18849639.578,
+     -15240499.49
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 22.94999999985875,
+    "e1_tecu": 21.5999999998569,
+    "lon_rot0_deg": 30.0,
+    "lon_rot1_deg": 0.0,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     6795044.035690169,
+     0.0,
+     594489.3212089405
+    ],
+    "r_lower_m": 6371000.000451798,
+    "r_upper_m": 26571000.000043605,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.0,
+    "w1": 1.0
+   },
+   "description": "Exact grid node (5N, 0E) at map 3 (EXPONENT -2).",
+   "expected": {
+    "delay_s": 1.1698909604443254e-08,
+    "mapping": 1.0000000000000002,
+    "pierce_lat_rad": 0.08726646258899749,
+    "pierce_lon_rad": 0.0,
+    "stec_tecu": 21.599999999856905,
+    "vtec_tecu": 21.5999999998569
+   },
+   "id": "grid_node_eq_prime",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     6346756.422,
+     0.0,
+     555269.237
+    ],
+    "unix_seconds_ut": 1767319200.0,
+    "upper_ecef_m": [
+     26469889.323,
+     0.0,
+     2315815.241
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 5.000000000005315,
+    "e1_tecu": 5.200000000004651,
+    "lon_rot0_deg": 59.9999999513611,
+    "lon_rot1_deg": 29.999999951361097,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     297244.6610818841,
+     514842.85426307976,
+     -6795044.035683107
+    ],
+    "r_lower_m": 6371000.000459849,
+    "r_upper_m": 26571000.00000844,
+    "shell_radius_m": 6821000.0,
+    "w0": 1.0,
+    "w1": 0.0
+   },
+   "description": "Exact southern edge row (-85S, 60E) at map 1.",
+   "expected": {
+    "delay_s": 2.708080926975276e-09,
+    "mapping": 1.0,
+    "pierce_lat_rad": -1.4835298641940202,
+    "pierce_lon_rad": 1.0471975503476887,
+    "stec_tecu": 5.000000000005315,
+    "vtec_tecu": 5.000000000005315
+   },
+   "id": "grid_node_neg_edge_lat",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     277634.619,
+     480877.265,
+     -6346756.422
+    ],
+    "unix_seconds_ut": 1767304800.0,
+    "upper_ecef_m": [
+     1157907.62,
+     2005554.829,
+     -26469889.323
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 11.129999999657135,
+    "e1_tecu": 10.79999999971428,
+    "lon_rot0_deg": -10.000000057144035,
+    "lon_rot1_deg": -40.000000057144035,
+    "map_indices": [
+     2,
+     3
+    ],
+    "pierce_ecef_m": [
+     455405.24056250195,
+     -382130.3701661912,
+     6795044.035697257
+    ],
+    "r_lower_m": 6371000.000445826,
+    "r_upper_m": 26570999.999986317,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.0,
+    "w1": 1.0
+   },
+   "description": "Exact northern edge row (+85N, -40W) at map 4.",
+   "expected": {
+    "delay_s": 5.849454802105629e-09,
+    "mapping": 1.0,
+    "pierce_lat_rad": 1.4835298642178218,
+    "pierce_lon_rad": -0.6981317017950833,
+    "stec_tecu": 10.79999999971428,
+    "vtec_tecu": 10.79999999971428
+   },
+   "id": "grid_node_pos_edge_lat",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     425360.913,
+     -356920.186,
+     6346756.422
+    ],
+    "unix_seconds_ut": 1767326400.0,
+    "upper_ecef_m": [
+     1774017.396,
+     -1488577.343,
+     26469889.323
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 20.274999999180768,
+    "e1_tecu": 19.79999999912868,
+    "lon_rot0_deg": 25.000000001052904,
+    "lon_rot1_deg": -4.999999998947098,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     6088008.077471397,
+     1073480.0829446332,
+     2882679.1635844945
+    ],
+    "r_lower_m": 6371000.000462355,
+    "r_upper_m": 26571000.000442047,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.5,
+    "w1": 0.5
+   },
+   "description": "Midpoint 23:00 UT between maps 1 and 2 (Sun-fixed rotation +15/-15 deg).",
+   "expected": {
+    "delay_s": 1.0852634314384071e-08,
+    "mapping": 1.0000000000000002,
+    "pierce_lat_rad": 0.4363323130392144,
+    "pierce_lon_rad": 0.17453292521780955,
+    "stec_tecu": 20.03749999915473,
+    "vtec_tecu": 20.037499999154726
+   },
+   "id": "interp_pre_midnight_2300",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     5686365.557,
+     1002659.67,
+     2692500.946
+    ],
+    "unix_seconds_ut": 1767308400.0,
+    "upper_ecef_m": [
+     23715652.05,
+     4181709.321,
+     11229389.833
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 29.65000000071401,
+    "e1_tecu": 29.45000000054708,
+    "lon_rot0_deg": -2.5000000030409844,
+    "lon_rot1_deg": -32.50000000304098,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     5705877.707701309,
+     -3294290.0309082223,
+     1765404.7062971035
+    ],
+    "r_lower_m": 6370999.999986902,
+    "r_upper_m": 26571000.000132747,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.08333333333333337,
+    "w1": 0.9166666666666666
+   },
+   "description": "23:50 UT just before midnight.",
+   "expected": {
+    "delay_s": 1.5959623596594502e-08,
+    "mapping": 0.9999999999999998,
+    "pierce_lat_rad": 0.26179938774645367,
+    "pierce_lon_rad": -0.523598775651374,
+    "stec_tecu": 29.466666667227653,
+    "vtec_tecu": 29.46666666722766
+   },
+   "id": "interp_near_midnight_2350",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     5329445.371,
+     -3076956.72,
+     1648936.136
+    ],
+    "unix_seconds_ut": 1767311400.0,
+    "upper_ecef_m": [
+     22227074.707,
+     -12832807.565,
+     6877080.847
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 22.747125000164523,
+    "e1_tecu": 22.183462500067225,
+    "lon_rot0_deg": 51.74999999769187,
+    "lon_rot1_deg": 21.749999997691873,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     4464402.459550528,
+     4958221.242409367,
+     -1418165.6428216386
+    ],
+    "r_lower_m": 6371000.00028111,
+    "r_upper_m": 26570999.999984894,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.875,
+    "w1": 0.125
+   },
+   "description": "00:15 UT just after midnight (maps 2 & 3, blending EXPONENT -1 and -2).",
+   "expected": {
+    "delay_s": 1.2282049979636431e-08,
+    "mapping": 0.9999999999999998,
+    "pierce_lat_rad": -0.2094395102024041,
+    "pierce_lon_rad": 0.8377580409169938,
+    "stec_tecu": 22.67666718765236,
+    "vtec_tecu": 22.676667187652363
+   },
+   "id": "interp_post_midnight_0015",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     4169873.636,
+     4631113.845,
+     -1324605.382
+    ],
+    "unix_seconds_ut": 1767312900.0,
+    "upper_ecef_m": [
+     17390945.279,
+     19314601.471,
+     -5524421.537
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 26.762000003065072,
+    "e1_tecu": 26.20940000320194,
+    "lon_rot0_deg": -62.000000004232646,
+    "lon_rot1_deg": -92.00000000423265,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     1301237.486078312,
+     -5636278.779562006,
+     3614579.301092122
+    ],
+    "r_lower_m": 6370999.999652909,
+    "r_upper_m": 26571000.00030089,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.5,
+    "w1": 0.5
+   },
+   "description": "01:00 UT midpoint between map 2 (-1) and map 3 (-2).",
+   "expected": {
+    "delay_s": 1.4345083803199724e-08,
+    "mapping": 1.0,
+    "pierce_lat_rad": 0.5585053605962516,
+    "pierce_lon_rad": -1.3439035241095074,
+    "stec_tecu": 26.485700003133505,
+    "vtec_tecu": 26.485700003133505
+   },
+   "id": "interp_0100_half",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     1215391.295,
+     -5264438.074,
+     3376115.632
+    ],
+    "unix_seconds_ut": 1767315600.0,
+    "upper_ecef_m": [
+     5068931.425,
+     -21955954.178,
+     14080484.77
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 21.76812499793248,
+    "e1_tecu": 23.685174997836985,
+    "lon_rot0_deg": 158.24999999785507,
+    "lon_rot1_deg": 128.24999999785507,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     -4029896.30787729,
+     4475653.273329427,
+     -3202265.5300103663
+    ],
+    "r_lower_m": 6371000.000514203,
+    "r_upper_m": 26571000.000108268,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.125,
+    "w1": 0.875
+   },
+   "description": "01:45 UT weighted 75% toward map 3 (EXPONENT -2).",
+   "expected": {
+    "delay_s": 1.269848596920932e-08,
+    "mapping": 0.9999999999999998,
+    "pierce_lat_rad": -0.4886921905995583,
+    "pierce_lon_rad": 2.303834612595079,
+    "stec_tecu": 23.44554374784892,
+    "vtec_tecu": 23.445543747848923
+   },
+   "id": "interp_0145_near_m3",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -3764033.042,
+     4180382.203,
+     -2991003.327
+    ],
+    "unix_seconds_ut": 1767318300.0,
+    "upper_ecef_m": [
+     -15698339.657,
+     17434772.486,
+     -12474328.895
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 17.21162500045278,
+    "e1_tecu": 16.86500000051247,
+    "lon_rot0_deg": -97.50000000304536,
+    "lon_rot1_deg": -127.50000000304536,
+    "map_indices": [
+     2,
+     3
+    ],
+    "pierce_ecef_m": [
+     -1181286.3220681741,
+     -4408620.571307297,
+     5068990.854552883
+    ],
+    "r_lower_m": 6370999.99988331,
+    "r_upper_m": 26571000.000282407,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.75,
+    "w1": 0.25
+   },
+   "description": "02:30 UT blending map 3 (-2) and map 4 (-1).",
+   "expected": {
+    "delay_s": 9.275160249627985e-09,
+    "mapping": 1.0000000000000002,
+    "pierce_lat_rad": 0.8377580409510507,
+    "pierce_lon_rad": -1.8325957146471976,
+    "stec_tecu": 17.124968750467705,
+    "vtec_tecu": 17.1249687504677
+   },
+   "id": "interp_0230_m3_m4",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -1103353.637,
+     -4117771.831,
+     4734575.683
+    ],
+    "unix_seconds_ut": 1767321000.0,
+    "upper_ecef_m": [
+     -4601665.277,
+     -17173648.615,
+     19746101.158
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 45.92999999933407,
+    "e1_tecu": 46.099999999512164,
+    "lon_rot0_deg": -139.99999999579703,
+    "lon_rot1_deg": -169.99999999579703,
+    "map_indices": [
+     2,
+     3
+    ],
+    "pierce_ecef_m": [
+     -6158401.322588738,
+     -2871709.6992649855,
+     -594489.3212537015
+    ],
+    "r_lower_m": 6370999.99993692,
+    "r_upper_m": 26570999.999587268,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.5,
+    "w1": 0.5
+   },
+   "description": "03:00 UT midpoint between map 3 (-2) and map 4 (-1).",
+   "expected": {
+    "delay_s": 2.4922468770614525e-08,
+    "mapping": 1.0,
+    "pierce_lat_rad": -0.08726646259558479,
+    "pierce_lon_rad": -2.7052603405178552,
+    "stec_tecu": 46.01499999942312,
+    "vtec_tecu": 46.01499999942312
+   },
+   "id": "interp_0300_half_m3_m4",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -5752114.767,
+     -2682255.167,
+     -555269.237
+    ],
+    "unix_seconds_ut": 1767322800.0,
+    "upper_ecef_m": [
+     -23989866.815,
+     -11186658.614,
+     -2315815.241
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 15.396687500459013,
+    "e1_tecu": 15.779375000340458,
+    "lon_rot0_deg": 123.74999999131735,
+    "lon_rot1_deg": 93.74999999131735,
+    "map_indices": [
+     2,
+     3
+    ],
+    "pierce_ecef_m": [
+     -279095.8302490454,
+     3190079.9427970834,
+     6022585.530824892
+    ],
+    "r_lower_m": 6370999.99996168,
+    "r_upper_m": 26571000.00001364,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.04166666666666663,
+    "w1": 0.9583333333333334
+   },
+   "description": "03:55 UT near end of IONEX span.",
+   "expected": {
+    "delay_s": 8.537728656264918e-09,
+    "mapping": 1.0000000000000002,
+    "pierce_lat_rad": 1.0821041362159214,
+    "pierce_lon_rad": 1.6580627892430724,
+    "stec_tecu": 15.763429687845402,
+    "vtec_tecu": 15.763429687845399
+   },
+   "id": "interp_0355_near_end",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -260683.116,
+     2979621.656,
+     5625259.114
+    ],
+    "unix_seconds_ut": 1767326100.0,
+    "upper_ecef_m": [
+     -1087209.4,
+     12426860.307,
+     23460800.49
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 39.500000000854286,
+    "e1_tecu": 42.95000000090281,
+    "lon_rot0_deg": 180.0,
+    "lon_rot1_deg": 150.0,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     -6409643.3664202085,
+     0.0,
+     2332919.397515786
+    ],
+    "r_lower_m": 6370999.999930885,
+    "r_upper_m": 26570999.999986965,
+    "shell_radius_m": 6821000.0,
+    "w0": 1.0,
+    "w1": 0.0
+   },
+   "description": "Pierce at exact +180 deg longitude at map 1 epoch (lon -180 == +180).",
+   "expected": {
+    "delay_s": 2.1393839323544637e-08,
+    "mapping": 1.0,
+    "pierce_lat_rad": 0.3490658503819226,
+    "pierce_lon_rad": 3.141592653589793,
+    "stec_tecu": 39.500000000854286,
+    "vtec_tecu": 39.500000000854286
+   },
+   "id": "dateline_exact_180_ep0",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -5986781.687,
+     0.0,
+     2179010.333
+    ],
+    "unix_seconds_ut": 1767304800.0,
+    "upper_ecef_m": [
+     -24968572.627,
+     0.0,
+     9087817.228
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 39.500000000854286,
+    "e1_tecu": 42.95000000090281,
+    "lon_rot0_deg": 180.0,
+    "lon_rot1_deg": 150.0,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     -6409643.3664202085,
+     0.0,
+     2332919.397515786
+    ],
+    "r_lower_m": 6370999.999930885,
+    "r_upper_m": 26570999.999986965,
+    "shell_radius_m": 6821000.0,
+    "w0": 1.0,
+    "w1": 0.0
+   },
+   "description": "Pierce at exact -180 deg longitude at map 1 epoch (matches +180).",
+   "expected": {
+    "delay_s": 2.1393839323544637e-08,
+    "mapping": 1.0,
+    "pierce_lat_rad": 0.3490658503819226,
+    "pierce_lon_rad": 3.141592653589793,
+    "stec_tecu": 39.500000000854286,
+    "vtec_tecu": 39.500000000854286
+   },
+   "id": "dateline_exact_m180_ep0",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -5986781.687,
+     0.0,
+     2179010.333
+    ],
+    "unix_seconds_ut": 1767304800.0,
+    "upper_ecef_m": [
+     -24968572.627,
+     0.0,
+     9087817.228
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 42.84200000147662,
+    "e1_tecu": 46.27600000155161,
+    "lon_rot0_deg": 193.99999999683104,
+    "lon_rot1_deg": 163.99999999683104,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     -6486168.472359241,
+     113216.49217924237,
+     2107804.9184095818
+    ],
+    "r_lower_m": 6371000.000248854,
+    "r_upper_m": 26570999.99969556,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.5,
+    "w1": 0.5
+   },
+   "description": "Pierce at +179E at 23:00 UT: +15 deg rotation wraps across date line to -166W.",
+   "expected": {
+    "delay_s": 2.4133875605812687e-08,
+    "mapping": 1.0000000000000002,
+    "pierce_lat_rad": 0.31415926532476796,
+    "pierce_lon_rad": 3.124139361014541,
+    "stec_tecu": 44.55900000151412,
+    "vtec_tecu": 44.559000001514114
+   },
+   "id": "dateline_east_179_rot",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -6058258.223,
+     105747.291,
+     1968747.271
+    ],
+    "unix_seconds_ut": 1767308400.0,
+    "upper_ecef_m": [
+     -25266673.871,
+     441031.433,
+     8210890.558
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 29.035749997686175,
+    "e1_tecu": 30.945874997646335,
+    "lon_rot0_deg": -163.50000000067095,
+    "lon_rot1_deg": -193.50000000067095,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     -6322153.885031609,
+     -165551.42570768326,
+     -2555191.57391885
+    ],
+    "r_lower_m": 6371000.000309758,
+    "r_upper_m": 26571000.00057831,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.5,
+    "w1": 0.5
+   },
+   "description": "Pierce at -178.5W at 01:00 UT: -15 deg rotation wraps across date line to +166.5E.",
+   "expected": {
+    "delay_s": 1.6243509461867074e-08,
+    "mapping": 0.9999999999999998,
+    "pierce_lat_rad": -0.3839724354749483,
+    "pierce_lon_rad": -3.1154127148215887,
+    "stec_tecu": 29.990812497666248,
+    "vtec_tecu": 29.990812497666255
+   },
+   "id": "dateline_west_m178_rot",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -5905064.126,
+     -154629.546,
+     -2386618.607
+    ],
+    "unix_seconds_ut": 1767315600.0,
+    "upper_ecef_m": [
+     -24627759.989,
+     -644900.591,
+     -9953671.794
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 51.03400000006495,
+    "e1_tecu": 52.140000000122896,
+    "lon_rot0_deg": 187.00000000175552,
+    "lon_rot1_deg": 157.00000000175552,
+    "map_indices": [
+     2,
+     3
+    ],
+    "pierce_ecef_m": [
+     -6754618.496915338,
+     949299.721441647,
+     0.0
+    ],
+    "r_lower_m": 6371000.000016852,
+    "r_upper_m": 26571000.000517473,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.5,
+    "w1": 0.5
+   },
+   "description": "Pierce at +172E at 03:00 UT: map 3 rotated lon +187 wraps to -173W.",
+   "expected": {
+    "delay_s": 2.794035415599588e-08,
+    "mapping": 0.9999999999999998,
+    "pierce_lat_rad": 0.0,
+    "pierce_lon_rad": 3.0019663134608865,
+    "stec_tecu": 51.58700000009391,
+    "vtec_tecu": 51.58700000009392
+   },
+   "id": "dateline_172_rot_cross",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -6308997.866,
+     886671.826,
+     0.0
+    ],
+    "unix_seconds_ut": 1767322800.0,
+    "upper_ecef_m": [
+     -26312412.855,
+     3697968.466,
+     0.0
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 11.200000000128977,
+    "e1_tecu": 12.925000000027579,
+    "lon_rot0_deg": -159.9999999945342,
+    "lon_rot1_deg": -189.9999999945342,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     -5145806.782369474,
+     -907344.5737505049,
+     -4384454.285655837
+    ],
+    "r_lower_m": 6370999.999547308,
+    "r_upper_m": 26570999.999651007,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.6666666666666667,
+    "w1": 0.3333333333333333
+   },
+   "description": "Pierce at -170W at 22:40 UT: map 2 rotated lon -190 wraps to +170E.",
+   "expected": {
+    "delay_s": 6.377530583071548e-09,
+    "mapping": 1.0000000000000002,
+    "pierce_lat_rad": -0.6981317007946606,
+    "pierce_lon_rad": -2.967059728294964,
+    "stec_tecu": 11.775000000095181,
+    "vtec_tecu": 11.77500000009518
+   },
+   "id": "dateline_m170_rot_cross",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -4806323.854,
+     -847484.574,
+     -4095199.861
+    ],
+    "unix_seconds_ut": 1767307200.0,
+    "upper_ecef_m": [
+     -20045335.29,
+     -3534533.449,
+     -17079509.577
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 11.625000000043366,
+    "e1_tecu": 11.631874999953233,
+    "lon_rot0_deg": 47.499999982542285,
+    "lon_rot1_deg": 17.499999982542285,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     907344.5737418177,
+     761352.4967063481,
+     6717373.683238137
+    ],
+    "r_lower_m": 6370999.999614012,
+    "r_upper_m": 26570999.99965495,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.75,
+    "w1": 0.25
+   },
+   "description": "80N inside grid (interpolates between 85N and 75N).",
+   "expected": {
+    "delay_s": 6.2972190580407535e-09,
+    "mapping": 0.9999999999999998,
+    "pierce_lat_rad": 1.3962634015463824,
+    "pierce_lon_rad": 0.6981317004930372,
+    "stec_tecu": 11.626718750020832,
+    "vtec_tecu": 11.626718750020833
+   },
+   "id": "highlat_80n_inside",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     847484.574,
+     711123.993,
+     6274210.194
+    ],
+    "unix_seconds_ut": 1767313800.0,
+    "upper_ecef_m": [
+     3534533.449,
+     2965825.713,
+     26167326.805
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 11.237499999881205,
+    "e1_tecu": 11.303749999845566,
+    "lon_rot0_deg": 47.49999997624091,
+    "lon_rot1_deg": 17.499999976240908,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     182356.47147098073,
+     153015.2478252294,
+     6816844.831096395
+    ],
+    "r_lower_m": 6371000.000062554,
+    "r_upper_m": 26571000.000262666,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.75,
+    "w1": 0.25
+   },
+   "description": "88N beyond +85N grid edge: latitude clamped to 85N row.",
+   "expected": {
+    "delay_s": 6.095382401371892e-09,
+    "mapping": 1.0,
+    "pierce_lat_rad": 1.5358897417514097,
+    "pierce_lon_rad": 0.6981317003830574,
+    "stec_tecu": 11.254062499872294,
+    "vtec_tecu": 11.254062499872294
+   },
+   "id": "highlat_88n_clamped",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     170325.917,
+     142920.414,
+     6367118.959
+    ],
+    "unix_seconds_ut": 1767313800.0,
+    "upper_ecef_m": [
+     710364.14,
+     596066.288,
+     26554813.665
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 11.23750000028572,
+    "e1_tecu": 11.303750000371435,
+    "lon_rot0_deg": 47.500000057144035,
+    "lon_rot1_deg": 17.500000057144035,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     455405.24056250195,
+     382130.3701661912,
+     6795044.035697257
+    ],
+    "r_lower_m": 6371000.000445826,
+    "r_upper_m": 26570999.999986317,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.75,
+    "w1": 0.25
+   },
+   "description": "85N edge row at same lon/time as highlat_88n_clamped (identical VTEC).",
+   "expected": {
+    "delay_s": 6.095382401607417e-09,
+    "mapping": 1.0,
+    "pierce_lat_rad": 1.4835298642178218,
+    "pierce_lon_rad": 0.6981317017950833,
+    "stec_tecu": 11.25406250030715,
+    "vtec_tecu": 11.25406250030715
+   },
+   "id": "highlat_85n_edge_ref",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     425360.913,
+     356920.186,
+     6346756.422
+    ],
+    "unix_seconds_ut": 1767313800.0,
+    "upper_ecef_m": [
+     1774017.396,
+     1488577.343,
+     26469889.323
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 4.7812499999820055,
+    "e1_tecu": 4.7,
+    "lon_rot0_deg": -98.75000001799525,
+    "lon_rot1_deg": -128.75000001799526,
+    "map_indices": [
+     2,
+     3
+    ],
+    "pierce_ecef_m": [
+     -61068.71062982625,
+     -167784.90332669136,
+     -6818662.613650691
+    ],
+    "r_lower_m": 6370999.999588292,
+    "r_upper_m": 26571000.000076678,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.625,
+    "w1": 0.375
+   },
+   "description": "88.5S beyond -85S grid edge: latitude clamped to -85S row.",
+   "expected": {
+    "delay_s": 2.5731000182625264e-09,
+    "mapping": 1.0000000000000002,
+    "pierce_lat_rad": -1.5446163879724963,
+    "pierce_lon_rad": -1.9198621775078388,
+    "stec_tecu": 4.750781249988754,
+    "vtec_tecu": 4.750781249988753
+   },
+   "id": "highlat_88s_clamped",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -57039.841,
+     -156715.675,
+     -6368816.817
+    ],
+    "unix_seconds_ut": 1767321900.0,
+    "upper_ecef_m": [
+     -237891.322,
+     -653601.035,
+     -26561894.782
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 10.650000000000002,
+    "e1_tecu": 11.0,
+    "lon_rot0_deg": 30.0,
+    "lon_rot1_deg": 0.0,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     0.0,
+     0.0,
+     6821000.0
+    ],
+    "r_lower_m": 6371000.0,
+    "r_upper_m": 26571000.0,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.0,
+    "w1": 1.0
+   },
+   "description": "Exact North Pole (+90N): clamped to +85N row.",
+   "expected": {
+    "delay_s": 5.957778039339275e-09,
+    "mapping": 1.0,
+    "pierce_lat_rad": 1.5707963267948966,
+    "pierce_lon_rad": 0.0,
+    "stec_tecu": 11.0,
+    "vtec_tecu": 11.0
+   },
+   "id": "highlat_north_pole",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     0.0,
+     0.0,
+     6371000.0
+    ],
+    "unix_seconds_ut": 1767312000.0,
+    "upper_ecef_m": [
+     0.0,
+     0.0,
+     26571000.0
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 5.2,
+    "e1_tecu": 5.16,
+    "lon_rot0_deg": 30.0,
+    "lon_rot1_deg": 0.0,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     0.0,
+     0.0,
+     -6821000.0
+    ],
+    "r_lower_m": 6371000.0,
+    "r_upper_m": 26571000.0,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.0,
+    "w1": 1.0
+   },
+   "description": "Exact South Pole (-90S): clamped to -85S row.",
+   "expected": {
+    "delay_s": 2.794739516635514e-09,
+    "mapping": 1.0,
+    "pierce_lat_rad": -1.5707963267948966,
+    "pierce_lon_rad": 0.0,
+    "stec_tecu": 5.16,
+    "vtec_tecu": 5.16
+   },
+   "id": "highlat_south_pole",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     0.0,
+     0.0,
+     -6371000.0
+    ],
+    "unix_seconds_ut": 1767319200.0,
+    "upper_ecef_m": [
+     0.0,
+     0.0,
+     -26571000.0
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 14.859354133115469,
+    "e1_tecu": 13.967984458728235,
+    "lon_rot0_deg": 17.500000005977334,
+    "lon_rot1_deg": -12.499999994022668,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     4764768.648966113,
+     840157.2701590817,
+     4808030.416212909
+    ],
+    "r_lower_m": 6367489.543713743,
+    "r_upper_m": 26567462.241201274,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.75,
+    "w1": 0.25
+   },
+   "description": "WGS84 geodetic zenith at 45N (slight oblateness difference from geocentric radial).",
+   "expected": {
+    "delay_s": 7.92741060157081e-09,
+    "mapping": 1.000004914525691,
+    "pierce_lat_rad": 0.7822630380044393,
+    "pierce_lon_rad": 0.17453292530375708,
+    "stec_tecu": 14.63658364603151,
+    "vtec_tecu": 14.636511714518662
+   },
+   "id": "slant_geodetic_zenith",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     4448958.522,
+     784471.424,
+     4487348.409
+    ],
+    "unix_seconds_ut": 1767313800.0,
+    "upper_ecef_m": [
+     18515516.177,
+     3264785.064,
+     18770905.389
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 25.406750218550442,
+    "e1_tecu": 25.53153013437762,
+    "lon_rot0_deg": -49.242595549504415,
+    "lon_rot1_deg": -79.24259554950441,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     1702561.2915004038,
+     -5160936.939527757,
+     4122142.1560764206
+    ],
+    "r_lower_m": 6369344.862818399,
+    "r_upper_m": 26577178.09738043,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.25,
+    "w1": 0.75
+   },
+   "description": "45 deg elevation ground-to-MEO slant path from 40N 75W.",
+   "expected": {
+    "delay_s": 1.8357213357777468e-08,
+    "mapping": 1.3291354240776747,
+    "pierce_lat_rad": 0.6489259956319869,
+    "pierce_lon_rad": -1.2521445062654826,
+    "stec_tecu": 33.89339878092309,
+    "vtec_tecu": 25.500335155420824
+   },
+   "id": "slant_45deg_meo",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     1266325.909,
+     -4725992.631,
+     4077985.572
+    ],
+    "unix_seconds_ut": 1767310200.0,
+    "upper_ecef_m": [
+     16580014.296,
+     -19994358.916,
+     5628066.551
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 37.80460757637485,
+    "e1_tecu": 39.9446971331288,
+    "lon_rot0_deg": 151.9575521014763,
+    "lon_rot1_deg": 121.9575521014763,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     -4211306.818036584,
+     4483401.878431125,
+     2947887.9695196766
+    ],
+    "r_lower_m": 6371141.230481126,
+    "r_upper_m": 26575492.34352648,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.375,
+    "w1": 0.625
+   },
+   "description": "15 deg elevation ground-to-MEO slant path from Tokyo.",
+   "expected": {
+    "delay_s": 4.899943624451973e-08,
+    "mapping": 2.3112909670430493,
+    "pierce_lat_rad": 0.446906881820622,
+    "pierce_lon_rad": 2.324910372692653,
+    "stec_tecu": 90.46892904212527,
+    "vtec_tecu": 39.142163549346066
+   },
+   "id": "slant_15deg_meo",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -3947453.245,
+     3431468.754,
+     3637866.909
+    ],
+    "unix_seconds_ut": 1767316500.0,
+    "upper_ecef_m": [
+     -8912606.423,
+     23226573.424,
+     -9346043.389
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 34.049084823849476,
+    "e1_tecu": 35.29515464282254,
+    "lon_rot0_deg": 164.77620771772013,
+    "lon_rot1_deg": 134.77620771772013,
+    "map_indices": [
+     2,
+     3
+    ],
+    "pierce_ecef_m": [
+     -6045959.23364758,
+     2227330.7736481964,
+     -2238619.1212064843
+    ],
+    "r_lower_m": 6371557.497321588,
+    "r_upper_m": 26572749.876588613,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.8333333333333334,
+    "w1": 0.16666666666666666
+   },
+   "description": "5 deg low-elevation ground-to-MEO slant path from Sydney (mapping ~ 2.9).",
+   "expected": {
+    "delay_s": 5.0594886221156015e-08,
+    "mapping": 2.726896564524951,
+    "pierce_lat_rad": -0.3343922570099206,
+    "pierce_lon_rad": 2.788620891024591,
+    "stec_tecu": 93.4146496827931,
+    "vtec_tecu": 34.25676312701165
+   },
+   "id": "slant_5deg_meo",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -4649360.248,
+     2556007.426,
+     -3528033.484
+    ],
+    "unix_seconds_ut": 1767320400.0,
+    "upper_ecef_m": [
+     -22916881.457,
+     -1743084.711,
+     13337512.361
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 16.526217558555196,
+    "e1_tecu": 16.027469783963802,
+    "lon_rot0_deg": -14.932166840270945,
+    "lon_rot1_deg": -44.932166840270945,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     4115240.5048696534,
+     -2136070.054641694,
+     5002803.345
+    ],
+    "r_lower_m": 6364900.249397356,
+    "r_upper_m": 26577379.337273512,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.5833333333333333,
+    "w1": 0.4166666666666667
+   },
+   "description": "0 deg horizon grazing ray from 52N 4.5E to 20200 km (mapping ~ 2.97).",
+   "expected": {
+    "delay_s": 2.4582871273539987e-08,
+    "mapping": 2.78139864756387,
+    "pierce_lat_rad": 0.8233708470365031,
+    "pierce_lon_rad": -0.4787816323191374,
+    "stec_tecu": 45.3879923393267,
+    "vtec_tecu": 16.31840598580878
+   },
+   "id": "slant_0deg_horizon",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     3922830.297,
+     308733.44,
+     5002803.345
+    ],
+    "unix_seconds_ut": 1767307800.0,
+    "upper_ecef_m": [
+     5947386.859,
+     -25415696.738,
+     5002803.345
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 26.680615185702248,
+    "e1_tecu": 25.776004195861475,
+    "lon_rot0_deg": -50.65943157888647,
+    "lon_rot1_deg": -80.65943157888647,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     1895222.7920687438,
+     -5661847.759876021,
+     3298128.486340402
+    ],
+    "r_lower_m": 6374343.829890535,
+    "r_upper_m": 6922909.682160664,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.3055555555555556,
+    "w1": 0.6944444444444444
+   },
+   "description": "20 deg elevation ground-to-LEO (550 km, above 450 km shell).",
+   "expected": {
+    "delay_s": 2.954345344386407e-08,
+    "mapping": 2.0937347927514214,
+    "pierce_lat_rad": 0.5046780514012441,
+    "pierce_lon_rad": -1.2477841390725102,
+    "stec_tecu": 54.54684376233413,
+    "vtec_tecu": 26.05241310942393
+   },
+   "id": "slant_leo_550km_el20",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     1004383.511,
+     -5696141.944,
+     2679074.463
+    ],
+    "unix_seconds_ut": 1767317000.0,
+    "upper_ecef_m": [
+     2066196.435,
+     -5655265.875,
+     3416939.953
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 37.80460757637492,
+    "e1_tecu": 39.94469713312888,
+    "lon_rot0_deg": 151.95755210147627,
+    "lon_rot1_deg": 121.95755210147627,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     -4211306.818036586,
+     4483401.878431134,
+     2947887.969519671
+    ],
+    "r_lower_m": 26575492.34352648,
+    "r_upper_m": 6371141.230481126,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.375,
+    "w1": 0.625
+   },
+   "description": "Reversed endpoint order of slant_15deg_meo (upper inside, lower outside): identical outputs.",
+   "expected": {
+    "delay_s": 4.899943624451965e-08,
+    "mapping": 2.3112909670430413,
+    "pierce_lat_rad": 0.4469068818206207,
+    "pierce_lon_rad": 2.3249103726926523,
+    "stec_tecu": 90.46892904212513,
+    "vtec_tecu": 39.142163549346144
+   },
+   "id": "slant_15deg_reversed",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -8912606.423,
+     23226573.424,
+     -9346043.389
+    ],
+    "unix_seconds_ut": 1767316500.0,
+    "upper_ecef_m": [
+     -3947453.245,
+     3431468.754,
+     3637866.909
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 14.823321488567101,
+    "e1_tecu": 14.022008155566404,
+    "lon_rot0_deg": 19.97100388063757,
+    "lon_rot1_deg": -10.028996119362429,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     4708229.96088514,
+     827731.3800902707,
+     4865539.271019952
+    ],
+    "r_lower_m": 6376371.363568682,
+    "r_upper_m": 26575857.14142767,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.6666666666666667,
+    "w1": 0.3333333333333333
+   },
+   "description": "Airborne receiver at 10 km altitude looking at 30 deg el to MEO.",
+   "expected": {
+    "delay_s": 1.3413610988444398e-08,
+    "mapping": 1.7013965599226129,
+    "pierce_lat_rad": 0.7942206032238163,
+    "pierce_lon_rad": 0.1740268474462573,
+    "stec_tecu": 24.76589760454584,
+    "vtec_tecu": 14.556217044233536
+   },
+   "id": "air_10km_el30",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     4279800.382,
+     149453.923,
+     4724307.778
+    ],
+    "unix_seconds_ut": 1767314400.0,
+    "upper_ecef_m": [
+     16272448.266,
+     19135871.088,
+     8677675.261
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 12.691676551884033,
+    "e1_tecu": 10.788538375343865,
+    "lon_rot0_deg": -13.306546116628173,
+    "lon_rot1_deg": -43.30654611662817,
+    "map_indices": [
+     2,
+     3
+    ],
+    "pierce_ecef_m": [
+     5460915.116046764,
+     -2941204.691000751,
+     -2837915.090514007
+    ],
+    "r_lower_m": 6387653.923356529,
+    "r_upper_m": 26574467.50508154,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.5,
+    "w1": 0.5
+   },
+   "description": "Airborne receiver at 12 km altitude looking at 5 deg el to MEO.",
+   "expected": {
+    "delay_s": 1.766448766423857e-08,
+    "mapping": 2.7780326100810706,
+    "pierce_lat_rad": -0.42910331277450836,
+    "pierce_lon_rad": -0.49404242960277645,
+    "stec_tecu": 32.614401379775714,
+    "vtec_tecu": 11.740107463613949
+   },
+   "id": "air_12km_el5",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     4247670.122,
+     -4247670.122,
+     -2171801.03
+    ],
+    "unix_seconds_ut": 1767322800.0,
+    "upper_ecef_m": [
+     20342664.35,
+     13083993.041,
+     -11008517.449
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 13.940797029288706,
+    "e1_tecu": 14.299765668868822,
+    "lon_rot0_deg": 65.155942978557,
+    "lon_rot1_deg": 35.155942978557,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     2841347.2764004697,
+     2856856.220120103,
+     5503740.472846872
+    ],
+    "r_lower_m": 6397132.076505005,
+    "r_upper_m": 6914587.136015959,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.33333333333333337,
+    "w1": 0.6666666666666666
+   },
+   "description": "Stratospheric balloon at 35 km altitude to 550 km LEO at 10 deg el.",
+   "expected": {
+    "delay_s": 2.0014927706289447e-08,
+    "mapping": 2.606050387733909,
+    "pierce_lat_rad": 0.9388541439568657,
+    "pierce_lon_rad": 0.7881198818186348,
+    "stec_tecu": 36.95407974507228,
+    "vtec_tecu": 14.18010945567545
+   },
+   "id": "balloon_35km_el10",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     2913421.169,
+     1358550.603,
+     5530788.023
+    ],
+    "unix_seconds_ut": 1767309600.0,
+    "upper_ecef_m": [
+     2830057.106,
+     3091561.536,
+     5499503.551
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 43.74920481655492,
+    "e1_tecu": 45.709241468974724,
+    "lon_rot0_deg": 125.93399741373422,
+    "lon_rot1_deg": 95.93399741373422,
+    "map_indices": [
+     1,
+     2
+    ],
+    "pierce_ecef_m": [
+     -1275667.6555503649,
+     6603344.317089333,
+     1137785.947595877
+    ],
+    "r_lower_m": 6777497.155254634,
+    "r_upper_m": 26577419.55835885,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.16666666666666663,
+    "w1": 0.8333333333333334
+   },
+   "description": "400 km LEO (inside 450 km shell) to 20200 km MEO (outside shell).",
+   "expected": {
+    "delay_s": 6.85854498434421e-08,
+    "mapping": 2.7903024707515853,
+    "pierce_lat_rad": 0.16758972102665645,
+    "pierce_lon_rad": 1.7616305820691034,
+    "stec_tecu": 126.63109355472591,
+    "vtec_tecu": 45.38256869357143
+   },
+   "id": "leo_400km_to_meo",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -1159239.798,
+     6574375.59,
+     1169707.819
+    ],
+    "unix_seconds_ut": 1767318000.0,
+    "upper_ecef_m": [
+     -23181192.184,
+     12053716.549,
+     -4868210.828
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 25.406750218550442,
+    "e1_tecu": 25.53153013437762,
+    "lon_rot0_deg": -49.242595549504415,
+    "lon_rot1_deg": -79.24259554950441,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     1702561.2915004038,
+     -5160936.939527757,
+     4122142.1560764206
+    ],
+    "r_lower_m": 6369344.862818399,
+    "r_upper_m": 26577178.09738043,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.25,
+    "w1": 0.75
+   },
+   "description": "Same geometry/time as slant_45deg_meo at GPS L2 (1227.60 MHz).",
+   "expected": {
+    "delay_s": 3.023331055507295e-08,
+    "mapping": 1.3291354240776747,
+    "pierce_lat_rad": 0.6489259956319869,
+    "pierce_lon_rad": -1.2521445062654826,
+    "stec_tecu": 33.89339878092309,
+    "vtec_tecu": 25.500335155420824
+   },
+   "id": "freq_l2_slant45",
+   "inputs": {
+    "carrier_hz": 1227600000.0,
+    "lower_ecef_m": [
+     1266325.909,
+     -4725992.631,
+     4077985.572
+    ],
+    "unix_seconds_ut": 1767310200.0,
+    "upper_ecef_m": [
+     16580014.296,
+     -19994358.916,
+     5628066.551
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 25.406750218550442,
+    "e1_tecu": 25.53153013437762,
+    "lon_rot0_deg": -49.242595549504415,
+    "lon_rot1_deg": -79.24259554950441,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     1702561.2915004038,
+     -5160936.939527757,
+     4122142.1560764206
+    ],
+    "r_lower_m": 6369344.862818399,
+    "r_upper_m": 26577178.09738043,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.25,
+    "w1": 0.75
+   },
+   "description": "Same geometry/time as slant_45deg_meo at GPS L5 (1176.45 MHz).",
+   "expected": {
+    "delay_s": 3.2919445897395116e-08,
+    "mapping": 1.3291354240776747,
+    "pierce_lat_rad": 0.6489259956319869,
+    "pierce_lon_rad": -1.2521445062654826,
+    "stec_tecu": 33.89339878092309,
+    "vtec_tecu": 25.500335155420824
+   },
+   "id": "freq_l5_slant45",
+   "inputs": {
+    "carrier_hz": 1176450000.0,
+    "lower_ecef_m": [
+     1266325.909,
+     -4725992.631,
+     4077985.572
+    ],
+    "unix_seconds_ut": 1767310200.0,
+    "upper_ecef_m": [
+     16580014.296,
+     -19994358.916,
+     5628066.551
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": true,
+    "e0_tecu": 20.274999999180768,
+    "e1_tecu": 19.79999999912868,
+    "lon_rot0_deg": 25.000000001052904,
+    "lon_rot1_deg": -4.999999998947098,
+    "map_indices": [
+     0,
+     1
+    ],
+    "pierce_ecef_m": [
+     6088008.077471397,
+     1073480.0829446332,
+     2882679.1635844945
+    ],
+    "r_lower_m": 6371000.000462355,
+    "r_upper_m": 26571000.000442047,
+    "shell_radius_m": 6821000.0,
+    "w0": 0.5,
+    "w1": 0.5
+   },
+   "description": "VHF (150 MHz) radial link at (25N, 10E), 23:00 UT.",
+   "expected": {
+    "delay_s": 1.1971411531431827e-06,
+    "mapping": 1.0000000000000002,
+    "pierce_lat_rad": 0.4363323130392144,
+    "pierce_lon_rad": 0.17453292521780955,
+    "stec_tecu": 20.03749999915473,
+    "vtec_tecu": 20.037499999154726
+   },
+   "id": "freq_vhf_radial",
+   "inputs": {
+    "carrier_hz": 150000000.0,
+    "lower_ecef_m": [
+     5686365.557,
+     1002659.67,
+     2692500.946
+    ],
+    "unix_seconds_ut": 1767308400.0,
+    "upper_ecef_m": [
+     23715652.05,
+     4181709.321,
+     11229389.833
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": false,
+    "r_lower_m": 6928137.000034709,
+    "r_upper_m": 6928136.999399617,
+    "shell_radius_m": 6821000.0
+   },
+   "description": "LEO-to-LEO limb path (550 km to 550 km) dipping to 200 km: both ends > R_shell, all zero.",
+   "expected": {
+    "delay_s": 0.0,
+    "mapping": 0.0,
+    "pierce_lat_rad": 0.0,
+    "pierce_lon_rad": 0.0,
+    "stec_tecu": 0.0,
+    "vtec_tecu": 0.0
+   },
+   "id": "limb_both_outside_crosses_twice",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     6925689.385,
+     184143.514,
+     0.0
+    ],
+    "unix_seconds_ut": 1767313800.0,
+    "upper_ecef_m": [
+     5423751.037,
+     4310685.209,
+     0.0
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": false,
+    "r_lower_m": 6920999.999790452,
+    "r_upper_m": 26571000.000220943,
+    "shell_radius_m": 6821000.0
+   },
+   "description": "Both ends above 450 km shell (550 km to 20200 km): all zero.",
+   "expected": {
+    "delay_s": 0.0,
+    "mapping": 0.0,
+    "pierce_lat_rad": 0.0,
+    "pierce_lon_rad": 0.0,
+    "stec_tecu": 0.0,
+    "vtec_tecu": 0.0
+   },
+   "id": "both_above_shell_zero",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     3852715.833,
+     4591487.935,
+     3460500.0
+    ],
+    "unix_seconds_ut": 1767312000.0,
+    "upper_ecef_m": [
+     14791289.178,
+     17627572.017,
+     13285500.0
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": false,
+    "r_lower_m": 6369344.862818399,
+    "r_upper_m": 6369476.731163848,
+    "shell_radius_m": 6821000.0
+   },
+   "description": "Ground-to-ground path (both ends < R_shell): all zero.",
+   "expected": {
+    "delay_s": 0.0,
+    "mapping": 0.0,
+    "pierce_lat_rad": 0.0,
+    "pierce_lon_rad": 0.0,
+    "stec_tecu": 0.0,
+    "vtec_tecu": 0.0
+   },
+   "id": "below_shell_ground_ground",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -1266325.909,
+     -4725992.631,
+     4077985.572
+    ],
+    "unix_seconds_ut": 1767312000.0,
+    "upper_ecef_m": [
+     -1166297.807,
+     -4677765.006,
+     4162751.23
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": false,
+    "r_lower_m": 6369344.862818399,
+    "r_upper_m": 6381161.0005103275,
+    "shell_radius_m": 6821000.0
+   },
+   "description": "Ground-to-air (12 km) path (both ends < R_shell): all zero.",
+   "expected": {
+    "delay_s": 0.0,
+    "mapping": 0.0,
+    "pierce_lat_rad": 0.0,
+    "pierce_lon_rad": 0.0,
+    "stec_tecu": 0.0,
+    "vtec_tecu": 0.0
+   },
+   "id": "below_shell_ground_air",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -1266325.909,
+     -4725992.631,
+     4077985.572
+    ],
+    "unix_seconds_ut": 1767312000.0,
+    "upper_ecef_m": [
+     -1218339.074,
+     -4710967.653,
+     4128153.266
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": false,
+    "r_lower_m": 6369344.862818399,
+    "r_upper_m": 6770999.999709197,
+    "shell_radius_m": 6821000.0
+   },
+   "description": "Ground-to-400 km LEO (both ends below 450 km shell): all zero.",
+   "expected": {
+    "delay_s": 0.0,
+    "mapping": 0.0,
+    "pierce_lat_rad": 0.0,
+    "pierce_lon_rad": 0.0,
+    "stec_tecu": 0.0,
+    "vtec_tecu": 0.0
+   },
+   "id": "below_shell_ground_leo400",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     -1266325.909,
+     -4725992.631,
+     4077985.572
+    ],
+    "unix_seconds_ut": 1767312000.0,
+    "upper_ecef_m": [
+     -1342465.121,
+     -5010148.038,
+     4352314.905
+    ]
+   }
+  },
+  {
+   "breakdown": {
+    "crosses_shell": false,
+    "r_lower_m": 6383141.17131617,
+    "r_upper_m": 6383141.17131617,
+    "shell_radius_m": 6821000.0
+   },
+   "description": "600 km air-to-air path at 12 km (both ends < R_shell): all zero.",
+   "expected": {
+    "delay_s": 0.0,
+    "mapping": 0.0,
+    "pierce_lat_rad": 0.0,
+    "pierce_lon_rad": 0.0,
+    "stec_tecu": 0.0,
+    "vtec_tecu": 0.0
+   },
+   "id": "below_shell_air_air",
+   "inputs": {
+    "carrier_hz": 1575420000.0,
+    "lower_ecef_m": [
+     5233075.075,
+     -274253.844,
+     3644749.827
+    ],
+    "unix_seconds_ut": 1767320200.0,
+    "upper_ecef_m": [
+     5233075.075,
+     274253.844,
+     3644749.827
+    ]
+   }
+  }
+ ],
+ "constants": {
+  "base_radius_km": 6371.0,
+  "c_m_s": 299792458.0,
+  "iono_k_tecu": 4.03e+17,
+  "shell_height_km": 450.0,
+  "shell_radius_m": 6821000.0,
+  "wgs84_a_m": 6378137.0,
+  "wgs84_f": 0.0033528106647474805
+ },
+ "ionex_file": "synthetic.ionex",
+ "method": "IONEX 1.0 single-layer sphere (R = 6371 + 450 km), pierce = straight ECEF segment intersection (all zero unless exactly one endpoint has r > R), COSZ mapping = 1/|cos|, Method 3 linear time interpolation of Sun-fixed rotated maps, bilinear spatial interpolation (lat clamped to [-85, 85], lon wrapped), delay = 40.3e16 * STEC / (c f^2).",
+ "schema_version": 1,
+ "source": "Schaer, Gurtner & Feltens (1998), IONEX Version 1.0"
+}

@@ -622,6 +622,11 @@ fn tap_name(plan: &StreamPlan) -> &'static str {
 /// and the angular-step residual; 4 since prompt 11: the behavior section; 5 since prompt 23k: per-ray geometry and listener diffraction).
 pub const TRUTH_SCHEMA_VERSION: u32 = 5;
 
+/// Truth record schema of a run with an atmosphere (contracts §32.6): each link's
+/// delays include it and list their parts, and the `atmosphere` section logs every ray.
+/// Runs without one keep [`TRUTH_SCHEMA_VERSION`].
+pub const ATMOSPHERE_TRUTH_SCHEMA_VERSION: u32 = 6;
+
 /// The canonical truth record: per stream its index and time mapping; per stream and
 /// emitter the path at the stream's first sample (light-time range, range rate,
 /// Doppler, emission instant, delay, level) and the run's geometry-fit summary
@@ -742,9 +747,16 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
             let lambda = iqsim_geo::SPEED_OF_LIGHT_M_S / carrier_hz;
             let friis = lambda / (4.0 * core::f64::consts::PI * lt.range_m);
             let offset_hz = (e.carrier_uhz - t.center_uhz) as f64 * 1e-6;
-            let doppler_hz = -(carrier_hz * lt.tau_rate);
+            let atmosphere = plan.resolved.atmosphere.as_ref().map(|a| a.model.as_ref());
+            let excess = atmosphere
+                .map(|m| crate::geometry::direct_excess(m, &lt.tx, &lt.rx, carrier_hz))
+                .transpose()
+                .map_err(SceneError::Geo)?
+                .unwrap_or_default();
+            let doppler_hz = -(carrier_hz * (lt.tau_rate + excess.phase_rate()));
             let gain = resp.magnitude(offset_hz + doppler_hz);
-            let delay_s = lt.tau_s;
+            // The envelope's delay (contracts §32.6).
+            let delay_s = lt.tau_s + excess.group_s();
             let mut link = json!({
                 "stream": s.resolved.id,
                 "emitter": plan.channel_name(i),
@@ -759,6 +771,11 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
                 "power_at_target_w": e.power_w * (friis * friis) * (gain * gain) * antenna_power,
             });
             let map = link.as_object_mut().expect("link is an object");
+            if let Some(m) = atmosphere {
+                let parts = crate::path_delays::RayDelays::direct(m, &lt, carrier_hz)
+                    .map_err(SceneError::Geo)?;
+                map.insert("atmosphere".into(), json!(parts));
+            }
             let db = |x: f64| 10.0 * libm::log10(x);
             map.insert(
                 "antennas".to_owned(),
@@ -788,15 +805,31 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
                 map.insert("reflection_enabled".into(), json!(reflection_enabled));
                 map.insert(
                     "reflected".into(),
-                    json!(rays.reflected.map(|ray| {
+                    json!(rays.reflected.map(|ray| -> Result<Value, SceneError> {
+                        let parts = atmosphere
+                            .map(|m| {
+                                crate::path_delays::RayDelays::reflected(m, &ray, carrier_hz)
+                            })
+                            .transpose()?
+                            .flatten();
+                        let excess = match (atmosphere, &ray.interaction) {
+                            (
+                                Some(m),
+                                crate::geometry::Interaction::Reflected { bounce, path },
+                            ) => crate::geometry::reflected_excess(
+                                m, &ray.tx, &ray.rx, *bounce, path, carrier_hz,
+                            )?,
+                            _ => Default::default(),
+                        };
+                        let ray_delay_s = ray.tau_s + excess.group_s();
                         let spreading = lambda / (4.0 * core::f64::consts::PI * ray.range_m);
-                        let doppler = -carrier_hz * ray.tau_rate;
+                        let doppler = -carrier_hz * (ray.tau_rate + excess.phase_rate());
                         let reference =
                             e.power_w * spreading * spreading * ray.gain.gain.norm_sqr();
                         let mut snapshot = json!({
                             "range_m": ray.range_m,
-                            "delay_s": ray.tau_s,
-                            "excess_delay_s": ray.tau_s - delay_s,
+                            "delay_s": ray_delay_s,
+                            "excess_delay_s": ray_delay_s - delay_s,
                             "emission_time": [ray.tx.instant.ps().as_ps(), ray.tx.instant.frac()],
                             "doppler_hz": doppler,
                         });
@@ -806,8 +839,11 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
                             let h = resp.magnitude(offset_hz + doppler);
                             snapshot["power_at_target_w"] = json!(reference * h * h);
                         }
-                        snapshot
-                    })),
+                        if let Some(parts) = parts {
+                            snapshot["atmosphere"] = json!(parts);
+                        }
+                        Ok(snapshot)
+                    }).transpose()?),
                 );
             }
             if let Some(src) = &re.source {
@@ -851,11 +887,18 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
         }
     }
     let mut record = json!({
-        "truth_schema_version": TRUTH_SCHEMA_VERSION,
+        "truth_schema_version": if plan.resolved.atmosphere.is_some() {
+            ATMOSPHERE_TRUTH_SCHEMA_VERSION
+        } else {
+            TRUTH_SCHEMA_VERSION
+        },
         "streams": streams,
         "links": links,
         "behavior": behavior_record(plan, run)?,
     });
+    if plan.resolved.atmosphere.is_some() {
+        record["atmosphere"] = json!({ "paths": crate::path_delays::path_delays(plan, run)? });
+    }
     if !run.commands.is_empty() {
         record["control"] = json!(run.commands);
     }
@@ -1370,6 +1413,28 @@ pub fn asset_registry(resolved: &ResolvedScenario) -> Result<AssetRegistry, RunE
                 .map_err(|e| RunError::Io(e.to_string()))?;
             }
         }
+    }
+    if let Some(crate::atmosphere::ResolvedIonosphere::Ionex {
+        path,
+        byte_len,
+        sha256,
+        metadata,
+        ..
+    }) = resolved
+        .atmosphere
+        .as_ref()
+        .and_then(|a| a.ionosphere.as_ref())
+    {
+        reg.register_digest(
+            AssetKind::IonexMap,
+            "atmosphere.ionosphere.ionex",
+            path,
+            *byte_len,
+            sha(sha256)?,
+            metadata.format,
+            Some(&json!(metadata)),
+        )
+        .map_err(|e| RunError::Io(e.to_string()))?;
     }
     if let Some(r) = resolved
         .propagation

@@ -23,8 +23,10 @@ use std::sync::{Arc, Mutex};
 use iqsim_antenna::link::{Installation, LinkAntennas};
 use iqsim_behavior::{AntennaId, ArrivalSpan, LinkQuery, LinkReport, LinkRequest};
 use iqsim_core::{
-    AcqInstant, ChannelTimebase, ClockMap, IdealClockMap, OffsetFrequency, SampleRate, TruthTime,
+    AcqInstant, ChannelTimebase, ClockMap, IdealClockMap, OffsetFrequency, SampleRate,
+    TruthDuration, TruthTime,
 };
+use iqsim_geo::atmosphere::delay::{AtmosphereModel, Excess};
 use iqsim_geo::light_time::LightTime;
 use iqsim_geo::trajectory::Lookback;
 use iqsim_geo::{AltitudeModel, MAX_LOOKBACK, Mounted, SPEED_OF_LIGHT_M_S, Trajectory, light_time};
@@ -33,7 +35,7 @@ use iqsim_terrain::{DiffractionLoss, Terrain};
 use crate::antenna::MountPlan;
 use crate::geometry::{
     HELD_EXCESS_SLACK_PS, MAX_REFLECTED_EXCESS_PS, PathGeometry, PathModel, Propagation, Surveys,
-    Track,
+    Track, direct_excess, excess_spread_ps,
 };
 use crate::propagation::ResolvedPropagation;
 
@@ -94,6 +96,8 @@ pub struct LinkModel {
     altitude: Option<AltitudeModel>,
     /// Terrain diffraction and the reflection window (contracts §26.8), if set.
     propagation: Option<LinkPropagation>,
+    /// Atmospheric delays (contracts §32.5), if set.
+    atmosphere: Option<Arc<AtmosphereModel>>,
 }
 
 impl fmt::Debug for LinkModel {
@@ -168,6 +172,20 @@ impl LinkModel {
             links: Mutex::new(BTreeMap::new()),
         });
         Ok(())
+    }
+
+    /// Delays every arrival by the run's atmosphere (contracts §32.5).
+    pub fn set_atmosphere(&mut self, model: Arc<AtmosphereModel>) {
+        self.atmosphere = Some(model);
+    }
+
+    /// The direct ray's atmospheric excess.
+    fn excess(&self, r: &LinkRequest, lt: &LightTime) -> Result<Excess, String> {
+        match &self.atmosphere {
+            None => Ok(Excess::default()),
+            Some(m) => direct_excess(m, &lt.tx, &lt.rx, r.carrier_uhz as f64 * 1e-6)
+                .map_err(|e| e.to_string()),
+        }
     }
 
     fn end(&self, id: AntennaId) -> Result<&End, String> {
@@ -256,6 +274,8 @@ impl LinkModel {
             offset_uhz: 0,
             fold: None,
             filtered: None,
+            // Terrain topology is geometric.
+            atmosphere: None,
             volts_m: 1.0,
             antennas: None,
             boundaries: &[],
@@ -353,10 +373,11 @@ impl LinkQuery for LinkModel {
                 (d.obstructed, d.loss_db, path * (v * v))
             }
         };
+        let delay_s = lt.tau_s + self.excess(r, &lt)?.group_s();
         Ok(LinkReport {
             emit_time: r.emit_time,
-            delay_s: lt.tau_s,
-            arrival: arrival(r.emit_time, lt.tau_s)?,
+            delay_s,
+            arrival: arrival(r.emit_time, delay_s)?,
             range_m: lt.range_m,
             free_space,
             tx_gain,
@@ -371,7 +392,7 @@ impl LinkQuery for LinkModel {
         })
     }
 
-    /// Light time alone at both instants (the same arrivals as [`Self::query`]),
+    /// Delays alone at both instants (the same arrivals as [`Self::query`]),
     /// with the end extended by [`REFLECTED_WINDOW_PS`] when reflection is modelled.
     fn arrival_span(
         &self,
@@ -379,12 +400,37 @@ impl LinkQuery for LinkModel {
         last_emit: TruthTime,
     ) -> Result<ArrivalSpan, String> {
         let (first, _) = self.light_time(request)?;
-        let (last, _) = self.light_time(&LinkRequest {
+        let request_last = LinkRequest {
             emit_time: last_emit,
             ..*request
-        })?;
-        let mut end = arrival(last_emit, last.tau_s)?;
-        if self.propagation.as_ref().is_some_and(|p| p.reflection) {
+        };
+        let (last, _) = self.light_time(&request_last)?;
+        let (excess, excess_last) = (
+            self.excess(request, &first)?,
+            self.excess(&request_last, &last)?,
+        );
+        let mut end = arrival(last_emit, last.tau_s + excess_last.group_s())?;
+        // Another ray, a model boundary between the two instants, or the receiver's
+        // motion during the excess delay can move an arrival slightly.
+        let mut early = TruthDuration::ZERO;
+        let reflection = self.propagation.as_ref().is_some_and(|p| p.reflection);
+        let delayed = [excess, excess_last]
+            .iter()
+            .any(|e| *e != Excess::default());
+        if let Some(model) = &self.atmosphere
+            && (delayed || reflection)
+        {
+            let carrier_hz = request.carrier_uhz as f64 * 1e-6;
+            let spread = |lt: &LightTime| {
+                excess_spread_ps(model, &lt.tx, &lt.rx, carrier_hz).map_err(|e| e.to_string())
+            };
+            let spread = spread(&first)?.max(spread(&last)?);
+            early = TruthDuration::from_ps(spread);
+            end = end
+                .checked_add(early)
+                .map_err(|_| "the delayed arrival overflows truth time".to_owned())?;
+        }
+        if reflection {
             end = end
                 .as_ps()
                 .checked_add(REFLECTED_WINDOW_PS)
@@ -392,9 +438,10 @@ impl LinkQuery for LinkModel {
                 .ok_or_else(|| "the reflected arrival overflows truth time".to_owned())?;
         }
         Ok(ArrivalSpan {
-            first: arrival(request.emit_time, first.tau_s)?,
-            first_delay_s: first.tau_s,
+            first: arrival(request.emit_time, first.tau_s + excess.group_s())?,
+            first_delay_s: first.tau_s + excess.group_s(),
             last: end,
+            early,
         })
     }
 

@@ -26,6 +26,7 @@
 //! | [`AngularRate`] | deg/s, °/s, rad/s | f64 deg/s |
 //! | [`Acceleration`] | m/s², m/s^2, g | f64 m/s² |
 //! | [`Jerk`] | m/s³, m/s^3 | f64 m/s³ |
+//! | [`Temperature`] | K, degC, °C | f64 K |
 //! | [`Pressure`] | Pa, hPa, mbar, inHg | f64 Pa |
 //! | [`Angle`] | deg, °, rad, DMS | f64 deg |
 //! | [`Altitude`] | m, km, ft, nmi + MSL/AGL/ellipsoid, or FL | f64 m + reference |
@@ -50,6 +51,8 @@ pub mod utm;
 pub use angle::{Angle, Latitude, Longitude};
 pub use error::{QuantityKind, UnitError};
 pub use exact::{DataRate, Duration, Frequency, SampleRate};
-pub use float::{Acceleration, AngularRate, Distance, Gain, Jerk, Power, Pressure, Speed};
+pub use float::{
+    Acceleration, AngularRate, Distance, Gain, Jerk, Power, Pressure, Speed, Temperature,
+};
 pub use mgrs::{Mgrs, MgrsError, MgrsErrorKind};
 pub use position::{Altitude, AltitudeRef, Position, PositionError};

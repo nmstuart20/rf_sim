@@ -160,6 +160,8 @@ pub enum AssetKind {
     GroundTable,
     /// SGP4 orbital elements.
     OrbitElements,
+    /// Single-shell vertical TEC maps.
+    IonexMap,
 }
 
 /// One external input and its content identity.

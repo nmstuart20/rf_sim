@@ -33,6 +33,14 @@
 //! `H_p = p_ISA⁻¹(p_local(H))`.
 //!
 //! All transcendentals go through `libm` (`pow`, `exp`, `log`).
+//!
+//! The submodules hold the propagation delays of contracts §32: [`delay`] combines
+//! [`troposphere`] and [`ionosphere`] for one straight ray, and [`ionex`] reads maps.
+
+pub mod delay;
+pub mod ionex;
+pub mod ionosphere;
+pub mod troposphere;
 
 use crate::GeoError;
 
@@ -225,7 +233,7 @@ impl Atmosphere {
         self.pressure_offset_pa
     }
 
-    fn factor(&self) -> f64 {
+    pub(crate) fn factor(&self) -> f64 {
         (P0_PA + self.pressure_offset_pa) / P0_PA
     }
 

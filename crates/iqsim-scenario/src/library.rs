@@ -1067,6 +1067,11 @@ pub fn load(source: &str, name: &str, base: &Path, search: &LibrarySearch) -> Lo
                 if let Ok(loaded) = &mut result {
                     loaded.warnings = shadow_warnings(&loaded.library, &store, &sources);
                 }
+                if let Err(errors) = &mut result {
+                    for d in errors {
+                        atmosphere_help(d, root.get_ref());
+                    }
+                }
                 return Load { sources, result };
             }
             Err(requested) => {
@@ -1083,6 +1088,44 @@ pub fn load(source: &str, name: &str, base: &Path, search: &LibrarySearch) -> Lo
             "library expansion did not settle (too many nested references)",
         )],
     )
+}
+
+// Type errors occur before semantic validation. Locate the innermost key
+// in the authored tree, including implicit parent tables and inline arrays.
+pub(crate) fn atmosphere_help(d: &mut Diagnostic, root: &DeTable<'_>) {
+    fn field<'a>(key: &'a str, v: &'a Value<'_>, pos: usize) -> Option<&'a str> {
+        if let Some(t) = v.get_ref().as_table() {
+            for (k, child) in t {
+                if k.span().contains(&pos) {
+                    return Some(k.get_ref());
+                }
+                if let Some(name) = field(k.get_ref(), child, pos) {
+                    return Some(name);
+                }
+            }
+        }
+        v.span().contains(&pos).then_some(key)
+    }
+    if d.help.is_some() {
+        return;
+    }
+    let (Some(span), Some(a)) = (&d.span, root.get("atmosphere")) else {
+        return;
+    };
+    let Some(key) = field("atmosphere", a, span.start) else {
+        return;
+    };
+    d.help = Some(match key {
+        "model" => "choose 'refractivity' or 'saastamoinen'",
+        "mapping" => "choose 'niell' or 'cosecant' for Saastamoinen, or omit mapping",
+        "alpha" | "beta" | "klobuchar" | "broadcast" => "give klobuchar both alpha and beta arrays with four finite numbers each",
+        "surface" | "pressure" | "temperature" | "relative_humidity" | "height" =>
+            "supply station pressure in hPa, temperature in K or degC, relative_humidity from 0 to 1 and optional height in m",
+        "ionex" | "path" => "use ionex = { path = 'maps.26i' } with a readable IONEX file",
+        "shell_height" => "specify a distance from 200 to 1000 km for IONEX only",
+        "gps_utc_offset" => "set GPST minus UTC to an integer from 0 to 60 seconds",
+        _ => "check the key and value against the atmosphere section in schema/scenario.schema.json",
+    }.to_owned());
 }
 
 /// Deserializes and validates an expanded tree.
@@ -1224,6 +1267,14 @@ pub fn instantiate_template(
         files.extend(sub_path(world, "geoid"));
     }
     files.extend(sub_path(root, "terrain"));
+    if let Some(iono) = root
+        .get("atmosphere")
+        .and_then(|a| a.get_ref().as_table())
+        .and_then(|a| a.get("ionosphere"))
+        .and_then(|i| i.get_ref().as_table())
+    {
+        files.extend(sub_path(iono, "ionex"));
+    }
     if let Some(reflection) = root
         .get("propagation")
         .and_then(|p| p.get_ref().as_table())

@@ -1,0 +1,1420 @@
+{
+ "cases": [
+  {
+   "breakdown": {
+    "a_h": 0.001220016038,
+    "a_w": 0.00058118019,
+    "b_h": 0.002898683721,
+    "b_w": 0.0014572752,
+    "c_h": 0.06367827696299999,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.0,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 1.0
+   },
+   "description": "Standard sea level at 45N, doy=28 (winter max), elevation 90 deg.",
+   "expected": {
+    "niell_hydrostatic": 1.0,
+    "niell_wet": 1.0,
+    "slant_cosecant_m": 2.4072778855283703,
+    "slant_niell_m": 2.4072778855283703,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.10031028552837064
+   },
+   "id": "std_45n_el90",
+   "inputs": {
+    "day_of_year": 28.0,
+    "el_rad": 1.5707963267948966,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "vapour_hpa": 10.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001220016038,
+    "a_w": 0.00058118019,
+    "b_h": 0.002898683721,
+    "b_w": 0.0014572752,
+    "c_h": 0.06367827696299999,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 9.614294155024794e-06,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 1.1542346186604044
+   },
+   "description": "Standard sea level at 45N, doy=28 (winter max), elevation 60 deg.",
+   "expected": {
+    "niell_hydrostatic": 1.1542346186604044,
+    "niell_wet": 1.1544777304837222,
+    "slant_cosecant_m": 2.7796850704480756,
+    "slant_niell_m": 2.7785878588288755,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.10031028552837064
+   },
+   "id": "std_45n_el60",
+   "inputs": {
+    "day_of_year": 28.0,
+    "el_rad": 1.0471975511965976,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "vapour_hpa": 10.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001220016038,
+    "a_w": 0.00058118019,
+    "b_h": 0.002898683721,
+    "b_w": 0.0014572752,
+    "c_h": 0.06367827696299999,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 3.519702856324969e-05,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 1.4125059100520172
+   },
+   "description": "Standard sea level at 45N, doy=28 (winter max), elevation 45 deg.",
+   "expected": {
+    "niell_hydrostatic": 1.4125059100520172,
+    "niell_wet": 1.413395950008564,
+    "slant_cosecant_m": 3.4044050341150487,
+    "slant_niell_m": 3.4003835206085196,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.10031028552837064
+   },
+   "id": "std_45n_el45",
+   "inputs": {
+    "day_of_year": 28.0,
+    "el_rad": 0.7853981633974483,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "vapour_hpa": 10.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001220016038,
+    "a_w": 0.00058118019,
+    "b_h": 0.002898683721,
+    "b_w": 0.0014572752,
+    "c_h": 0.06367827696299999,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.00014772182125266653,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 1.9928073754403806
+   },
+   "description": "Standard sea level at 45N, doy=28 (winter max), elevation 30 deg.",
+   "expected": {
+    "niell_hydrostatic": 1.9928073754403806,
+    "niell_wet": 1.9965440711032005,
+    "slant_cosecant_m": 4.8145557710567415,
+    "slant_niell_m": 4.79761595402433,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.10031028552837064
+   },
+   "id": "std_45n_el30",
+   "inputs": {
+    "day_of_year": 28.0,
+    "el_rad": 0.5235987755982988,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "vapour_hpa": 10.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001220016038,
+    "a_w": 0.00058118019,
+    "b_h": 0.002898683721,
+    "b_w": 0.0014572752,
+    "c_h": 0.06367827696299999,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.0012515141221380865,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 3.8014927252619306
+   },
+   "description": "Standard sea level at 45N, doy=28 (winter max), elevation 15 deg.",
+   "expected": {
+    "niell_hydrostatic": 3.8014927252619306,
+    "niell_wet": 3.833295371656128,
+    "slant_cosecant_m": 9.30100752274557,
+    "slant_niell_m": 9.154439502060383,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.10031028552837064
+   },
+   "id": "std_45n_el15",
+   "inputs": {
+    "day_of_year": 28.0,
+    "el_rad": 0.2617993877991494,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "vapour_hpa": 10.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001220016038,
+    "a_w": 0.00058118019,
+    "b_h": 0.002898683721,
+    "b_w": 0.0014572752,
+    "c_h": 0.06367827696299999,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.151761744987823
+   },
+   "description": "Standard sea level at 45N, doy=28 (winter max), elevation 5 deg.",
+   "expected": {
+    "niell_hydrostatic": 10.151761744987823,
+    "niell_wet": 10.750884210392691,
+    "slant_cosecant_m": 27.620416161194985,
+    "slant_niell_m": 24.49820969343331,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.10031028552837064
+   },
+   "id": "std_45n_el5",
+   "inputs": {
+    "day_of_year": 28.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "vapour_hpa": 10.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001220016038,
+    "a_w": 0.00058118019,
+    "b_h": 0.002898683721,
+    "b_w": 0.0014572752,
+    "c_h": 0.06367827696299999,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.10979724166982052,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 18.585114651406474
+   },
+   "description": "Standard sea level at 45N, doy=28 (winter max), elevation 2 deg.",
+   "expected": {
+    "niell_hydrostatic": 18.585114651406474,
+    "niell_wet": 21.85394563581153,
+    "slant_cosecant_m": 68.97743844414408,
+    "slant_niell_m": 45.067432869729764,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.10031028552837064
+   },
+   "id": "std_45n_el2",
+   "inputs": {
+    "day_of_year": 28.0,
+    "el_rad": 0.03490658503988659,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "vapour_hpa": 10.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012769934,
+    "a_w": 0.00058021897,
+    "b_h": 0.0029153695,
+    "b_w": 0.0014275268,
+    "c_h": 0.062610505,
+    "c_w": 0.043472961,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.100346890578477
+   },
+   "description": "Exact Niell Table 3 knot 15N, doy=100, elevation 5 deg.",
+   "expected": {
+    "niell_hydrostatic": 10.100346890578477,
+    "niell_wet": 10.750678455611014,
+    "slant_cosecant_m": 27.841713887482225,
+    "slant_niell_m": 24.588288145532786,
+    "zhd_m": 2.3048775795470924,
+    "zwd_m": 0.12168767368421052
+   },
+   "id": "knot_15n_el5",
+   "inputs": {
+    "day_of_year": 100.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 0.2617993877991494,
+    "pressure_hpa": 1010.0,
+    "temperature_k": 285.0,
+    "vapour_hpa": 12.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012641778297861116,
+    "a_w": 0.00056794847,
+    "b_h": 0.002908245529800448,
+    "b_w": 0.0015138625,
+    "c_h": 0.0628079981492699,
+    "c_w": 0.04672951,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.111648059680178
+   },
+   "description": "Exact Niell Table 3 knot 30N, doy=100, elevation 5 deg.",
+   "expected": {
+    "niell_hydrostatic": 10.111648059680178,
+    "niell_wet": 10.767598476567757,
+    "slant_cosecant_m": 27.815931524631978,
+    "slant_niell_m": 24.593673222735035,
+    "zhd_m": 2.3026304985630888,
+    "zwd_m": 0.12168767368421052
+   },
+   "id": "knot_30n_el5",
+   "inputs": {
+    "day_of_year": 100.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 0.5235987755982988,
+    "pressure_hpa": 1010.0,
+    "temperature_k": 285.0,
+    "vapour_hpa": 12.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012378891627075853,
+    "a_w": 0.00058118019,
+    "b_h": 0.002919007738262206,
+    "b_w": 0.0014572752,
+    "c_h": 0.06370758769568508,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.136144697850161
+   },
+   "description": "Exact Niell Table 3 knot 45N, doy=100, elevation 5 deg.",
+   "expected": {
+    "niell_hydrostatic": 10.136144697850161,
+    "niell_wet": 10.750884210392691,
+    "slant_cosecant_m": 27.780793294303813,
+    "slant_niell_m": 24.617004080156896,
+    "zhd_m": 2.299568,
+    "zwd_m": 0.12168767368421052
+   },
+   "id": "knot_45n_el5",
+   "inputs": {
+    "day_of_year": 100.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1010.0,
+    "temperature_k": 285.0,
+    "vapour_hpa": 12.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012085158513616575,
+    "a_w": 0.00059727542,
+    "b_h": 0.0028785905924529906,
+    "b_w": 0.0015007428,
+    "c_h": 0.06354770993000353,
+    "c_w": 0.044626982,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.161499230070156
+   },
+   "description": "Exact Niell Table 3 knot 60N, doy=100, elevation 5 deg.",
+   "expected": {
+    "niell_hydrostatic": 10.161499230070156,
+    "niell_wet": 10.73408273246583,
+    "slant_cosecant_m": 27.74574840752141,
+    "slant_niell_m": 24.642227109676323,
+    "zhd_m": 2.296513636862972,
+    "zwd_m": 0.12168767368421052
+   },
+   "id": "knot_60n_el5",
+   "inputs": {
+    "day_of_year": 100.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 1.0471975511965976,
+    "pressure_hpa": 1010.0,
+    "temperature_k": 285.0,
+    "vapour_hpa": 12.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0011911617462913116,
+    "a_w": 0.00061641693,
+    "b_h": 0.002864256097837085,
+    "b_w": 0.0017599082,
+    "c_h": 0.063702796487003,
+    "c_w": 0.054736038,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.176942300400912
+   },
+   "description": "Exact Niell Table 3 knot 75N, doy=100, elevation 5 deg.",
+   "expected": {
+    "niell_hydrostatic": 10.176942300400912,
+    "niell_wet": 10.719284104452896,
+    "slant_cosecant_m": 27.72015273275337,
+    "slant_niell_m": 24.65318869555275,
+    "zhd_m": 2.294282826817436,
+    "zwd_m": 0.12168767368421052
+   },
+   "id": "knot_75n_el5",
+   "inputs": {
+    "day_of_year": 100.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 1.3089969389957472,
+    "pressure_hpa": 1010.0,
+    "temperature_k": 285.0,
+    "vapour_hpa": 12.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012781786308577179,
+    "a_w": 0.00057408372,
+    "b_h": 0.002924601304224151,
+    "b_w": 0.00147069465,
+    "c_h": 0.06276309630461123,
+    "c_w": 0.0451012355,
+    "dm_dh_per_km": 0.010012025779603917,
+    "height_correction": 0.0025030064449009792,
+    "niell_hydrostatic_sea_level": 7.634515208341031
+   },
+   "description": "Midpoint latitude interpolation at 22.5N, doy=180.5, elevation 7 deg.",
+   "expected": {
+    "niell_hydrostatic": 7.6370182147859325,
+    "niell_wet": 7.924549614013383,
+    "slant_cosecant_m": 19.957483797507788,
+    "slant_niell_m": 18.61492192740822,
+    "zhd_m": 2.292656753317695,
+    "zwd_m": 0.13954869310344825
+   },
+   "id": "interp_22.5n_el7",
+   "inputs": {
+    "day_of_year": 180.5,
+    "el_rad": 0.12217304763960307,
+    "height_m": 250.0,
+    "lat_rad": 0.39269908169872414,
+    "pressure_hpa": 1005.0,
+    "temperature_k": 290.0,
+    "vapour_hpa": 14.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012744723434741539,
+    "a_w": 0.00057456433,
+    "b_h": 0.0029444391499844754,
+    "b_w": 0.0014855688500000001,
+    "c_h": 0.06333762375907535,
+    "c_w": 0.0453192205,
+    "dm_dh_per_km": 0.010012025779603917,
+    "height_correction": 0.0025030064449009792,
+    "niell_hydrostatic_sea_level": 7.636280679333778
+   },
+   "description": "Midpoint latitude interpolation at 37.5N, doy=180.5, elevation 7 deg.",
+   "expected": {
+    "niell_hydrostatic": 7.638783685778678,
+    "niell_wet": 7.924486046895196,
+    "slant_cosecant_m": 19.93503399206821,
+    "slant_niell_m": 18.598061398570195,
+    "zhd_m": 2.2899208102692,
+    "zwd_m": 0.13954869310344825
+   },
+   "id": "interp_37.5n_el7",
+   "inputs": {
+    "day_of_year": 180.5,
+    "el_rad": 0.12217304763960307,
+    "height_m": 250.0,
+    "lat_rad": 0.6544984694978736,
+    "pressure_hpa": 1005.0,
+    "temperature_k": 290.0,
+    "vapour_hpa": 14.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012593609717958213,
+    "a_w": 0.000589227805,
+    "b_h": 0.002960168491491899,
+    "b_w": 0.001479009,
+    "c_h": 0.06416022136905385,
+    "c_w": 0.044267956500000004,
+    "dm_dh_per_km": 0.010012025779603917,
+    "height_correction": 0.0025030064449009792,
+    "niell_hydrostatic_sea_level": 7.642614113551784
+   },
+   "description": "Midpoint latitude interpolation at 52.5N, doy=180.5, elevation 7 deg.",
+   "expected": {
+    "niell_hydrostatic": 7.645117119996685,
+    "niell_wet": 7.917605956267478,
+    "slant_cosecant_m": 19.909177753555173,
+    "slant_niell_m": 18.587513956589788,
+    "zhd_m": 2.28676972745869,
+    "zwd_m": 0.13954869310344825
+   },
+   "id": "interp_52.5n_el7",
+   "inputs": {
+    "day_of_year": 180.5,
+    "el_rad": 0.12217304763960307,
+    "height_m": 250.0,
+    "lat_rad": 0.9162978572970231,
+    "pressure_hpa": 1005.0,
+    "temperature_k": 290.0,
+    "vapour_hpa": 14.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012447665464158932,
+    "a_w": 0.000606846175,
+    "b_h": 0.0029848120193619303,
+    "b_w": 0.0016303255,
+    "c_h": 0.06514968060125696,
+    "c_w": 0.04968151,
+    "dm_dh_per_km": 0.010012025779603917,
+    "height_correction": 0.0025030064449009792,
+    "niell_hydrostatic_sea_level": 7.648869210279109
+   },
+   "description": "Midpoint latitude interpolation at 67.5N, doy=180.5, elevation 7 deg.",
+   "expected": {
+    "niell_hydrostatic": 7.65137221672401,
+    "niell_wet": 7.910640276631335,
+    "slant_cosecant_m": 19.8868430237362,
+    "slant_niell_m": 18.58001945661078,
+    "zhd_m": 2.28404780860052,
+    "zwd_m": 0.13954869310344825
+   },
+   "id": "interp_67.5n_el7",
+   "inputs": {
+    "day_of_year": 180.5,
+    "el_rad": 0.12217304763960307,
+    "height_m": 250.0,
+    "lat_rad": 1.1780972450961724,
+    "pressure_hpa": 1005.0,
+    "temperature_k": 290.0,
+    "vapour_hpa": 14.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012769934,
+    "a_w": 0.00058021897,
+    "b_h": 0.0029153695,
+    "b_w": 0.0014275268,
+    "c_h": 0.062610505,
+    "c_w": 0.043472961,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.100346890578477
+   },
+   "description": "Equator (0 deg): Niell coeffs clamped to 15 deg row, no seasonal amp.",
+   "expected": {
+    "niell_hydrostatic": 10.100346890578477,
+    "niell_wet": 10.750678455611014,
+    "slant_cosecant_m": 29.27230414830122,
+    "slant_niell_m": 25.925222571557658,
+    "zhd_m": 2.310266909980548,
+    "zwd_m": 0.2409825
+   },
+   "id": "clamp_eq_0",
+   "inputs": {
+    "day_of_year": 28.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 0.0,
+    "pressure_hpa": 1012.0,
+    "temperature_k": 300.0,
+    "vapour_hpa": 25.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012769934,
+    "a_w": 0.00058021897,
+    "b_h": 0.0029153695,
+    "b_w": 0.0014275268,
+    "c_h": 0.062610505,
+    "c_w": 0.043472961,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.100346890578477
+   },
+   "description": "5N: Niell coeffs clamped to 15 deg row (same mapping as 15N).",
+   "expected": {
+    "niell_hydrostatic": 10.100346890578477,
+    "niell_wet": 10.750678455611014,
+    "slant_cosecant_m": 29.27123013672116,
+    "slant_niell_m": 25.92427711568903,
+    "zhd_m": 2.3101733037035688,
+    "zwd_m": 0.2409825
+   },
+   "id": "clamp_low_5n",
+   "inputs": {
+    "day_of_year": 210.625,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 0.08726646259971647,
+    "pressure_hpa": 1012.0,
+    "temperature_k": 300.0,
+    "vapour_hpa": 25.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012769934,
+    "a_w": 0.00058021897,
+    "b_h": 0.0029153695,
+    "b_w": 0.0014275268,
+    "c_h": 0.062610505,
+    "c_w": 0.043472961,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.100346890578477
+   },
+   "description": "10S: |lat|=10 clamped to 15 deg row where amp=0.",
+   "expected": {
+    "niell_hydrostatic": 10.100346890578477,
+    "niell_wet": 10.750678455611014,
+    "slant_cosecant_m": 28.952382671369595,
+    "slant_niell_m": 25.625703091032282,
+    "zhd_m": 2.3098953737557655,
+    "zwd_m": 0.21347104228187921
+   },
+   "id": "clamp_low_10s",
+   "inputs": {
+    "day_of_year": 28.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": -0.17453292519943295,
+    "pressure_hpa": 1012.0,
+    "temperature_k": 298.0,
+    "vapour_hpa": 22.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001163397409,
+    "a_w": 0.00061641693,
+    "b_h": 0.00278525745,
+    "b_w": 0.0017599082,
+    "c_h": 0.0625547344,
+    "c_w": 0.054736038,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.19967611637019
+   },
+   "description": "80N: Niell coeffs clamped to 75 deg row.",
+   "expected": {
+    "niell_hydrostatic": 10.19967611637019,
+    "niell_wet": 10.719284104452896,
+    "slant_cosecant_m": 26.521506909126,
+    "slant_niell_m": 23.588108241279603,
+    "zhd_m": 2.2892921257597165,
+    "zwd_m": 0.02220950769230769
+   },
+   "id": "clamp_high_80n",
+   "inputs": {
+    "day_of_year": 28.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 1.3962634015954636,
+    "pressure_hpa": 1008.0,
+    "temperature_k": 260.0,
+    "vapour_hpa": 2.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001245801791,
+    "a_w": 0.00061641693,
+    "b_h": 0.00301972495,
+    "b_w": 0.0017599082,
+    "c_h": 0.0659621756,
+    "c_w": 0.054736038,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.06152173943537064,
+    "niell_hydrostatic_sea_level": 10.13278859843659
+   },
+   "description": "89S: |lat|=89 clamped to 75 deg row with southern phase shift.",
+   "expected": {
+    "niell_hydrostatic": 10.194310337871961,
+    "niell_wet": 10.719284104452896,
+    "slant_cosecant_m": 25.85510857211754,
+    "slant_niell_m": 22.97396810705679,
+    "zhd_m": 2.249814992674248,
+    "zwd_m": 0.0036061987499999997
+   },
+   "id": "clamp_high_89s",
+   "inputs": {
+    "day_of_year": 28.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 2800.0,
+    "lat_rad": -1.5533430342749532,
+    "pressure_hpa": 990.0,
+    "temperature_k": 240.0,
+    "vapour_hpa": 0.3
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001245801791,
+    "a_w": 0.00061641693,
+    "b_h": 0.00301972495,
+    "b_w": 0.0017599082,
+    "c_h": 0.0659621756,
+    "c_w": 0.054736038,
+    "dm_dh_per_km": 0.003943998779410762,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 5.5520619169302625
+   },
+   "description": "90N: cos(2*lat)=-1 in ZHD, Niell clamped to 75 deg.",
+   "expected": {
+    "niell_hydrostatic": 5.5520619169302625,
+    "niell_wet": 5.651688878851075,
+    "slant_cosecant_m": 13.315242572018754,
+    "slant_niell_m": 12.838425524248182,
+    "zhd_m": 2.300847346059481,
+    "zwd_m": 0.011320261764705882
+   },
+   "id": "clamp_pole_90n",
+   "inputs": {
+    "day_of_year": 210.625,
+    "el_rad": 0.17453292519943295,
+    "height_m": 0.0,
+    "lat_rad": 1.5707963267948966,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 255.0,
+    "vapour_hpa": 1.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012228259243788283,
+    "a_w": 0.00058118019,
+    "b_h": 0.00290187891938878,
+    "b_w": 0.0014572752,
+    "c_h": 0.06368288498928934,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.149300777353902
+   },
+   "description": "45N Jan 1 0h (doy = 1.0), 5 deg el.",
+   "expected": {
+    "niell_hydrostatic": 10.149300777353902,
+    "niell_wet": 10.750884210392691,
+    "slant_cosecant_m": 27.072155839821562,
+    "slant_niell_m": 23.978811687766402,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.05252625
+   },
+   "id": "season_n_jan1",
+   "inputs": {
+    "day_of_year": 1.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 275.0,
+    "vapour_hpa": 5.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001220016038,
+    "a_w": 0.00058118019,
+    "b_h": 0.002898683721,
+    "b_w": 0.0014572752,
+    "c_h": 0.06367827696299999,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.151761744987823
+   },
+   "description": "45N doy = 28.0 (cos = +1), 5 deg el.",
+   "expected": {
+    "niell_hydrostatic": 10.151761744987823,
+    "niell_wet": 10.750884210392691,
+    "slant_cosecant_m": 27.072155839821562,
+    "slant_niell_m": 23.984489060362506,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.05252625
+   },
+   "id": "season_n_winter_peak",
+   "inputs": {
+    "day_of_year": 28.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 275.0,
+    "vapour_hpa": 5.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012465397,
+    "a_w": 0.00058118019,
+    "b_h": 0.0029288445,
+    "b_w": 0.0014572752,
+    "c_h": 0.063721774,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.128617232579067
+   },
+   "description": "45N doy = 28 + 365.25/4 = 119.3125 (cos = 0), 5 deg el.",
+   "expected": {
+    "niell_hydrostatic": 10.128617232579067,
+    "niell_wet": 10.750884210392691,
+    "slant_cosecant_m": 27.632992603938927,
+    "slant_niell_m": 24.456600196370733,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.1014063947368421
+   },
+   "id": "season_n_spring_zero",
+   "inputs": {
+    "day_of_year": 119.3125,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 285.0,
+    "vapour_hpa": 10.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012730633620000001,
+    "a_w": 0.00058118019,
+    "b_h": 0.002959005279,
+    "b_w": 0.0014572752,
+    "c_h": 0.063765271037,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.105662594405201
+   },
+   "description": "45N doy = 28 + 365.25/2 = 210.625 (cos = -1), 5 deg el.",
+   "expected": {
+    "niell_hydrostatic": 10.105662594405201,
+    "niell_wet": 10.750884210392691,
+    "slant_cosecant_m": 28.473461957502916,
+    "slant_niell_m": 25.19116546551555,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.17465812550335572
+   },
+   "id": "season_n_summer_trough",
+   "inputs": {
+    "day_of_year": 210.625,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 298.0,
+    "vapour_hpa": 18.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012230338073513358,
+    "a_w": 0.00058118019,
+    "b_h": 0.002902115308782962,
+    "b_w": 0.0014572752,
+    "c_h": 0.06368322590350198,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.14911879399413
+   },
+   "description": "45N doy = 365.25, 5 deg el.",
+   "expected": {
+    "niell_hydrostatic": 10.14911879399413,
+    "niell_wet": 10.750884210392691,
+    "slant_cosecant_m": 27.13004703368825,
+    "slant_niell_m": 24.032635981879416,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.05757179999999999
+   },
+   "id": "season_n_yearend",
+   "inputs": {
+    "day_of_year": 365.25,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 276.0,
+    "vapour_hpa": 5.5
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012730633620000001,
+    "a_w": 0.00058118019,
+    "b_h": 0.002959005279,
+    "b_w": 0.0014572752,
+    "c_h": 0.063765271037,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.105662594405201
+   },
+   "description": "45S doy = 28.0: southern +0.5 shift matches 45N at doy=210.625.",
+   "expected": {
+    "niell_hydrostatic": 10.105662594405201,
+    "niell_wet": 10.750884210392691,
+    "slant_cosecant_m": 28.473461957502916,
+    "slant_niell_m": 25.19116546551555,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.17465812550335572
+   },
+   "id": "season_s_jan28_matches_n_jul",
+   "inputs": {
+    "day_of_year": 28.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": -0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 298.0,
+    "vapour_hpa": 18.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001220016038,
+    "a_w": 0.00058118019,
+    "b_h": 0.002898683721,
+    "b_w": 0.0014572752,
+    "c_h": 0.06367827696299999,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 10.151761744987823
+   },
+   "description": "45S doy = 210.625: southern +0.5 shift matches 45N at doy=28.0.",
+   "expected": {
+    "niell_hydrostatic": 10.151761744987823,
+    "niell_wet": 10.750884210392691,
+    "slant_cosecant_m": 27.072155839821562,
+    "slant_niell_m": 23.984489060362506,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.05252625
+   },
+   "id": "season_s_jul29_matches_n_jan",
+   "inputs": {
+    "day_of_year": 210.625,
+    "el_rad": 0.08726646259971647,
+    "height_m": 0.0,
+    "lat_rad": -0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 275.0,
+    "vapour_hpa": 5.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001269783458061953,
+    "a_w": 0.0005723590433333334,
+    "b_h": 0.002932023726450419,
+    "b_w": 0.0014950000666666668,
+    "c_h": 0.06316975641258005,
+    "c_w": 0.045789317,
+    "dm_dh_per_km": 0.058927924717320224,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 14.580024626962516
+   },
+   "description": "35N, height = 0 m, 3 deg el (baseline for height correction).",
+   "expected": {
+    "niell_hydrostatic": 14.580024626962516,
+    "niell_wet": 16.455045694559477,
+    "slant_cosecant_m": 46.03677448267817,
+    "slant_niell_m": 35.31688343946044,
+    "zhd_m": 2.309068329363347,
+    "zwd_m": 0.10031028552837064
+   },
+   "id": "height_0m_ref",
+   "inputs": {
+    "day_of_year": 150.0,
+    "el_rad": 0.05235987755982989,
+    "height_m": 0.0,
+    "lat_rad": 0.6108652381980153,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "vapour_hpa": 10.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001269783458061953,
+    "a_w": 0.0005723590433333334,
+    "b_h": 0.002932023726450419,
+    "b_w": 0.0014950000666666668,
+    "c_h": 0.06316975641258005,
+    "c_w": 0.045789317,
+    "dm_dh_per_km": 0.058927924717320224,
+    "height_correction": 0.029463962358660112,
+    "niell_hydrostatic_sea_level": 14.580024626962516
+   },
+   "description": "35N, height = 500 m, 3 deg el.",
+   "expected": {
+    "niell_hydrostatic": 14.609488589321176,
+    "niell_wet": 16.455045694559477,
+    "slant_cosecant_m": 43.140173615022526,
+    "slant_niell_m": 33.134816848405514,
+    "zhd_m": 2.176628967586348,
+    "zwd_m": 0.08115327104247105
+   },
+   "id": "height_500m",
+   "inputs": {
+    "day_of_year": 150.0,
+    "el_rad": 0.05235987755982989,
+    "height_m": 500.0,
+    "lat_rad": 0.6108652381980153,
+    "pressure_hpa": 955.0,
+    "temperature_k": 284.9,
+    "vapour_hpa": 8.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001269783458061953,
+    "a_w": 0.0005723590433333334,
+    "b_h": 0.002932023726450419,
+    "b_w": 0.0014950000666666668,
+    "c_h": 0.06316975641258005,
+    "c_w": 0.045789317,
+    "dm_dh_per_km": 0.058927924717320224,
+    "height_correction": 0.11785584943464045,
+    "niell_hydrostatic_sea_level": 14.580024626962516
+   },
+   "description": "35N, height = 2000 m (mountain station), 3 deg el.",
+   "expected": {
+    "niell_hydrostatic": 14.697880476397156,
+    "niell_wet": 16.455045694559477,
+    "slant_cosecant_m": 35.438707186219695,
+    "slant_niell_m": 27.334230743221433,
+    "zhd_m": 1.8127202883900648,
+    "zwd_m": 0.04199834021442849
+   },
+   "id": "height_2000m",
+   "inputs": {
+    "day_of_year": 150.0,
+    "el_rad": 0.05235987755982989,
+    "height_m": 2000.0,
+    "lat_rad": 0.6108652381980153,
+    "pressure_hpa": 795.0,
+    "temperature_k": 275.15,
+    "vapour_hpa": 4.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001269783458061953,
+    "a_w": 0.0005723590433333334,
+    "b_h": 0.002932023726450419,
+    "b_w": 0.0014950000666666668,
+    "c_h": 0.06316975641258005,
+    "c_w": 0.045789317,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": 0.1098602489917333,
+    "niell_hydrostatic_sea_level": 10.107605713847807
+   },
+   "description": "35N, height = 5000 m (high plateau), 5 deg el.",
+   "expected": {
+    "niell_hydrostatic": 10.21746596283954,
+    "niell_wet": 10.762034486677363,
+    "slant_cosecant_m": 14.294737902385046,
+    "slant_niell_m": 12.736997955809489,
+    "zhd_m": 1.2323183764295613,
+    "zwd_m": 0.013550122835908465
+   },
+   "id": "height_5000m",
+   "inputs": {
+    "day_of_year": 150.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": 5000.0,
+    "lat_rad": 0.6108652381980153,
+    "pressure_hpa": 540.0,
+    "temperature_k": 255.65,
+    "vapour_hpa": 1.2
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001280000984775178,
+    "a_w": 0.000569271642,
+    "b_h": 0.002938509640953998,
+    "b_w": 0.00150820377,
+    "c_h": 0.06300987276549838,
+    "c_w": 0.0464474521,
+    "dm_dh_per_km": 0.02197204979834666,
+    "height_correction": -0.002197204979834666,
+    "niell_hydrostatic_sea_level": 10.09867589628502
+   },
+   "description": "31.5N (Dead Sea), height = -100 m (negative height correction), 5 deg el.",
+   "expected": {
+    "niell_hydrostatic": 10.096478691305185,
+    "niell_wet": 10.765930034202206,
+    "slant_cosecant_m": 28.440160564950272,
+    "slant_niell_m": 25.121604723977864,
+    "zhd_m": 2.3364761416713904,
+    "zwd_m": 0.1422471762295082
+   },
+   "id": "height_neg_100m",
+   "inputs": {
+    "day_of_year": 200.0,
+    "el_rad": 0.08726646259971647,
+    "height_m": -100.0,
+    "lat_rad": 0.5497787143782138,
+    "pressure_hpa": 1025.0,
+    "temperature_k": 305.0,
+    "vapour_hpa": 15.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001269783458061953,
+    "a_w": 0.0005723590433333334,
+    "b_h": 0.002932023726450419,
+    "b_w": 0.0014950000666666668,
+    "c_h": 0.06316975641258005,
+    "c_w": 0.045789317,
+    "dm_dh_per_km": 0.0,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 1.0
+   },
+   "description": "35N, height = 2000 m at zenith (90 deg): height correction vanishes, m = 1.",
+   "expected": {
+    "niell_hydrostatic": 1.0,
+    "niell_wet": 1.0,
+    "slant_cosecant_m": 1.8547186286044932,
+    "slant_niell_m": 1.8547186286044932,
+    "zhd_m": 1.8127202883900648,
+    "zwd_m": 0.04199834021442849
+   },
+   "id": "height_2000m_zenith",
+   "inputs": {
+    "day_of_year": 150.0,
+    "el_rad": 1.5707963267948966,
+    "height_m": 2000.0,
+    "lat_rad": 0.6108652381980153,
+    "pressure_hpa": 795.0,
+    "temperature_k": 275.15,
+    "vapour_hpa": 4.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012378891627075853,
+    "a_w": 0.00058118019,
+    "b_h": 0.002919007738262206,
+    "b_w": 0.0014572752,
+    "c_h": 0.06370758769568508,
+    "c_w": 0.043908931,
+    "dm_dh_per_km": 0.003943998779410762,
+    "height_correction": 0.0,
+    "niell_hydrostatic_sea_level": 5.5529916687024015
+   },
+   "description": "Zero water vapour (e = 0): zwd_m = 0 exactly.",
+   "expected": {
+    "niell_hydrostatic": 5.5529916687024015,
+    "niell_wet": 5.657127344716983,
+    "slant_cosecant_m": 13.285296920448708,
+    "slant_niell_m": 12.810571862766372,
+    "zhd_m": 2.3069675999999997,
+    "zwd_m": 0.0
+   },
+   "id": "dry_atmosphere",
+   "inputs": {
+    "day_of_year": 100.0,
+    "el_rad": 0.17453292519943295,
+    "height_m": 0.0,
+    "lat_rad": 0.7853981633974483,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "vapour_hpa": 0.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012769934,
+    "a_w": 0.00058021897,
+    "b_h": 0.0029153695,
+    "b_w": 0.0014275268,
+    "c_h": 0.062610505,
+    "c_w": 0.043472961,
+    "dm_dh_per_km": 0.003943998779410762,
+    "height_correction": 5.9159981691161433e-05,
+    "niell_hydrostatic_sea_level": 5.5467858573098
+   },
+   "description": "Hot humid tropics (T=308 K, e=40 hPa), 10N, 10 deg el.",
+   "expected": {
+    "niell_hydrostatic": 5.546845017291491,
+    "niell_wet": 5.6572219326570945,
+    "slant_cosecant_m": 15.413063957921134,
+    "slant_niell_m": 14.8873218405264,
+    "zhd_m": 2.3007750399854205,
+    "zwd_m": 0.3756754285714286
+   },
+   "id": "tropical_humid",
+   "inputs": {
+    "day_of_year": 220.0,
+    "el_rad": 0.17453292519943295,
+    "height_m": 15.0,
+    "lat_rad": 0.17453292519943295,
+    "pressure_hpa": 1008.0,
+    "temperature_k": 308.0,
+    "vapour_hpa": 40.0
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0011688289458199519,
+    "a_w": 0.000612588628,
+    "b_h": 0.002796841535292655,
+    "b_w": 0.00170807512,
+    "c_h": 0.06267721302554854,
+    "c_w": 0.0527142268,
+    "dm_dh_per_km": 0.07911840350504207,
+    "height_correction": 0.0039559201752521036,
+    "niell_hydrostatic_sea_level": 16.593888135462677
+   },
+   "description": "Cold dry Arctic (T=235 K, e=0.2 hPa), 72N, 2.5 deg el.",
+   "expected": {
+    "niell_hydrostatic": 16.59784405563793,
+    "niell_wet": 18.66656089912079,
+    "slant_cosecant_m": 53.6002900238922,
+    "slant_niell_m": 38.81103376549162,
+    "zhd_m": 2.3355570136592747,
+    "zwd_m": 0.0024547997872340424
+   },
+   "id": "arctic_winter",
+   "inputs": {
+    "day_of_year": 15.0,
+    "el_rad": 0.04363323129985824,
+    "height_m": 50.0,
+    "lat_rad": 1.2566370614359172,
+    "pressure_hpa": 1028.0,
+    "temperature_k": 235.0,
+    "vapour_hpa": 0.2
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012189497561298085,
+    "a_w": 0.0005919103433333334,
+    "b_h": 0.0028932549836392166,
+    "b_w": 0.0014862536,
+    "c_h": 0.06361283109024592,
+    "c_w": 0.04438763166666667,
+    "dm_dh_per_km": 0.007137790097306862,
+    "height_correction": 7.137790097306862e-05,
+    "niell_hydrostatic_sea_level": 6.805564182928674
+   },
+   "description": "Deep low pressure (950 hPa), 55N, 8 deg el.",
+   "expected": {
+    "niell_hydrostatic": 6.805635560829647,
+    "niell_wet": 6.987742439376518,
+    "slant_cosecant_m": 16.23185128946834,
+    "slant_niell_m": 15.392036293993346,
+    "zhd_m": 2.16100003006366,
+    "zwd_m": 0.0980370482142857
+   },
+   "id": "low_pressure_cyclone",
+   "inputs": {
+    "day_of_year": 320.0,
+    "el_rad": 0.13962634015954636,
+    "height_m": 10.0,
+    "lat_rad": 0.9599310885968813,
+    "pressure_hpa": 950.0,
+    "temperature_k": 280.0,
+    "vapour_hpa": 9.5
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0011863263092209732,
+    "a_w": 0.00059727542,
+    "b_h": 0.002831234352081193,
+    "b_w": 0.0015007428,
+    "c_h": 0.06299431436109168,
+    "c_w": 0.044626982,
+    "dm_dh_per_km": 0.0023770837831138536,
+    "height_correction": 0.0002852500539736624,
+    "niell_hydrostatic_sea_level": 4.692800134939366
+   },
+   "description": "Strong high pressure (1045 hPa), 60N, 12 deg el.",
+   "expected": {
+    "niell_hydrostatic": 4.69308538499334,
+    "niell_wet": 4.748811485147345,
+    "slant_cosecant_m": 11.559806773489305,
+    "slant_niell_m": 11.280968621569865,
+    "zhd_m": 2.3761755260480313,
+    "zwd_m": 0.027243445754716978
+   },
+   "id": "high_pressure_anticyclone",
+   "inputs": {
+    "day_of_year": 40.0,
+    "el_rad": 0.20943951023931956,
+    "height_m": 120.0,
+    "lat_rad": 1.0471975511965976,
+    "pressure_hpa": 1045.0,
+    "temperature_k": 265.0,
+    "vapour_hpa": 2.5
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012651903798930825,
+    "a_w": 0.0005713887172000001,
+    "b_h": 0.0029224477806478475,
+    "b_w": 0.001499149802,
+    "c_h": 0.06307944348669059,
+    "c_w": 0.04599615946,
+    "dm_dh_per_km": 0.10979724166982052,
+    "height_correction": 0.004611484150132462,
+    "niell_hydrostatic_sea_level": 18.38995566939588
+   },
+   "description": "33.9S (Cape Town), 2 deg minimum elevation, autumn.",
+   "expected": {
+    "niell_hydrostatic": 18.394567153546014,
+    "niell_wet": 21.945526182409758,
+    "slant_cosecant_m": 70.19273128986568,
+    "slant_niell_m": 45.53721634280665,
+    "zhd_m": 2.3155833233139154,
+    "zwd_m": 0.13410767087628864
+   },
+   "id": "south_midlat_el2",
+   "inputs": {
+    "day_of_year": 110.25,
+    "el_rad": 0.03490658503988659,
+    "height_m": 42.0,
+    "lat_rad": -0.5916666164260777,
+    "pressure_hpa": 1016.0,
+    "temperature_k": 291.0,
+    "vapour_hpa": 13.5
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0011795091352814863,
+    "a_w": 0.0006036559233333333,
+    "b_h": 0.0028180218020641217,
+    "b_w": 0.0015871312666666667,
+    "c_h": 0.0628764753881003,
+    "c_w": 0.04799666733333333,
+    "dm_dh_per_km": 0.0012515141221380865,
+    "height_correction": 3.7545423664142594e-05,
+    "niell_hydrostatic_sea_level": 3.803469698305491
+   },
+   "description": "65S (Antarctic Peninsula), 15 deg el, austral winter.",
+   "expected": {
+    "niell_hydrostatic": 3.8035072437291553,
+    "niell_wet": 3.832175171179586,
+    "slant_cosecant_m": 8.726855251146459,
+    "slant_niell_m": 8.591460532336095,
+    "zhd_m": 2.2388388059794164,
+    "zwd_m": 0.019837536870229006
+   },
+   "id": "south_highlat_el15",
+   "inputs": {
+    "day_of_year": 195.0,
+    "el_rad": 0.2617993877991494,
+    "height_m": 30.0,
+    "lat_rad": -1.1344640137963142,
+    "pressure_hpa": 985.0,
+    "temperature_k": 262.0,
+    "vapour_hpa": 1.8
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.001208143781621359,
+    "a_w": 0.0005881547896666667,
+    "b_h": 0.002873744425103637,
+    "b_w": 0.00147611116,
+    "c_h": 0.06341413231051508,
+    "c_w": 0.04422008643333333,
+    "dm_dh_per_km": 0.0005304255401634705,
+    "height_correction": 1.3260638504086765e-05,
+    "niell_hydrostatic_sea_level": 2.898004423500771
+   },
+   "description": "51.5N (London), Jan 1 12:00 UT (doy = 1.5), 20 deg el.",
+   "expected": {
+    "niell_hydrostatic": 2.8980176841392753,
+    "niell_wet": 2.9110468560736087,
+    "slant_cosecant_m": 7.000194811142937,
+    "slant_niell_m": 6.93955860626796,
+    "zhd_m": 2.3095861804718525,
+    "zwd_m": 0.08462145214285711
+   },
+   "id": "fractional_doy_noon",
+   "inputs": {
+    "day_of_year": 1.5,
+    "el_rad": 0.3490658503988659,
+    "height_m": 25.0,
+    "lat_rad": 0.8988445647770797,
+    "pressure_hpa": 1015.0,
+    "temperature_k": 280.0,
+    "vapour_hpa": 8.2
+   }
+  },
+  {
+   "breakdown": {
+    "a_h": 0.0012189103912093322,
+    "a_w": 0.00059727542,
+    "b_h": 0.002900774300636774,
+    "b_w": 0.0015007428,
+    "c_h": 0.06380694431420626,
+    "c_w": 0.044626982,
+    "dm_dh_per_km": 0.058927924717320224,
+    "height_correction": 0.058927924717320224,
+    "niell_hydrostatic_sea_level": 14.701683388293876
+   },
+   "description": "60S exact knot, 3 deg el, 1000 m height.",
+   "expected": {
+    "niell_hydrostatic": 14.760611313011196,
+    "niell_wet": 16.36470079363627,
+    "slant_cosecant_m": 39.295289725017604,
+    "slant_niell_m": 30.407892293858634,
+    "zhd_m": 2.0242265621097846,
+    "zwd_m": 0.03233000149253731
+   },
+   "id": "low_el_3deg_60s",
+   "inputs": {
+    "day_of_year": 300.75,
+    "el_rad": 0.05235987755982989,
+    "height_m": 1000.0,
+    "lat_rad": -1.0471975511965976,
+    "pressure_hpa": 890.0,
+    "temperature_k": 268.0,
+    "vapour_hpa": 3.0
+   }
+  }
+ ],
+ "constants": {
+  "c_m_s": 299792458.0,
+  "wgs84_a_m": 6378137.0,
+  "wgs84_f": 0.0033528106647474805
+ },
+ "method": "Saastamoinen (1972) / Davis et al. (1985) ZHD & ZWD; Niell (1996) Table 3 hydrostatic (with height correction) and wet continued-fraction mapping functions, linear in |lat| clamped to [15, 75] deg, southern hemisphere +0.5 yr phase shift; cosecant mapping (zhd + zwd) / sin(el).",
+ "schema_version": 1,
+ "source": "Saastamoinen (1972); Davis et al. (1985); Niell (1996) Table 3"
+}

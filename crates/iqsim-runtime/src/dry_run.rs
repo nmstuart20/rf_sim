@@ -1072,6 +1072,13 @@ pub fn lint_advisories(
     realtime: bool,
 ) -> Result<Vec<Diagnostic>, RunError> {
     let mut diagnostics = crate::hil::lint_hil(scenario, base);
+    let atmosphere = crate::atmosphere::lint_atmosphere(scenario, base);
+    if atmosphere.iter().any(Diagnostic::is_error) {
+        // Preserve source spans and help before device planning re-resolves the run.
+        diagnostics.extend(atmosphere);
+        return Ok(diagnostics);
+    }
+    diagnostics.extend(atmosphere);
     if scenario.devices.is_empty() && !scenario.emitters.iter().any(|e| e.sdr_rx.is_some()) {
         diagnostics.extend(crate::propagation::lint_material(scenario, base));
         diagnostics.extend(iqsim_scenario::advise(scenario, len, realtime));

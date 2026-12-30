@@ -148,6 +148,15 @@ Importers for FEKO, CST and HFSS far-field exports and MSI/Planet cuts follow on
 
 **Light time.** Every path solves |r\_rx(t) − r\_tx(t − τ)| = cτ in ECI. For aircraft the correction is centimeters. A LEO satellite moves about 37 m during its light time (about 125 ns), and Earth rotation adds error on the order of 100 ns on long satellite links.
 
+**Atmosphere (optional, off by default).** Each path, or each leg of a reflected or relayed path, adds a tropospheric delay T and an ionospheric delay I to its geometric light time τ.
+
+- **Two delays:** the envelope uses τ + T + I. The carrier phase and Doppler use τ + T − I. Listeners and arrival windows also use the envelope delay.
+- **Emission instant:** transmitter position, attitude and gain are taken at the geometric emission instant. The error is at most v/c of the added delay (2.6·10⁻⁵ for LEO).
+- **Troposphere:** the general model integrates refractivity (ITU-R P.453-14) along the straight ray, using either the P.835-7 reference atmosphere or surface weather data. Heights below sea level use the sea-level value. A Saastamoinen model with 1/sin E or Niell mapping is available for ground-to-space links.
+- **Bending:** ray bending is not modelled. The k-factor of 4/3 still decides visibility and diffraction only, so bending is never counted twice.
+- **Ionosphere:** I = 40.3·TEC/(c·f²), from Klobuchar or IONEX maps on a thin shell. It applies only when exactly one end is above the shell.
+- **Truth and broadcast:** the coefficients emitters broadcast are configured separately from the models that render the paths.
+
 **Terrain.** DTED Levels 0, 1 and 2 and GeoTIFF elevation models, read through an in-house DTED parser and a memory-mapped tile cache. The DTED level the range will have is unknown, so all are supported, and run metadata records the terrain source and resolution. With no terrain loaded, the simulator uses a smooth Earth and warns. Line of sight and diffraction sample the bilinear terrain profile; the bicubic surface that platforms stand on is used only for AGL heights and ground following (the two agree at every post; decided in prompt 23b, contracts §26.1).
 
 **Path set per link**
@@ -345,6 +354,11 @@ Prompt 0 records the initial numeric, timebase, resource and transport contracts
 | Geolocation chain | Independent bistatic-ellipse estimator using only receiver IQ and consumer-knowledge data; truth used only to score results | Noiseless solution and seeded timing-error cases meet a declared error budget and report ambiguities |
 | Real time | Multi-hour run at target load on the T1000 host | Zero underruns |
 | Diffraction | Knife-edge cases against an independent P.526 implementation | Agreement within 0.1 dB |
+| Troposphere | Refractivity integral against an independent Saastamoinen and Niell script | Within 1.5% above 15° elevation; zenith 2.3–2.4 m (to 1 cm); finite at the horizon |
+| Ionosphere | Klobuchar and IONEX against independent scripts | Within 1 mm at L1 |
+| Code–carrier divergence | CW satellite pass; rendered phase against envelope delay | 2·I within the existing delay and phase budgets |
+| Atmosphere isolation | Link below the shell with the ionosphere on or off; atmosphere omitted | Bit-identical; existing hashes unchanged |
+| Atmosphere replay | Changed IONEX bytes; different thread counts | Replay rejected; identical hashes |
 | HIL power | Analyzer at the device under test against commanded power | Within calibration tolerance |
 | Realism | Comparison with real 1030/1090 MHz captures, where permitted | Pulse shape, spectrum and reply-rate statistics agree |
 | Out-of-band rejection | Emitters outside and straddling a channel, e.g. 1030 MHz interrogations into a 1090 MHz channel | No aliased images; in-band level matches the selected H_rx or B_out within 0.1 dB |

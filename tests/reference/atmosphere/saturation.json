@@ -1,0 +1,252 @@
+{
+ "cases": [
+  {
+   "breakdown": {
+    "enhancement_factor": 1.004918908,
+    "pure_e_s_hpa": 0.18978160374504932
+   },
+   "description": "Supercooled water at -40 deg C, 1013.25 hPa.",
+   "expected": {
+    "e_s_hpa": 0.19071512199396368
+   },
+   "id": "very_cold_m40c",
+   "inputs": {
+    "pressure_hpa": 1013.25,
+    "t_c": -40.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.004201527,
+    "pure_e_s_hpa": 1.2558408951511784
+   },
+   "description": "-20 deg C at sea-level pressure.",
+   "expected": {
+    "e_s_hpa": 1.2611173445798602
+   },
+   "id": "cold_m20c_sea",
+   "inputs": {
+    "pressure_hpa": 1013.25,
+    "t_c": -20.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.0017508,
+    "pure_e_s_hpa": 1.2558408951511784
+   },
+   "description": "-20 deg C at 300 hPa (upper troposphere).",
+   "expected": {
+    "e_s_hpa": 1.258039621390409
+   },
+   "id": "cold_m20c_aloft",
+   "inputs": {
+    "pressure_hpa": 300.0,
+    "t_c": -20.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.00349015,
+    "pure_e_s_hpa": 2.8656034428469823
+   },
+   "description": "-10 deg C at 850 hPa.",
+   "expected": {
+    "e_s_hpa": 2.8756048287030347
+   },
+   "id": "cold_m10c",
+   "inputs": {
+    "pressure_hpa": 850.0,
+    "t_c": -10.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.0039624000597818,
+    "pure_e_s_hpa": 6.107661754343911
+   },
+   "description": "-0.01 deg C at 1013.25 hPa.",
+   "expected": {
+    "e_s_hpa": 6.13186275364445
+   },
+   "id": "near_freezing_neg",
+   "inputs": {
+    "pressure_hpa": 1013.25,
+    "t_c": -0.01
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.0039624,
+    "pure_e_s_hpa": 6.1121
+   },
+   "description": "0 deg C at standard sea-level pressure 1013.25 hPa.",
+   "expected": {
+    "e_s_hpa": 6.13631858504
+   },
+   "id": "freezing_0c_std",
+   "inputs": {
+    "pressure_hpa": 1013.25,
+    "t_c": 0.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.00072,
+    "pure_e_s_hpa": 6.1121
+   },
+   "description": "0 deg C at P = 0 hPa (isolates EF 7.2e-4 intercept).",
+   "expected": {
+    "e_s_hpa": 6.116500712000001
+   },
+   "id": "freezing_0c_zero_p",
+   "inputs": {
+    "pressure_hpa": 0.0,
+    "t_c": 0.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.00232,
+    "pure_e_s_hpa": 6.1121
+   },
+   "description": "0 deg C at 500 hPa (mid-troposphere).",
+   "expected": {
+    "e_s_hpa": 6.126280072
+   },
+   "id": "freezing_0c_500hpa",
+   "inputs": {
+    "pressure_hpa": 500.0,
+    "t_c": 0.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.00402218175,
+    "pure_e_s_hpa": 12.278601695778727
+   },
+   "description": "10 deg C at 1013.25 hPa.",
+   "expected": {
+    "e_s_hpa": 12.327988463435005
+   },
+   "id": "cool_10c",
+   "inputs": {
+    "pressure_hpa": 1013.25,
+    "t_c": 10.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.0040969089375,
+    "pure_e_s_hpa": 17.051728361052074
+   },
+   "description": "ISA sea-level 15 deg C at 1013.25 hPa.",
+   "expected": {
+    "e_s_hpa": 17.12158773937429
+   },
+   "id": "std_15c",
+   "inputs": {
+    "pressure_hpa": 1013.25,
+    "t_c": 15.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.004201527,
+    "pure_e_s_hpa": 23.383399784500185
+   },
+   "description": "20 deg C at 1013.25 hPa.",
+   "expected": {
+    "e_s_hpa": 23.481645770046555
+   },
+   "id": "room_20c",
+   "inputs": {
+    "pressure_hpa": 1013.25,
+    "t_c": 20.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.0044671875,
+    "pure_e_s_hpa": 31.685314122754345
+   },
+   "description": "25 deg C at high pressure 1050 hPa.",
+   "expected": {
+    "e_s_hpa": 31.826858361937084
+   },
+   "id": "warm_25c_high_p",
+   "inputs": {
+    "pressure_hpa": 1050.0,
+    "t_c": 25.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.004469655,
+    "pure_e_s_hpa": 42.4512571625229
+   },
+   "description": "30 deg C at 1005 hPa.",
+   "expected": {
+    "e_s_hpa": 42.64099963635566
+   },
+   "id": "tropical_30c",
+   "inputs": {
+    "pressure_hpa": 1005.0,
+    "t_c": 30.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.004918908,
+    "pure_e_s_hpa": 73.82359604898612
+   },
+   "description": "40 deg C at 1013.25 hPa.",
+   "expected": {
+    "e_s_hpa": 74.18672752618025
+   },
+   "id": "hot_40c",
+   "inputs": {
+    "pressure_hpa": 1013.25,
+    "t_c": 40.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.005395,
+    "pure_e_s_hpa": 123.49403510283217
+   },
+   "description": "50 deg C at 1000 hPa.",
+   "expected": {
+    "e_s_hpa": 124.16028542221196
+   },
+   "id": "extreme_50c",
+   "inputs": {
+    "pressure_hpa": 1000.0,
+    "t_c": 50.0
+   }
+  },
+  {
+   "breakdown": {
+    "enhancement_factor": 1.009940575,
+    "pure_e_s_hpa": 1013.0778089722456
+   },
+   "description": "100 deg C at 1013.25 hPa (pure water e_s ~ 1013 hPa).",
+   "expected": {
+    "e_s_hpa": 1023.1483849131698
+   },
+   "id": "boiling_100c",
+   "inputs": {
+    "pressure_hpa": 1013.25,
+    "t_c": 100.0
+   }
+  }
+ ],
+ "constants": {
+  "c_m_s": 299792458.0,
+  "wgs84_a_m": 6378137.0,
+  "wgs84_f": 0.0033528106647474805
+ },
+ "method": "ITU-R P.453-14 Annex 1 Section 2 water saturation vapour pressure: EF = 1 + 1e-4[7.2 + P(0.0320 + 5.9e-6 t^2)], e_s = EF * 6.1121 * exp((18.678 - t/234.5) * t / (t + 257.14)).",
+ "schema_version": 1,
+ "source": "ITU-R P.453-14 (08/2019), Annex 1 Section 2, Eqs. (9)-(11)"
+}

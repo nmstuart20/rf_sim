@@ -492,6 +492,7 @@ A versioned document written alongside every run. It is never part of consumer-v
 - **Since prompt 22 (resolver 11; manifest and truth schemas unchanged).** The resolved scenario's `world` gains `terrain`: `{model: "smooth_earth"}` without `[terrain]` (and the warning `no terrain loaded: smooth Earth …` in `warnings`), or `{model: "tiles", path, bounds, default_vertical_datum, cache_mib, formats, resolution_m, tiles}` with, per selected tile, its relative and absolute path, format, length, SHA-256, post extent, spacing, shape, vertical datum and its source, and horizontal CRS. Each selected tile is an asset of kind `terrain_tile`, logical name `terrain/<relative path>`, format `dted0`/`dted1`/`dted2`/`geotiff`, metadata = the canonical JSON of its format, extent, spacing, shape, datums and (for MSL tiles) the run's geoid identity (§25.3). Replay verifies every tile's bytes before rendering, re-scans the directory and requires the same selection, so a changed, removed or newly selected tile is rejected; every load during the run re-verifies the hash (§25.4).
 - **Since prompt 23f (resolver 12).** The optional resolved `propagation` record holds the effective k, reflection settings and material identity (§26.5). A built-in preset records the P.527 edition and preset name. An external table registers one `ground_table` asset with canonical format and coverage metadata. This appends an asset kind as in prompt 10 and extends the resolved JSON. Manifest schema 3, truth schema 4, scenario schema version 1 and numeric contract 0 remain unchanged. Older scenarios omit the new record and change only in resolver version within the resolved JSON.
 - **Since prompt 23k (truth schema 5).** Per-ray fits and propagation diagnostics are privileged (§26.10). Listener receptions include obstruction and applied loss. Manifest and resolver versions are unchanged.
+- **Since prompt 29 (resolver 18; truth schema 6 only with an atmosphere).** The optional resolved `atmosphere` record holds the GPS − UTC offset, the troposphere model with its mapping and surface weather, the ionosphere model and the broadcast coefficients (§32). An IONEX file is one `ionex_map` asset (logical name `atmosphere.ionosphere.ionex`, format `ionex/1`). This appends an asset kind as in prompt 10. Manifest schema 3, scenario schema version 1 and numeric contract 0 are unchanged. A scenario without `[atmosphere]` changes only in resolver version and keeps truth schema 5 byte for byte.
 - **Since prompt 20 (manifest schema unchanged).** `build.features` is `["cuda"]` and `build.cuda` is `{toolkit, fatbin_sha256, architectures}` when the binary was built with the CUDA backend, whichever backend the run used. `backend.name` may be `cuda`, and `backend` may hold `device` and `fallback` (§23.6). Every new field is omitted when absent, so default-build manifests are unchanged.
 - `backend` (name, threads, device, fallback) and `nondeterministic` (wall-clock start/end, host, render seconds) are excluded from `deterministic_sha256`.
 - **Canonical JSON (decided, prompt 6):** "iqsim canonical JSON v1": no whitespace, object keys sorted by UTF-8 bytes, serde_json string escaping, decimal integers and serde_json's shortest round-trip floats (`float_roundtrip` is enabled so parsing gives the same bits back). It is RFC 8785 except for float formatting outside 10⁻⁶..10²¹; exact quantities are integers, so they never reach that difference.
@@ -974,6 +975,8 @@ For sample k of a block at acquisition instant t (`ClockMap.instant`, the Q64.64
 
 t′ = t, except for CW through a response with group delay, where t′ = t − τ_g (below).
 
+With an atmosphere (§32, prompt 29) a path has two delays. The delay and coordinate rows use the envelope delay τ + T + I. The phase row and f_inst use the carrier delay τ + T − I. The amplitude keeps the geometric range. Without an atmosphere T = I = 0 and every operation gives the same bits as before.
+
 - `carrier_phase(f_e, τ) = ⌊f_µHz·d/10¹⁸⌋ mod 2⁶⁴` with d = τ as Q64.64 ps: an exact 64 × 128-bit product in three limbs and long division by 10¹⁸, so `f_e·τ` keeps its fraction for any link (prompt 5's 2⁴⁰-cycle limit is gone; τ's own f64 precision is what remains).
 - **CW fold:** `g = |H(f_inst)|` at the instantaneous offset `f_inst = f_off − f_e·τ̇`, and the response's group delay is applied **exactly**: the whole geometry (phase, τ, amplitude) is evaluated at `t − τ_g`, because a linear-phase response delays an in-band tone's trajectory by τ_g. (Review fix: the first-order fold `−f_inst·τ_g` omitted ½τ_g²·φ̈, measured 0.029 rad for a 31 GHz pass at 7.5 km/s and 550 km with τ_g = 1 ms; the exact form is within 1.0·10⁻⁶ rad there.)
 - **Pulses and continuous sources are filtered at the Doppler-shifted offset** (review fix: they were filtered at the nominal offset, which for a 31 GHz emitter closing at 7.5 km/s is 775 kHz off). Each segment's edge tables or resampling kernel are built at `offset_uhz = f_off + round(D/grid)·grid`, D = the mean of f_inst over the nodes minus f_off, on a grid of half the tolerance `doppler_tolerance_hz` = min(¼·A_budget·√(2π)·σ, ¼·P_budget/(2π·τ_g)): max|H′| = 1/(√(2π)σ) bounds the magnitude change, 2π·δ·τ_g the group-delay phase. With no Doppler the key is exactly f_off. Tables and kernels are cached by key and built when a segment first needs them, before its block renders; a pulse's activity is tested on its nominal-offset tables with one sample of margin. The Doppler compression of the source's own spectrum (ν·τ̇, ≤ 25 Hz for 1 MHz at LEO speeds) is not modelled in the key. `g = 1` for them.
@@ -1114,7 +1117,7 @@ Plan: "Emitters, behaviors and waveforms" (Behavior engine), "Time, numerics and
 - **Channels and auxiliary antennas (since prompt 12).** An entity has a primary antenna (channel 0) and optional `aux_antennas` (channels 1, 2, …; an auxiliary without a primary is an error). `ctx.emit` emits on channel 0 and `ctx.emit_on(channel, spec)` on another; `Emission.channel` records it, and arrival windows, deliveries and link queries use that channel's antenna. Listening always uses the primary antenna. The scene builder's `StaticWaveform::Scheduled { entity, channel }` takes only that channel's emissions, so each (entity, channel) is its own link with its own mount plan.
 - **Pressure altitude.** `LinkQuery::pressure_altitude_ft(antenna, at)` (default: an error) reports the pressure altitude of the antenna's platform at an instant. The runtime answers from the platform trajectory through the scenario's altitude model (§12.6), at the platform origin.
 
-### 16.5 The truth log (truth schema 5)
+### 16.5 The truth log (truth schema 5, or 6 with an atmosphere, §32.6)
 
 The truth record's `behavior` object, privileged like the rest of truth:
 
@@ -1184,6 +1187,7 @@ Written to `run/truth/<table>.parquet` by `iqsim_runtime::exports`, from the sam
 - `receptions`: per emission and listening behavior, direct arrival, delay, range, power, gains, polarization, shadow, `obstructed` (BOOLEAN) and `diffraction_loss_db` (DOUBLE).
 - `entity_states`: long format (time, entity, behavior, key, value kind, value as i64).
 - `admissions`: committed commands (ingress, requested and effective times, target, action, outcome).
+- `path_delays`, only with an atmosphere (§32.6): per stream, emitter and ray at every multiple of the truth-state interval: time, `ray` (`direct` or `reflected`), geometric delay, tropospheric delay, ionospheric group delay, slant TEC and elevation.
 
 ### 18.2 Consumer knowledge (`consumer/knowledge.json`, schema version 1)
 
@@ -2056,3 +2060,61 @@ Stream 7 supplies two low bits of Philox word zero at counter 8100 × frame + pa
 - **Rendering.** The server opens devices at startup with the §24.1 selector and shares those handles across sequential runs. With `auto`, the operator can use the automatic set, an individual available GPU or the CPU. An explicit device list fixes that selection for all runs. The server sets worker count, partitioning and finalization. The runtime plans each run independently. Device selection stays outside the draft TOML, IQ and deterministic hashes. The operator sees the selected backend during the run and the manifest backend record on success.
 - **Control.** One active run per server. The [operator endpoints](transport.md#browser-control) exchange the §7 v1 envelope over HTTP POST and WebSocket text frames. The adapter in iqsim-control passes batches of at most 16 to the existing handler, with 64 slots for requests. Admission, durability, duplicates and replay follow §§4, 6 and 7. Delivery to a waiting reply task counts as queued. A later network failure cannot undo admission. A status query can recover that session's ack, including from the retained final snapshot and durable outcomes after the actor exits. A new run gets a distinct URL and a new queue.
 - **Telemetry.** Nominal 25 ms full operator snapshots share the runtime's sequence. Each subscriber sees the latest snapshot and may miss intermediate ones. A sequence gap or reconnect calls for status. A terminal scheduler snapshot can precede output finalization. The manifest path is available only after successful finalization. The server exposes no consumer files or IQ sockets.
+
+## 32. Atmospheric delays (prompt 29)
+
+`[atmosphere]` is optional. Omitting it renders the same bits as before prompt 29. Code: `iqsim_geo::atmosphere::{delay, troposphere, ionosphere, ionex}`, `iqsim_runtime::{atmosphere, path_delays}` and `geometry/excess.rs`.
+
+### 32.1 Two delays and two clocks
+
+- **Delays.** Each path adds a tropospheric delay T and an ionospheric group delay I to its light time τ. The envelope delay is E = τ + T + I and the carrier delay is P = τ + T − I (§14.3). E sets the delay polynomial, the waveform coordinate, epoch cuts, source starts and ends, listener arrivals and windows. P sets the carrier phase, Doppler and the filter's Doppler key.
+- **Evaluation.** Every fit and check node evaluates T and I at its own acquisition instant, like the light time. Budgets, checks and refinement are unchanged. Atmosphere terms are f64 seconds in the control plane. Phase still goes through `carrier_phase`.
+- **State clock.** Transmitter position, attitude, gain and trajectory knots use the geometric emission instant t − τ. The waveform's emission instant is t − E. *Declared approximation:* the transmitter state is early by T + I, which changes the range by at most v/c of the added delay: 2.6·10⁻⁵ for LEO, 2.3 mm for 88 m of horizon troposphere. T + I is evaluated on the geometric straight ray.
+- **Ray frame.** Both ends are placed in one Earth-fixed frame: reception time for a direct ray, bounce time for a reflected one. A reflection sums its two legs. The bounce point's velocity is the leg-weighted mean of the ends' velocities without its normal part. It only affects rates, so only the filter's Doppler key.
+- **Formula changes.** `Excess::branch` names the formula each leg used: Klobuchar's day or night and its clamps, the IONEX map interval and grid cells, the closed form, and which end is above the shell. The fit bisects a branch change to the first sample in the new branch and splits there (`atmosphere` in truth). A step up in I moves the waveform clock t − E back, so it can cross an operator epoch twice. Epoch cuts are therefore mapped separately in each stretch between branch changes, and `end = "stop"` is checked at the end of every segment.
+- **In-band dispersion.** One envelope delay is used for the whole band. The neglected phase at offset Δf from the carrier is 2π·40.3·TEC·Δf²/(c·f³): 6.0·10⁻⁴ rad at L1 for ±1 MHz and 280 TECU. Lint warns when it exceeds 0.1 rad at a channel's band edge at 280 TECU. An ionosphere needs every emitted carrier, relay uplink and live retune to be at least 100 MHz.
+
+### 32.2 Troposphere
+
+- **Refractivity** (default). T = 10⁻⁶·∫N ds/c along the straight ray, for any pair of heights. N = 77.6·P/T − 5.6·e/T + 3.75·10⁵·e/T² (ITU-R P.453-14).
+  - *Reference profile* (no surface weather): P.835-7 pressure and temperature layers to 86 km, water vapour 7.5·exp(−h/2 km) g/m³. `world.pressure_offset` scales the total pressure.
+  - *Surface profile* (`surface`): a dry exponential with scale R·T₀/g_m, g_m = 9.784 m/s², and a wet exponential with 2 km, anchored at the station, to 100 km. Vapour pressure follows P.453-14 over water.
+  - Heights are above mean sea level. The geoid height is interpolated linearly along the ray. Below sea level N keeps its sea-level value.
+- **Quadrature.** 6-point Gauss–Legendre on panels cut at the ray's lowest point, sea level, 2.5 km, 6 km and the P.835 layer boundaries. The error is below 10 nm against an independent adaptive integral over 39 paths, horizon and Earth-grazing rays included. The rate is the analytic derivative of the same integral.
+- **Saastamoinen** (`model = "saastamoinen"`). Zenith delays from surface pressure, temperature and vapour with the `niell` (default) or `cosecant` mapping. It applies when the lower end is at or below 10 km and the upper end at or above 100 km. Elevations below 2° are evaluated at 2°. Heights are above mean sea level. Every other link uses the integral, so ground links and aircraft keep a valid delay.
+- **Bending is not modelled.** The straight ray misses about 10–20 cm at 5° elevation, 50–70 cm at 3° and metres near the horizon. The k-factor of §26 still decides visibility and diffraction only, so bending is never counted twice. Tropospheric loss is not modelled.
+
+### 32.3 Ionosphere
+
+- **Rule.** I applies only when exactly one end is above the shell. A link entirely below or above it gets exactly zero.
+- **First order only.** I = 40.3·10¹⁶·TEC/(c·f²) with TEC in TECU and f the emitted carrier. Second-order terms (1–2 cm at L1, metres at VHF) and scintillation are not modelled.
+- **Klobuchar.** IS-GPS-200N §20.3.3.5.2.5 as published, with the shell at 350 km above the ellipsoid. The user position is the lower end, elevation is clamped at 0, and the L1 delay scales with 1/f². GPS time of day comes from `epoch` and `gps_utc_offset`. The published formula jumps by 2.07 % of the amplitude where the cosine starts (|x| = 1.57). The renderer keeps that step and splits there (user decision). The slant TEC in truth is the TEC equivalent to the delay.
+- **Broadcast.** `[atmosphere.broadcast]` holds the coefficients that emitters transmit. They never affect rendering. GNSS-SDR replaces all-zero coefficients with its own defaults, so lint warns about them.
+
+### 32.4 IONEX
+
+- **Format.** IONEX 1.0 or 1.1, two-dimensional maps on one shell, at least two TEC maps and full longitude coverage. RMS and height maps are skipped. Errors name the line. Limits: 10⁴ maps, 2²⁴ grid values. An `EXPONENT` holds for every following data block, across maps and skipped sections, until the next one. An epoch of 24 h 0 min 0 s is the next day's midnight. Negative TEC values are errors.
+- **Interpolation.** Epochs are UT, taken as UTC. Latitude is geocentric. Values are bilinear in space and linear in time between the two nearest maps, each turned with the Sun by 360° per day (the format's method 3). Latitudes past the grid use the edge row.
+- **Mapping.** TEC over the cosine of the zenith angle at the pierce point, on a sphere of the file's base radius plus the shell height. `shell_height` overrides the file's value. The cosine is never taken below 0.1, with its own branch. Rays from the ground stay above 0.3, so this only limits a platform within about 34 km below the shell, where a thin shell would give an unbounded delay.
+- **Missing values** (9999) are an error when an interpolation needs one. The maps must cover the epoch to the end of the run, and every stream's acquisition instants to within 1 s when its sampling clock is offset. Inside that second the edge interval is extended.
+- **Identity.** The bytes parsed are the bytes hashed. A changed file rejects replay. Bundles carry it.
+
+### 32.5 Behavior
+
+- Listeners and `arrivals` use the direct ray's envelope delay. `range_m` and received power stay geometric.
+- **Windows.** When any path of a link can have an excess, the arrival window opens earlier and closes later by `EXCESS_SPREAD_PS` = 2 µs, plus twice the model's largest possible ionospheric delay at the carrier when an end is above the shell (one shell crossing per leg). That bound comes from the Klobuchar coefficients or the largest TEC in the maps, never from the air the direct ray crosses, so a reflection through denser air stays inside. The §26.8 reflection extension is added to it. The fit still fails if a reflection's excess differs from the direct ray's by more than the allowance. Links that the model cannot delay keep their windows bit for bit.
+- Relays apply the atmosphere to each leg at that leg's carrier.
+
+### 32.6 Truth (schema 6)
+
+Only a run with `[atmosphere]` writes `truth_schema_version` 6 (user decision). Nothing here reaches a consumer file.
+
+- **Links.** `delay_s` and its sample counts are the envelope delay, `doppler_hz` uses the carrier delay, and `emission_time` stays geometric. `atmosphere` lists `geometric_delay_s`, `troposphere_delay_s`, `ionosphere_group_delay_s`, `slant_tec_tecu` and `elevation_rad`. A reflection has its own.
+- **`atmosphere.paths`.** The same parts for every stream, emitter and ray at each multiple of the truth-state interval inside the stream, taken as receive time. Also the Parquet table `path_delays` (§18.1). Elevation is at the direct ray's lower end, or at the bounce towards the higher end. The carrier follows accepted live retunes, by geometric emission instant. Emitters added live have no rows, as in `links`.
+- `path_observations` and `emissions` keep geometric values.
+
+### 32.7 Tested
+
+- `iqsim-geo/tests/atmosphere.rs`: all models against the Python references in `tests/reference/atmosphere` (IS-GPS-200N, Saastamoinen and Niell, P.453-14, P.835-7 and IONEX, written independently). Klobuchar and IONEX agree within 1 mm at L1 (in fact 10⁻⁹ relative). The integral is within 0.6 % of Saastamoinen and Niell from 15° to 90°, 2.40 m at zenith and 87.8 m at the horizon. Also rates, smoothness across panels and shell isolation.
+- `iqsim-runtime/tests/atmosphere.rs`: rendered carrier phase against the fitted envelope delay follows 2·I over ten minutes of a satellite pass; fit budgets at L1 and 137.5 MHz with the Klobuchar split; a link below the shell is bit-identical; thread counts and replay; truth stays private; reflected pulses inside the windows; the relay uplink's own delay.
+- `iqsim-runtime/tests/behavior.rs`: listener delays and window selections with a troposphere. `atmosphere.rs`, `bundle.rs` and `pipeline/changes.rs` unit tests: coverage, carriers, advisories, changed IONEX bytes, relocation, live retunes.

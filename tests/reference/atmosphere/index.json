@@ -1,0 +1,38 @@
+{
+ "files": [
+  {
+   "cases": 48,
+   "file": "ionex.json",
+   "sha256": "1a91b260eff73747c342348a034b0ca3d90e92715471082fecbb7795dd635ae9"
+  },
+  {
+   "cases": 46,
+   "file": "klobuchar.json",
+   "sha256": "f0bd96b14cd34cff56820049e1d4352e8ac79367538fa1e38874b5b28bf09685"
+  },
+  {
+   "file": "refractivity.json",
+   "path_cases": 39,
+   "profile_cases": 40,
+   "sha256": "2b98f07cb51a8289feac421a7a5f1d7fdba92a5899e68fe0f17076dae82da806"
+  },
+  {
+   "cases": 44,
+   "file": "saastamoinen.json",
+   "sha256": "1512bce3d402b6634f6d3c93b8ac7ef3cac397b84d85cf85f7713f4e515a82f6"
+  },
+  {
+   "cases": 16,
+   "file": "saturation.json",
+   "sha256": "c2e8267a438bcd42a414b59ec4b461cec684d4e762116efa4e88bea243d8ead8"
+  },
+  {
+   "file": "synthetic.ionex",
+   "maps": 4,
+   "sha256": "5d70b17fcfeb60870144bc79fa803e42483e59b45aa1842acb086980ed4528a6"
+  }
+ ],
+ "generator": "tests/reference/atmosphere_reference.py",
+ "regenerate": "python3 -I tests/reference/atmosphere_reference.py generate --out tests/reference/atmosphere",
+ "schema_version": 1
+}

@@ -109,6 +109,7 @@ fn model(geometry: &PathGeometry) -> PathModel<'_> {
         }),
         fold: None,
         filtered: None,
+        atmosphere: None,
         volts_m: 2.0,
         antennas: None,
         boundaries: &[],

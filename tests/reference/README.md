@@ -174,3 +174,12 @@ diff -r /tmp/p526-a /tmp/p526-b
 - The output is deterministic: there are no timestamps, key order is fixed, and floats use the shortest round-trip form.
 - The results depend only on IEEE double arithmetic, `sqrt` and `log10`. A different C library could change the last bit of `log10`, which is many orders of magnitude below the 0.1 dB budget. On a given machine the output is byte-identical.
 - Change a fixture only by changing the generator, never by editing the JSON, and never to fit the Rust results.
+
+# Independent atmospheric delay reference
+
+`atmosphere_reference.py` generates the fixtures in [`atmosphere/`](atmosphere/README.md) for prompt 29 (contracts §32), in the same way: Python standard library only, written from the published formulas, sharing nothing with the simulator. `crates/iqsim-geo/tests/atmosphere.rs` compares the Rust models with them.
+
+```
+python3 -I tests/reference/atmosphere_reference.py check
+python3 -I -m unittest discover -s tests/reference -p 'test_atmosphere_reference.py'
+```

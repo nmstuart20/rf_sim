@@ -18,6 +18,10 @@
         "$ref": "#/$defs/AuthoredAntenna"
       }
     },
+    "atmosphere": {
+      "description": "Physical delays and independent broadcast corrections. Omit for vacuum.",
+      "$ref": "#/$defs/AtmosphereSpec"
+    },
     "consumer_knowledge": {
       "description": "What the consumer-knowledge file tells consumers (interrogator survey error).",
       "$ref": "#/$defs/ConsumerKnowledgeSpec"
@@ -479,6 +483,49 @@
         }
       },
       "additionalProperties": false
+    },
+    "AtmosphereSpec": {
+      "description": "Optional propagation delays and independent navigation message coefficients.",
+      "type": "object",
+      "properties": {
+        "broadcast": {
+          "description": "Coefficients transmitted by emitters, independent of path delays.",
+          "$ref": "#/$defs/BroadcastSpec"
+        },
+        "gps_utc_offset": {
+          "description": "GPST minus UTC in seconds. Defaults to 18 for modern epochs.",
+          "type": "integer",
+          "format": "int64",
+          "maximum": 60,
+          "minimum": 0
+        },
+        "ionosphere": {
+          "description": "Dispersive delay at the emitted carrier.",
+          "$ref": "#/$defs/IonosphereSpec"
+        },
+        "troposphere": {
+          "description": "Neutral atmosphere.",
+          "$ref": "#/$defs/TroposphereSpec"
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "troposphere"
+          ]
+        },
+        {
+          "required": [
+            "ionosphere"
+          ]
+        },
+        {
+          "required": [
+            "broadcast"
+          ]
+        }
+      ]
     },
     "AttitudeSpec": {
       "description": "A fixed attitude relative to local north-east-down.",
@@ -1105,6 +1152,20 @@
         }
       },
       "additionalProperties": false
+    },
+    "BroadcastSpec": {
+      "description": "Broadcast parameters independent of the physical model.",
+      "type": "object",
+      "properties": {
+        "klobuchar": {
+          "description": "Navigation message coefficients.",
+          "$ref": "#/$defs/KlobucharSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "klobuchar"
+      ]
     },
     "Channel": {
       "description": "One tuned channel of a virtual receiver.",
@@ -1879,6 +1940,57 @@
         }
       ]
     },
+    "IonexSpec": {
+      "description": "Maps relative to the scenario or template directory.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Single-shell IONEX 1.0 or 1.1 file.",
+          "type": "string",
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ]
+    },
+    "IonosphereSpec": {
+      "description": "Vertical TEC maps or the GPS Klobuchar model.",
+      "type": "object",
+      "properties": {
+        "ionex": {
+          "description": "External TEC maps.",
+          "$ref": "#/$defs/IonexSpec"
+        },
+        "klobuchar": {
+          "description": "Physical Klobuchar coefficients.",
+          "$ref": "#/$defs/KlobucharSpec"
+        },
+        "shell_height": {
+          "description": "IONEX only. Override the file's shell height, 200 to 1000 km.",
+          "$ref": "#/$defs/Distance"
+        }
+      },
+      "additionalProperties": false,
+      "dependentRequired": {
+        "shell_height": [
+          "ionex"
+        ]
+      },
+      "oneOf": [
+        {
+          "required": [
+            "klobuchar"
+          ]
+        },
+        {
+          "required": [
+            "ionex"
+          ]
+        }
+      ]
+    },
     "IqFileSpec": {
       "description": "An IQ-file emitter: a SigMF ci16_le or cf32_le recording played on the emitter's\ncarrier (contracts §5.6). The emitter `frequency` is the RF frequency of the file's\n0 Hz, and its native rate is the recording's `core:sample_rate`.",
       "type": "object",
@@ -1949,6 +2061,37 @@
         "0.5 m/s³"
       ],
       "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:m/s³|m/s^3)\\s*$"
+    },
+    "KlobucharSpec": {
+      "description": "GPS Klobuchar polynomial coefficients in ascending order.",
+      "type": "object",
+      "properties": {
+        "alpha": {
+          "description": "Amplitude polynomial.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "beta": {
+          "description": "Period polynomial.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "alpha",
+        "beta"
+      ]
     },
     "Latitude": {
       "description": "latitude in degrees: a number (N positive) or a string in decimal degrees or degrees-minutes-seconds with an optional N/S letter, e.g. \"38°53'23.3\"N\".",
@@ -4937,6 +5080,45 @@
         }
       ]
     },
+    "SurfaceSpec": {
+      "description": "Station weather for the dry and wet profiles.",
+      "type": "object",
+      "properties": {
+        "height": {
+          "description": "Station height above mean sea level, default zero.",
+          "$ref": "#/$defs/Distance"
+        },
+        "pressure": {
+          "description": "Station pressure, 300 to 1100 hPa.",
+          "$ref": "#/$defs/Pressure"
+        },
+        "relative_humidity": {
+          "description": "Relative humidity as a fraction.",
+          "type": "number",
+          "format": "double",
+          "maximum": 1,
+          "minimum": 0
+        },
+        "temperature": {
+          "description": "Station temperature, 180 to 340 K.",
+          "$ref": "#/$defs/Temperature"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pressure",
+        "temperature",
+        "relative_humidity"
+      ]
+    },
+    "Temperature": {
+      "description": "A temperature with a unit (K, degC, °C), written as a string, e.g. \"12 degC\". Units are case-sensitive.",
+      "type": "string",
+      "examples": [
+        "12 degC"
+      ],
+      "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:K|degC|°C)\\s*$"
+    },
     "TerrainBounds": {
       "description": "A latitude/longitude box selecting terrain tiles.",
       "type": "object",
@@ -5169,6 +5351,71 @@
           "const": "ground"
         }
       ]
+    },
+    "TroposphereMapping": {
+      "description": "Elevation mapping for Saastamoinen zenith delays.",
+      "oneOf": [
+        {
+          "description": "Niell mapping function.",
+          "type": "string",
+          "const": "niell"
+        },
+        {
+          "description": "Reciprocal sine of elevation.",
+          "type": "string",
+          "const": "cosecant"
+        }
+      ]
+    },
+    "TroposphereModel": {
+      "description": "Tropospheric delay model.",
+      "oneOf": [
+        {
+          "description": "Integrate refractivity along the ray.",
+          "type": "string",
+          "const": "refractivity"
+        },
+        {
+          "description": "Closed form for ground-to-space links.",
+          "type": "string",
+          "const": "saastamoinen"
+        }
+      ]
+    },
+    "TroposphereSpec": {
+      "description": "Troposphere configuration.",
+      "type": "object",
+      "properties": {
+        "mapping": {
+          "description": "Saastamoinen only, default Niell.",
+          "$ref": "#/$defs/TroposphereMapping"
+        },
+        "model": {
+          "description": "Defaults to the refractivity integral.",
+          "$ref": "#/$defs/TroposphereModel",
+          "default": "refractivity"
+        },
+        "surface": {
+          "description": "Station observations. Omit for the reference atmosphere.",
+          "$ref": "#/$defs/SurfaceSpec"
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "required": [
+          "mapping"
+        ]
+      },
+      "then": {
+        "properties": {
+          "model": {
+            "const": "saastamoinen"
+          }
+        },
+        "required": [
+          "model"
+        ]
+      }
     },
     "TruthSpec": {
       "description": "Truth-log settings.",

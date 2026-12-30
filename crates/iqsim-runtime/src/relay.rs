@@ -151,6 +151,7 @@ pub(crate) fn bind(
                 StreamId::new(StreamKind::RelayNoise, 0),
             ),
             prop: r.propagation.clone(),
+            atmosphere: r.atmosphere.as_ref().map(|a| Arc::clone(&a.model)),
             terrain: r.ground.terrain().cloned(),
             cache: Arc::default(),
             blocks: Default::default(),
@@ -174,6 +175,7 @@ struct Node {
     noise: NoiseStream,
     taps: Vec<f32>,
     prop: Option<crate::propagation::ResolvedPropagation>,
+    atmosphere: Option<Arc<iqsim_geo::atmosphere::delay::AtmosphereModel>>,
     terrain: Option<Arc<iqsim_terrain::Terrain>>,
     cache: Arc<ResponseCache>,
     blocks: std::collections::VecDeque<(u64, Vec<[f64; 2]>)>,
@@ -202,6 +204,9 @@ impl Node {
         )?;
         if let Some(p) = &self.prop {
             b = b.with_propagation(p.clone(), self.terrain.clone())?;
+        }
+        if let Some(a) = &self.atmosphere {
+            b = b.with_atmosphere(Arc::clone(a));
         }
         Ok(b)
     }

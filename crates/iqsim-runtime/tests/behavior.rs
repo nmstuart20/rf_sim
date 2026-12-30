@@ -647,14 +647,18 @@ fn assert_windows_match_exhaustive(plan: &RunPlan) -> usize {
         .streams
         .iter()
         .map(|s| {
-            SceneBuilder::new(
+            let b = SceneBuilder::new(
                 &s.scene,
                 &s.target,
                 &s.clock,
                 BlockSpec::new(s.resolved.block_len).unwrap(),
             )
             .unwrap()
-            .with_sample_limit(s.resolved.sample_count)
+            .with_sample_limit(s.resolved.sample_count);
+            match &plan.resolved.atmosphere {
+                Some(a) => b.with_atmosphere(Arc::clone(&a.model)),
+                None => b,
+            }
         })
         .collect();
     let mut pipe = Pipeline::new(plan).unwrap();
@@ -753,9 +757,17 @@ sinks = ["rec"]
 name = "rec"
 kind = "sigmf"
 "#;
-    let near = plan_of(near, "wl-near");
     // Every block of both streams hears something.
-    assert_eq!(assert_windows_match_exhaustive(&near), 16);
+    assert_eq!(
+        assert_windows_match_exhaustive(&plan_of(near, "wl-near")),
+        16
+    );
+    // Atmospheric delays reach listeners and windows too (contracts §32.5).
+    let delayed = format!("{near}[atmosphere.troposphere]\nmodel = \"refractivity\"\n");
+    assert_eq!(
+        assert_windows_match_exhaustive(&plan_of(&delayed, "wl-air")),
+        16
+    );
 }
 
 #[test]
@@ -800,4 +812,33 @@ fn obstructed_receptions_export_the_applied_loss_in_json_and_parquet() {
         Some(&ColumnData::Float64(losses))
     );
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// A responder hears an interrogation through the troposphere later by its delay, and
+/// the engine's arrival is the renderer's (contracts §32.5).
+#[test]
+fn listeners_hear_the_atmospheric_delay() {
+    let text = far_scenario("12 ms", "");
+    let vacuum = plan_of(&text, "air-off");
+    let air = plan_of(
+        &format!("{text}\n[atmosphere.troposphere]\nmodel = \"refractivity\"\n"),
+        "air-on",
+    );
+    assert!(assert_windows_match_exhaustive(&air) >= 20);
+    let backend = CpuBackend::new(1);
+    let truth = |plan: &RunPlan| {
+        let mut pipe = Pipeline::new(plan).unwrap();
+        while pipe.step(&backend).unwrap().is_some() {}
+        pipe.finish().truth
+    };
+    let (v, a) = (truth(&vacuum), truth(&air));
+    assert!(!v.receptions.is_empty());
+    for (v, a) in v.receptions.iter().zip(&a.receptions) {
+        let excess = a.link.delay_s - v.link.delay_s;
+        // At most 320 N-units along the ray, and it is never free.
+        let bound = 320e-6 * v.link.range_m / 299_792_458.0;
+        assert!(excess > 0.0 && excess < bound, "{excess} against {bound}");
+        assert_eq!(v.link.range_m, a.link.range_m);
+        assert!(a.link.arrival > v.link.arrival);
+    }
 }

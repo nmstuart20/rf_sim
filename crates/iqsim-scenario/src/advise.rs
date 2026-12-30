@@ -135,6 +135,25 @@ pub fn advise_with_budget(
     attachments(scenario, scenario_len, &mut out);
     overlaps(scenario, &mut out);
     plausibility(scenario, &mut out);
+    if let Some(k) = scenario
+        .atmosphere
+        .as_ref()
+        .and_then(|a| a.get_ref().broadcast.as_ref())
+        .map(|b| &b.klobuchar)
+        && k.alpha
+            .get_ref()
+            .iter()
+            .chain(k.beta.get_ref())
+            .all(|x| *x == 0.)
+    {
+        out.push(
+            Diagnostic::warning(
+                k.alpha.span(),
+                "GNSS-SDR substitutes its own defaults for all-zero broadcast Klobuchar coefficients",
+            )
+            .with_help("supply nonzero broadcast coefficients to test a specific receiver correction"),
+        );
+    }
     out.extend(budget::diagnostics(aggregate, scenario));
     out.sort_by_key(|d| {
         d.span

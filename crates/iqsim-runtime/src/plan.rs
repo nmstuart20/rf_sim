@@ -777,6 +777,9 @@ pub struct ResolvedScenario {
     /// Absent for legacy free-space propagation, with or without terrain.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub propagation: Option<crate::propagation::ResolvedPropagation>,
+    /// Optional physical delays and broadcast corrections.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub atmosphere: Option<crate::atmosphere::ResolvedAtmosphere>,
     /// Antenna definitions, in file order.
     pub antennas: Vec<ResolvedAntenna>,
     /// Platforms, in file order, with their trajectory fingerprints, mounts and
@@ -848,6 +851,11 @@ impl ResolvedScenario {
             *path = f(path);
         }
         self.world.terrain.map_input_paths(f);
+        if let Some(crate::atmosphere::ResolvedIonosphere::Ionex { path, .. }) =
+            self.atmosphere.as_mut().and_then(|a| a.ionosphere.as_mut())
+        {
+            *path = f(path);
+        }
         if let Some(hil) = &mut self.hil {
             for d in &mut hil.devices {
                 d.calibration.path = f(&d.calibration.path);
@@ -1293,6 +1301,8 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
     }
     let relay_lead_ps = leads.values().copied().max().unwrap_or(0);
     let (world, model, ground) = resolve_world(scenario, base)?;
+    let atmosphere = crate::atmosphere::resolve_atmosphere(scenario, base, &model)
+        .map_err(|d| ResolveError(d.message))?;
     let propagation = crate::propagation::resolve_propagation(scenario, base)
         .map_err(|d| ResolveError(d.message))?;
     let (antennas, grids) = resolve_antennas(scenario, base)?;
@@ -2089,6 +2099,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             .map_or(50_000_000_000, |d| d.get_ref().get().as_ps()),
         world,
         propagation,
+        atmosphere,
         antennas,
         platforms,
         emitters,
@@ -2120,8 +2131,9 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
 /// 12 since prompt 23f: propagation settings and ground materials; 13 since prompt 24:
 /// hardware-in-the-loop radios, mappings and calibration; 14 since prompt 25:
 /// timed SDR input; 15 since prompt 26: generated multitone periods; 16: expanded waveform library;
-/// 17 since prompt 27: SGP4, relay dependencies and PL frames).
-pub const RESOLVER_VERSION: u32 = 17;
+/// 17 since prompt 27: SGP4, relay dependencies and PL frames,
+/// 18 since prompt 29: atmosphere models, broadcast coefficients and IONEX maps).
+pub const RESOLVER_VERSION: u32 = 18;
 
 /// Default pulse rise and fall, ps (50 ns; the scenario's default).
 pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;
@@ -2696,6 +2708,16 @@ impl RunPlan {
                 .flatten()
                 .map(|(p, o)| (*p, o));
             let clocks = crate::clocks::stream_clocks(s, rate, profile);
+            if let Some(a) = &resolved.atmosphere {
+                use iqsim_core::{ClockMap, SampleIndex};
+                let at = |n| {
+                    let t = clocks.sampling.instant(SampleIndex::new(n));
+                    t.map(|t| t.ps().as_ps())
+                        .map_err(|e| ResolveError(format!("{owner}: {e}")))
+                };
+                a.check_coverage(at(0)?, at(s.sample_count.saturating_sub(1))?)
+                    .map_err(|e| ResolveError(format!("{owner}: {e}")))?;
+            }
             let format = if s.format == "ci16_le" {
                 OutputFormat::Ci16
             } else {

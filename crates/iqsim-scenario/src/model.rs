@@ -6,7 +6,7 @@
 
 use iqsim_units::{
     Acceleration, Altitude, Angle, AngularRate, DataRate, Distance, Duration, Frequency, Gain,
-    Jerk, Latitude, Longitude, Position, Power, Pressure, SampleRate, Speed,
+    Jerk, Latitude, Longitude, Position, Power, Pressure, SampleRate, Speed, Temperature,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -47,6 +47,9 @@ pub struct Scenario {
     /// Omit for free space.
     #[schemars(with = "Option<PropagationSpec>")]
     pub propagation: Option<Spanned<PropagationSpec>>,
+    /// Physical delays and independent broadcast corrections. Omit for vacuum.
+    #[schemars(with = "Option<AtmosphereSpec>")]
+    pub atmosphere: Option<Spanned<AtmosphereSpec>>,
     /// Where library items are looked up.
     #[serde(default)]
     pub library: Library,
@@ -161,6 +164,129 @@ pub struct World {
     /// pressure altitude (Mode C) and the geometric height of flight levels.
     #[schemars(with = "Option<Pressure>")]
     pub pressure_offset: Option<Spanned<Pressure>>,
+}
+
+/// Optional propagation delays and independent navigation message coefficients.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("anyOf" = [
+    {"required": ["troposphere"]}, {"required": ["ionosphere"]}, {"required": ["broadcast"]}
+]))]
+pub struct AtmosphereSpec {
+    /// GPST minus UTC in seconds. Defaults to 18 for modern epochs.
+    #[schemars(with = "Option<i64>", range(min = 0, max = 60))]
+    pub gps_utc_offset: Option<Spanned<i64>>,
+    /// Neutral atmosphere.
+    pub troposphere: Option<TroposphereSpec>,
+    /// Dispersive delay at the emitted carrier.
+    #[schemars(with = "Option<IonosphereSpec>")]
+    pub ionosphere: Option<Spanned<IonosphereSpec>>,
+    /// Coefficients transmitted by emitters, independent of path delays.
+    pub broadcast: Option<BroadcastSpec>,
+}
+
+/// Tropospheric delay model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TroposphereModel {
+    /// Integrate refractivity along the ray.
+    #[default]
+    Refractivity,
+    /// Closed form for ground-to-space links.
+    Saastamoinen,
+}
+
+/// Elevation mapping for Saastamoinen zenith delays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TroposphereMapping {
+    /// Niell mapping function.
+    #[default]
+    Niell,
+    /// Reciprocal sine of elevation.
+    Cosecant,
+}
+
+/// Troposphere configuration.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend(
+    "if" = {"required": ["mapping"]},
+    "then" = {"required": ["model"], "properties": {"model": {"const": "saastamoinen"}}}
+))]
+pub struct TroposphereSpec {
+    /// Defaults to the refractivity integral.
+    #[serde(default)]
+    pub model: TroposphereModel,
+    /// Saastamoinen only, default Niell.
+    #[schemars(with = "Option<TroposphereMapping>")]
+    pub mapping: Option<Spanned<TroposphereMapping>>,
+    /// Station observations. Omit for the reference atmosphere.
+    pub surface: Option<SurfaceSpec>,
+}
+
+/// Station weather for the dry and wet profiles.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceSpec {
+    /// Station pressure, 300 to 1100 hPa.
+    #[schemars(with = "Pressure")]
+    pub pressure: Spanned<Pressure>,
+    /// Station temperature, 180 to 340 K.
+    #[schemars(with = "Temperature")]
+    pub temperature: Spanned<Temperature>,
+    /// Relative humidity as a fraction.
+    #[schemars(with = "f64", range(min = 0, max = 1))]
+    pub relative_humidity: Spanned<f64>,
+    /// Station height above mean sea level, default zero.
+    #[schemars(with = "Option<Distance>")]
+    pub height: Option<Spanned<Distance>>,
+}
+
+/// Vertical TEC maps or the GPS Klobuchar model.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend(
+    "oneOf" = [{"required": ["klobuchar"]}, {"required": ["ionex"]}],
+    "dependentRequired" = {"shell_height": ["ionex"]}
+))]
+pub struct IonosphereSpec {
+    /// Physical Klobuchar coefficients.
+    pub klobuchar: Option<KlobucharSpec>,
+    /// External TEC maps.
+    pub ionex: Option<IonexSpec>,
+    /// IONEX only. Override the file's shell height, 200 to 1000 km.
+    #[schemars(with = "Option<Distance>")]
+    pub shell_height: Option<Spanned<Distance>>,
+}
+
+/// Maps relative to the scenario or template directory.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IonexSpec {
+    /// Single-shell IONEX 1.0 or 1.1 file.
+    #[schemars(with = "String", extend("pattern" = r"\S"))]
+    pub path: Spanned<String>,
+}
+
+/// Broadcast parameters independent of the physical model.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BroadcastSpec {
+    /// Navigation message coefficients.
+    pub klobuchar: KlobucharSpec,
+}
+
+/// GPS Klobuchar polynomial coefficients in ascending order.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KlobucharSpec {
+    /// Amplitude polynomial.
+    #[schemars(with = "[f64;4]")]
+    pub alpha: Spanned<[f64; 4]>,
+    /// Period polynomial.
+    #[schemars(with = "[f64;4]")]
+    pub beta: Spanned<[f64; 4]>,
 }
 
 /// Propagation over terrain or the smooth ellipsoid (contracts §26.5).

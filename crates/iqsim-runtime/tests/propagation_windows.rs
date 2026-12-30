@@ -356,6 +356,7 @@ fn energy(
         }),
         fold: None,
         filtered: None,
+        atmosphere: None,
         volts_m: 1.0,
         antennas: None,
         boundaries: &[],

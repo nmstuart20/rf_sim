@@ -42,7 +42,15 @@ pub use validate::validate;
 
 /// Parses scenario TOML. The first syntax, type or unit error stops parsing.
 pub fn parse(source: &str) -> Result<Scenario, Diagnostic> {
-    toml::from_str(source).map_err(|e| Diagnostic::from_toml(&e))
+    toml::from_str(source).map_err(|e| {
+        let mut d = Diagnostic::from_toml(&e);
+        if source.contains("atmosphere")
+            && let Ok(root) = toml::de::DeTable::parse(source)
+        {
+            library::atmosphere_help(&mut d, root.get_ref());
+        }
+        d
+    })
 }
 
 /// Parses an airframe file (contracts §15.5): a TOML table with `fuselage`, `plates`
@@ -283,4 +291,67 @@ pub fn scenario_schema_json() -> String {
     let mut text = serde_json::to_string_pretty(&scenario_schema()).expect("a schema serializes");
     text.push('\n');
     text
+}
+
+#[cfg(test)]
+mod atmosphere_tests {
+    use super::*;
+    const BASE: &str = include_str!("../../../examples/minimal.toml");
+    const K: &str = "klobuchar={alpha=[0,0,0,0],beta=[0,0,0,0]}";
+
+    #[test]
+    fn atmosphere_diagnostics_have_spans_and_help() {
+        for bad in [
+            "[atmosphere]",
+            "[atmosphere.troposphere]\nmodel='unknown'",
+            "[atmosphere.broadcast]\nklobuchar={alpha=[1,2],beta=[0,0,0,0]}",
+            "[atmosphere.troposphere.surface]\npressure='1013 hPa'",
+            "[atmosphere.ionosphere]\nunknown='map'",
+            "[atmosphere]\ngps_utc_offset=61\n[atmosphere.troposphere]",
+            "[atmosphere.troposphere]\nmapping='niell'",
+            "[atmosphere.ionosphere]",
+            "[atmosphere.ionosphere]\nionex={path=' '}",
+            "[atmosphere.ionosphere]\nionex={path='map'}\nshell_height='1001 km'",
+            &format!("[atmosphere.ionosphere]\n{K}\nshell_height='350 km'"),
+            &format!("[atmosphere.ionosphere]\n{K}\nionex={{path='map'}}"),
+            "[atmosphere.broadcast]\nklobuchar={alpha=[nan,0,0,0],beta=[0,0,0,0]}",
+        ] {
+            let diags = lint(&format!("{BASE}\n{bad}"));
+            assert_eq!(diags.len(), 1, "{bad}: {diags:?}");
+            assert!(
+                diags[0].help.is_some() && diags[0].span.is_some(),
+                "{diags:?}"
+            );
+        }
+        let errors = lint(&format!(
+            "{BASE}\n[atmosphere.troposphere.surface]\npressure='1 Pa'\ntemperature='350 K'\nrelative_humidity=-0.1\nheight='-501 m'"
+        ));
+        assert_eq!(errors.len(), 4, "{errors:?}");
+        assert!(errors.iter().all(|d| d.help.is_some() && d.span.is_some()));
+    }
+
+    #[test]
+    fn klobuchar_time_and_broadcast_defaults() {
+        for section in ["ionosphere", "broadcast"] {
+            let input = format!("{BASE}\n[atmosphere.{section}]\n{K}");
+            for (date, offset, valid) in [
+                ("1980-01-05", true, false),
+                ("1980-01-06", true, true),
+                ("2016-12-31", false, false),
+                ("2017-01-01", false, true),
+            ] {
+                let mut text = input.replace("2026-01-01", date);
+                if offset {
+                    text.push_str("\n[atmosphere]\ngps_utc_offset=0");
+                }
+                assert_eq!(lint(&text).is_empty(), valid, "{date} {section}");
+            }
+            let d = advise(&parse(&input).unwrap(), input.len(), false);
+            assert_eq!(
+                d.iter()
+                    .any(|d| !d.is_error() && d.message.contains("GNSS-SDR") && d.help.is_some()),
+                section == "broadcast"
+            );
+        }
+    }
 }

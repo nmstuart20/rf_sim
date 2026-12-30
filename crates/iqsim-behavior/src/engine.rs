@@ -433,7 +433,7 @@ fn window(
     margin: TruthDuration,
 ) -> Result<(TruthTime, TruthTime), TimeError> {
     let lo = sat_sub(
-        sat_sub(span.first, r.lead),
+        sat_sub(sat_sub(span.first, span.early), r.lead),
         margin.checked_add(TruthDuration::from_ps(1))?,
     );
     let hi = sat_add(sat_add(span.last, r.lag), margin);

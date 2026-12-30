@@ -1661,6 +1661,7 @@ impl Validator {
     }
 
     fn run(&mut self, s: &Scenario) {
+        self.diagnostics.extend(s.validate_atmosphere());
         if let Some(p) = &s.propagation {
             self.diagnostics.extend(p.get_ref().validate());
         }
@@ -2769,5 +2770,143 @@ impl crate::PropagationSpec {
             }
         }
         errors
+    }
+}
+
+impl Scenario {
+    /// Validate atmosphere settings without opening any input files.
+    pub fn validate_atmosphere(&self) -> Vec<Diagnostic> {
+        let Some(settings) = &self.atmosphere else {
+            return Vec::new();
+        };
+        let a = settings.get_ref();
+        let mut out = Vec::new();
+        let mut error = |span, message: &str, help: &str| {
+            out.push(Diagnostic::new(span, message).with_help(help))
+        };
+        if a.troposphere.is_none() && a.ionosphere.is_none() && a.broadcast.is_none() {
+            error(
+                settings.span(),
+                "atmosphere enables no model or broadcast",
+                "add [atmosphere.troposphere], [atmosphere.ionosphere] or [atmosphere.broadcast], or omit [atmosphere]",
+            );
+        }
+        if let Some(offset) = &a.gps_utc_offset
+            && !(0..=60).contains(offset.get_ref())
+        {
+            error(
+                offset.span(),
+                "gps_utc_offset is out of range",
+                "set GPST minus UTC to an integer from 0 to 60 seconds",
+            );
+        }
+        if let Some(t) = &a.troposphere {
+            if let Some(m) = &t.mapping
+                && t.model != crate::TroposphereModel::Saastamoinen
+            {
+                error(
+                    m.span(),
+                    "mapping applies only to Saastamoinen",
+                    "set model = 'saastamoinen' or remove mapping",
+                );
+            }
+            if let Some(w) = &t.surface {
+                // Keep these ranges aligned with iqsim_geo::Troposphere::surface.
+                if !(30_000.0..=110_000.0).contains(&w.pressure.get_ref().pascals()) {
+                    error(
+                        w.pressure.span(),
+                        "surface pressure is out of range",
+                        "use station pressure from 300 to 1100 hPa",
+                    );
+                }
+                if !(180.0..=340.0).contains(&w.temperature.get_ref().kelvin()) {
+                    error(
+                        w.temperature.span(),
+                        "surface temperature is out of range",
+                        "use 180 to 340 K or the equivalent in degC",
+                    );
+                }
+                if !(0.0..=1.0).contains(w.relative_humidity.get_ref()) {
+                    error(
+                        w.relative_humidity.span(),
+                        "relative_humidity is out of range",
+                        "use a fraction from 0 to 1, e.g. 0.6 for 60%",
+                    );
+                }
+                if let Some(h) = &w.height
+                    && !(-500.0..=9_000.0).contains(&h.get_ref().meters())
+                {
+                    error(
+                        h.span(),
+                        "station height is out of range",
+                        "use a height above MSL from -500 to 9000 m",
+                    );
+                }
+            }
+        }
+        let iono = a.ionosphere.as_ref().map(|v| v.get_ref());
+        if let Some(section) = &a.ionosphere {
+            let i = section.get_ref();
+            if i.ionex.is_some() == i.klobuchar.is_some() {
+                error(
+                    section.span(),
+                    "ionosphere needs exactly one physical model",
+                    "set either klobuchar or ionex and remove the other key",
+                );
+            }
+            if let Some(file) = &i.ionex
+                && file.path.get_ref().trim().is_empty()
+            {
+                error(
+                    file.path.span(),
+                    "empty IONEX path",
+                    "supply a path to a single-shell IONEX file",
+                );
+            }
+            if let Some(h) = &i.shell_height {
+                if i.ionex.is_none() {
+                    error(
+                        h.span(),
+                        "shell_height applies only to IONEX",
+                        "remove shell_height or supply ionex instead of klobuchar",
+                    );
+                } else if !(200_000.0..=1_000_000.0).contains(&h.get_ref().meters()) {
+                    error(
+                        h.span(),
+                        "IONEX shell_height is out of range",
+                        "use a shell height from 200 to 1000 km",
+                    );
+                }
+            }
+        }
+        let truth = iono.and_then(|i| i.klobuchar.as_ref());
+        let broadcast = a.broadcast.as_ref().map(|b| &b.klobuchar);
+        for k in truth.into_iter().chain(broadcast) {
+            for coeff in [&k.alpha, &k.beta] {
+                if !coeff.get_ref().iter().all(|v| v.is_finite()) {
+                    error(
+                        coeff.span(),
+                        "Klobuchar coefficients must be finite",
+                        "supply four finite coefficients in ascending polynomial order",
+                    );
+                }
+            }
+        }
+        if let Some(k) = truth.or(broadcast) {
+            if self.epoch.unix_seconds() < 315_964_800 {
+                error(
+                    k.alpha.span(),
+                    "the scenario epoch is before the start of GPS time",
+                    "use an epoch on or after 1980-01-06 or omit Klobuchar",
+                );
+            } else if self.epoch.unix_seconds() < 1_483_228_800 && a.gps_utc_offset.is_none() {
+                error(
+                    k.alpha.span(),
+                    "Klobuchar before 2017-01-01 needs an explicit gps_utc_offset",
+                    "set atmosphere.gps_utc_offset to GPST minus UTC in seconds at the scenario epoch",
+                );
+            }
+        }
+        out
     }
 }

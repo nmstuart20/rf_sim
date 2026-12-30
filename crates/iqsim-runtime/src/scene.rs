@@ -51,6 +51,7 @@ use iqsim_core::{
     OffsetFrequency, ResponseError, ResponseSpec, SampleIndex, SampleRate, TapKind, TapResponse,
     TargetScale, TimeError, TruthDuration, TruthTime,
 };
+use iqsim_geo::atmosphere::delay::AtmosphereModel;
 use iqsim_geo::trajectory::Lookback;
 use iqsim_geo::{Ecef, Mounted, Quat, SPEED_OF_LIGHT_M_S, Static, Trajectory};
 use iqsim_render::FARROW_LEBESGUE;
@@ -522,6 +523,8 @@ pub struct SceneBuilder<'c> {
     doppler_tol_hz: f64,
     cache: Arc<ResponseCache>,
     propagation: Option<ScenePropagation>,
+    /// Delays on every path beyond the light time (contracts §32).
+    atmosphere: Option<Arc<AtmosphereModel>>,
     links: Vec<Link>,
     /// Samples the run keeps in total, if known: a final partial block is checked
     /// against the `stop` policy only up to it.
@@ -583,6 +586,44 @@ fn coord_registers(
     Ok(PolyRegisters::from_poly(&DelayPoly::from_registers(
         regs, len,
     )?))
+}
+
+/// Rays with their terrain topology held as the renderer holds it.
+pub(crate) struct HeldPaths<'a> {
+    clock: &'a (dyn ClockMap + Sync),
+    model: PathModel<'a>,
+    index: usize,
+    prop: Propagation<'a>,
+    surveys: Surveys,
+    track: Track,
+}
+
+impl HeldPaths<'_> {
+    /// The rays at receive instant `t`, with the topology of channel sample `n`.
+    pub(crate) fn at(
+        &mut self,
+        n: SampleIndex,
+        t: AcqInstant,
+    ) -> Result<crate::geometry::LinkPaths<crate::geometry::PathSolution>, SceneError> {
+        let (model, prop) = (&self.model, &self.prop);
+        self.track
+            .piece_at(&mut self.surveys, model, prop, self.clock, n)
+            .map_err(|error| SceneError::Fit {
+                index: self.index,
+                block: 0,
+                error,
+            })
+            .and_then(|piece| {
+                Ok(prop.solve_held(
+                    model.geometry,
+                    model.antennas,
+                    model.carrier_uhz,
+                    BoundarySide::Receive,
+                    t,
+                    &piece.held,
+                )?)
+            })
+    }
 }
 
 impl<'c> SceneBuilder<'c> {
@@ -730,6 +771,7 @@ impl<'c> SceneBuilder<'c> {
             blocks,
             cache,
             propagation: None,
+            atmosphere: None,
             links,
             sample_limit: None,
         };
@@ -879,6 +921,12 @@ impl<'c> SceneBuilder<'c> {
         Ok(self)
     }
 
+    /// Delays every path by the run's atmosphere (contracts §32).
+    pub fn with_atmosphere(mut self, model: Arc<AtmosphereModel>) -> Self {
+        self.atmosphere = Some(model);
+        self
+    }
+
     /// Declares how many samples the run keeps, so the `stop` check ignores the
     /// rendered-but-discarded tail of the final block.
     pub fn with_sample_limit(mut self, total: u64) -> Self {
@@ -935,6 +983,23 @@ impl<'c> SceneBuilder<'c> {
         )?)
     }
 
+    /// Held rays of emitter `index` at any sample, for the truth log.
+    pub(crate) fn held_paths<'a>(&'a self, index: usize, prop: Propagation<'a>) -> HeldPaths<'a> {
+        HeldPaths {
+            clock: self.clock,
+            // Rays are solved at the instant asked for, without a CW tone's shift by
+            // the filter's group delay.
+            model: PathModel {
+                fold: None,
+                ..self.model(&self.links[index], None)
+            },
+            index,
+            prop,
+            surveys: Surveys::new(TERRAIN_UPDATE_PS).expect("a valid interval"),
+            track: Track::new(),
+        }
+    }
+
     /// The fit model of `link`; `origin` is a scheduled link's coordinate origin in
     /// the block being built (the epoch when absent).
     fn model<'a>(&'a self, link: &'a Link, origin: Option<TruthTime>) -> PathModel<'a> {
@@ -964,6 +1029,7 @@ impl<'c> SceneBuilder<'c> {
             coord,
             fold: cw.then_some(&self.response),
             filtered: (!cw).then_some((&self.response, self.doppler_tol_hz)),
+            atmosphere: self.atmosphere.as_deref(),
             volts_m: link.volts_m,
             antennas: link.antennas.as_ref(),
             boundaries: &link.boundaries,
@@ -1214,7 +1280,8 @@ impl<'c> SceneBuilder<'c> {
                                             &piece.held,
                                         )?)
                                     };
-                                    Ok(sol.map(|s| s.tx.instant.ps()))
+                                    sol.map(|s| model.solution_waveform_instant(&s).map(|t| t.ps()))
+                                        .transpose()
                                 })()
                                 .map_err(|error| SceneError::Fit {
                                     index: i,
@@ -1309,7 +1376,14 @@ impl<'c> SceneBuilder<'c> {
                                     block: b,
                                     error,
                                 })?;
-                            let emitted = link.geometry.at(t)?.tx.instant.ps();
+                            let emitted = model
+                                .waveform_instant(&link.geometry.at(t)?)
+                                .map_err(|error| SceneError::Fit {
+                                    index: i,
+                                    block: b,
+                                    error,
+                                })?
+                                .ps();
                             if lo <= emitted && emitted < hi {
                                 active.push(seg);
                             }
@@ -1590,7 +1664,8 @@ impl<'c> SceneBuilder<'c> {
                 .chain(fits[i].reflected.as_ref().map(|r| (true, r)));
             for (is_reflected, ray) in rays {
                 // Retarded time is monotone inside a segment, but can jump at a
-                // reflector switch. Check each kept reflected segment for Stop.
+                // reflector switch or an ionospheric formula change. Check each kept
+                // segment of such a ray for Stop.
                 let kept = ray.segments.iter().rev().filter(|seg| seg.first < keep);
                 for last in kept.take_while(|_| c.spec.timeline.policy == EndPolicy::Stop) {
                     let end = keep.min(last.first + last.len);
@@ -1632,7 +1707,11 @@ impl<'c> SceneBuilder<'c> {
                     if c.spec.timeline.exhausted(w) {
                         return Err(SceneError::SourceExhausted { index: i, block: b });
                     }
-                    if !is_reflected {
+                    let steps = self
+                        .atmosphere
+                        .as_ref()
+                        .is_some_and(|a| a.ionosphere.is_some());
+                    if !is_reflected && !steps {
                         break; // Direct emission time is monotone across all segments.
                     }
                 }

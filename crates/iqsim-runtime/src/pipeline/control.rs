@@ -113,6 +113,28 @@ impl Session {
             .collect()
     }
 
+    pub(super) fn retunes(&self) -> BTreeMap<String, Vec<(i64, i64)>> {
+        let mut accepted: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|e| e.ack.rejection.is_none())
+            .collect();
+        accepted.sort_by_key(|e| (e.ack.effective_ps, e.ack.ingress));
+        let mut out: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
+        for e in accepted {
+            if let Action::Set {
+                target,
+                parameter: iqsim_contracts::control::Parameter::FrequencyUhz(f),
+            } = &e.command.action
+            {
+                out.entry(target.clone())
+                    .or_default()
+                    .push((e.ack.effective_ps, *f));
+            }
+        }
+        out
+    }
+
     fn lookup(&self, session: &str, id: &str) -> Option<&Entry> {
         self.index
             .get(&(session.into(), id.into()))
@@ -1401,6 +1423,11 @@ mod tests {
             },
         );
         assert_eq!(ack.effective_ps, p.boundary.c().as_ps());
+        let retune = (ack.effective_ps, 1_030_500_000_000_000);
+        assert_eq!(
+            p.session.as_ref().unwrap().retunes(),
+            BTreeMap::from([("radar".to_owned(), vec![retune])])
+        );
         let mut difference = false;
         let first_change = p.engine.truth().arrivals[0].arrival.as_ps() + ack.effective_ps - MS;
         for b in 5..55 {

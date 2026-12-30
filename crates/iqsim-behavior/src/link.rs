@@ -6,7 +6,7 @@
 //! renderer uses, so behavior and rendering agree on geometry without this crate
 //! depending on the antenna code.
 
-use iqsim_core::TruthTime;
+use iqsim_core::{TruthDuration, TruthTime};
 
 /// An antenna installation registered with the link model (a platform, a mount and
 /// its pattern). The runtime assigns the numbers.
@@ -73,12 +73,16 @@ pub struct LinkReport {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ArrivalSpan {
     /// Direct-ray arrival of the first pulse start (rounded up to 1 ps, as
-    /// [`LinkReport::arrival`]). No path arrives earlier.
+    /// [`LinkReport::arrival`]). No path arrives earlier than `early` before it.
     pub first: TruthTime,
-    /// Direct-ray light time of the first pulse start, s.
+    /// Direct-ray delay of the first pulse start, s: the light time plus any
+    /// atmospheric group delay.
     pub first_delay_s: f64,
     /// No path delivers any part of the last pulse end later than this.
     pub last: TruthTime,
+    /// How much earlier than `first` another modelled path could arrive (zero unless
+    /// an atmosphere delays paths differently, contracts §32.5).
+    pub early: TruthDuration,
 }
 
 /// Answers link queries. Implementations are pure: the same request gives the same
@@ -107,6 +111,7 @@ pub trait LinkQuery {
             first: first.arrival,
             first_delay_s: first.delay_s,
             last: last.arrival,
+            early: TruthDuration::ZERO,
         })
     }
 

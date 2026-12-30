@@ -123,6 +123,9 @@ pub struct PipelineResult {
     pub event_log: Option<iqsim_contracts::EventLogRecord>,
     /// Flight plans after accepted maneuvers.
     pub(crate) trajectories: Option<crate::plan::Trajectories>,
+    /// Accepted live retunes per emitter name: effective instant (ps) and carrier
+    /// (µHz), in time order.
+    pub(crate) retunes: BTreeMap<String, Vec<(i64, i64)>>,
     /// The final commit boundary.
     pub commit_boundary: TruthTime,
     /// The final processed behavior horizon.
@@ -363,6 +366,9 @@ impl<'p> Pipeline<'p> {
                 .map(|e| EntityId(e.entity_id))
         };
         links.set_altitude(r.altitude.clone());
+        if let Some(a) = &r.atmosphere {
+            links.set_atmosphere(Arc::clone(&a.model));
+        }
         if let Some(p) = &r.propagation {
             links
                 .set_propagation(
@@ -518,6 +524,9 @@ impl<'p> Pipeline<'p> {
                 .with_sample_limit(res.sample_count);
                 if let Some(p) = &r.propagation {
                     builder = builder.with_propagation(p.clone(), r.ground.terrain().cloned())?;
+                }
+                if let Some(a) = &r.atmosphere {
+                    builder = builder.with_atmosphere(Arc::clone(&a.model));
                 }
                 Some(Render {
                     builder,
@@ -784,6 +793,10 @@ impl<'p> Pipeline<'p> {
                 .session
                 .as_ref()
                 .map_or_else(Vec::new, control::Session::truth),
+            retunes: self
+                .session
+                .as_ref()
+                .map_or_else(BTreeMap::new, control::Session::retunes),
             event_log: self.session.and_then(|s| s.identity),
             trajectories: self.changes.map(|c| c.trajectories),
             clipped,

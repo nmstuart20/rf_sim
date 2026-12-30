@@ -285,6 +285,74 @@ impl fmt::Display for Speed {
 
 text_quantity_impls!(Speed, Some(unit_pattern(SPEED.units)));
 
+// ---------------------------------------------------------------- Temperature
+
+static TEMPERATURE: QuantityKind = QuantityKind {
+    name: "temperature",
+    units: &["K", "degC", "°C"],
+    example: "12 degC",
+};
+
+/// An absolute temperature in kelvin. Accepts K, degC and °C.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub struct Temperature {
+    kelvin: f64,
+}
+
+impl Temperature {
+    /// Construct a finite temperature at or above absolute zero.
+    pub fn from_kelvin(kelvin: f64) -> Option<Self> {
+        (kelvin.is_finite() && kelvin >= 0.).then_some(Self { kelvin })
+    }
+
+    /// The temperature in kelvin.
+    pub fn kelvin(self) -> f64 {
+        self.kelvin
+    }
+}
+
+impl TextQuantity for Temperature {
+    const KIND: &'static QuantityKind = &TEMPERATURE;
+
+    fn parse_text(text: &str) -> Result<Self, UnitError> {
+        let kind = Self::KIND;
+        let (value, unit) = number_and_unit(kind, text)?;
+        let below_zero = || UnitError::OutOfRange {
+            kind,
+            text: text.to_owned(),
+            limit: "temperature must be at least 0 K (−273.15 °C)".to_owned(),
+        };
+        let v = finite(kind, text, value.to_f64())?;
+        let kelvin = match unit {
+            "K" if value.is_negative() => return Err(below_zero()),
+            "K" => v,
+            "degC" | "°C" if value.is_negative() => {
+                // Subtract in exact hundredths when close to absolute zero, so
+                // decimal inputs just below the limit cannot round up to it.
+                let (magnitude, _) = number_and_unit(kind, &text.trim_start()[1..])?;
+                match magnitude.ratio(2) {
+                    Some((n, d)) if d <= u128::MAX / 27315 => {
+                        let diff = (27315 * d).checked_sub(n).ok_or_else(below_zero)?;
+                        diff as f64 / d as f64 / 100.
+                    }
+                    _ => v + 273.15,
+                }
+            }
+            "degC" | "°C" => v + 273.15,
+            _ => return Err(unknown(kind, unit)),
+        };
+        Self::from_kelvin(kelvin).ok_or_else(below_zero)
+    }
+}
+
+impl fmt::Display for Temperature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} K", self.kelvin)
+    }
+}
+
+text_quantity_impls!(Temperature, Some(unit_pattern(TEMPERATURE.units)));
+
 // ---------------------------------------------------------------- Pressure
 
 static PRESSURE: QuantityKind = QuantityKind {
@@ -569,6 +637,29 @@ mod tests {
         assert_eq!(y.to_string().parse::<Acceleration>(), Ok(y));
         let z: Jerk = "0.7 m/s³".parse().unwrap();
         assert_eq!(z.to_string().parse::<Jerk>(), Ok(z));
+    }
+
+    #[test]
+    fn temperature_units() {
+        let t = |s: &str| s.parse::<Temperature>().map(Temperature::kelvin);
+        assert_eq!(t("12 degC"), Ok(285.15));
+        assert_eq!(t("-273.15°C"), Ok(0.));
+        assert_eq!(t("0 K"), Ok(0.));
+        assert_eq!(
+            "-40 °C".parse::<Temperature>().unwrap().to_string(),
+            "233.15 K"
+        );
+        for bad in [
+            "-0.1 K",
+            "-1e-999 K",
+            "-273.150000000000001 degC",
+            "1e500 K",
+            "20 C",
+            "20",
+        ] {
+            assert!(t(bad).is_err(), "{bad}");
+        }
+        assert!(Temperature::from_kelvin(f64::NAN).is_none());
     }
 
     #[test]

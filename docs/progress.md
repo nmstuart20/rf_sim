@@ -2,12 +2,12 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 28, 2026-12-21)
+## Current state (after prompt 29, 2026-12-30)
 
 - **End to end:** `sim serve` (including CUDA builds), `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
-- **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 17, manifest schema 3, truth schema 5, work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source, 6 relay noise, 7 DVB payload.
+- **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 18, manifest schema 3, truth schema 5 (6 with `[atmosphere]`), work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source, 6 relay noise, 7 DVB payload.
 - **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The 4× T1000 target host has not been available. All target-host measurements are still to do.
-- **Next:** prompt 29 (atmospheric propagation). Propose design and validation changes and wait for approval. The user confirmed that the T1000 host is unavailable for prompt 27. Prompt 24 passed a B205mini USB 3 smoke test with EPEL UHD 4.6.0.0. Prompt 23 (propagation, 23a–23l) is complete with the permitted ITM deferral. See the [requirements mapping](history/prompt-23l.md#original-prompt-23-coverage).
+- **Next:** prompt 30. The user confirmed that the T1000 host is unavailable for prompt 27. Prompt 24 passed a B205mini USB 3 smoke test with EPEL UHD 4.6.0.0. Prompt 23 (propagation, 23a–23l) is complete with the permitted ITM deferral. See the [requirements mapping](history/prompt-23l.md#original-prompt-23-coverage).
 
 ## Prompt summaries
 
@@ -104,12 +104,16 @@ Each item says what exists and where, then the deviations or decisions that stil
   [GPU follow-up](history/prompt-28.md#gpu-rendering-follow-up): `sim-cuda serve` offers automatic placement, GPU selection and CPU. Explicit device lists pin the server. Successful run status includes manifest backend diagnostics.
   New CLI edges to terrain and geo provide verified elevation and zero geoid. Embedded reference TOML and scenario schema join the source fingerprint. No version bumps.
   Axum and Tokio (MIT) handle HTTP, framing and asynchronous I/O in place of custom protocol code. Tungstenite (MIT OR Apache-2.0) tests the wire protocol. Together 40 additional locked packages. CLI reuses TOML and Serde (MIT OR Apache-2.0) and libm (MIT) for safe serialization, decoding and deterministic terrain math with no further packages.
+- **29, atmospheric delays** ([history](history/prompt-29.md)). Optional `[atmosphere]` (§32, resolver 18, [example](../examples/atmosphere_leo.toml)): refractivity integral or Saastamoinen, Klobuchar or hashed IONEX maps, and separate broadcast coefficients. The envelope uses τ + T + I, the carrier τ + T − I (`geometry/excess.rs`).
+  Transmitter state keeps the geometric emission instant. Listeners and windows use the envelope delay, and `ArrivalSpan::early` opens windows earlier. An ionosphere needs carriers of at least 100 MHz. Bending is not modelled.
+  Klobuchar keeps its published 2 % step at |x| = 1.57, which splits the fit. Prompt 31 should avoid those times or use IONEX. Truth schema 6 and `path_delays` appear only with `[atmosphere]`.
+  Independent Python references in `tests/reference/atmosphere`. CPU and CUDA match. One new golden, no dependencies or graph edges.
 
 ## Decisions in force
 
 Cross-cutting choices that later work could easily break. The contracts hold the details.
 
-- **Bit-identical when off:** a scenario that does not use a newer feature (antennas, receiver clocks, libraries, control, `[terrain]`, `[propagation]`) renders the same bits as before the feature existed. Every prompt since 10 has kept this, and goldens move only through `cargo xtask bless` with the reason in the history entry.
+- **Bit-identical when off:** a scenario that does not use a newer feature (antennas, receiver clocks, libraries, control, `[terrain]`, `[propagation]`, `[atmosphere]`) renders the same bits as before the feature existed. Every prompt since 10 has kept this, and goldens move only through `cargo xtask bless` with the reason in the history entry.
 - **Replay** rejects any difference in the asset list, not only changed bytes (prompt 7). Bundles index exactly the files the manifest's layout determines (prompt 19).
 - **Truth stays out of consumer files:** SigMF `core:description` is the stream id only, and scenario names never reach consumer files (prompt 13).
 - **Determinism exceptions are declared**, never implicit: CPU and GPU assignments never change output (prompt 21), and telemetry and wall-clock data stay out of canonical hashes (prompt 14).
@@ -127,15 +131,10 @@ Questions that need a decision from the user or a later prompt. Each item names 
 
 **Prompt 23 (propagation)**
 
-- ~~Apply raw diffraction loss on clear paths?~~ Unity on clear and grazing paths, with a step at LOS crossings for 23h (23c, 2026-12-19).
-- ~~Cap knife-edge loss or add spherical-Earth diffraction on smooth paths?~~ Keep the uncapped §4.4 method throughout (23c plan approval, 2026-12-19).
 - Gap fill: over seas or coastal voids, should void samples use the run's geoid N (up to ±100 m) instead of the ellipsoid? (23b; related to prompt 7's question of what AGL means with a geoid but no terrain)
-- ~~Geometry cost of LOS and the specular search; facet reuse?~~ Full queries only on a 10 ms grid with held state between, search once per query, faster corridor: 0.44 ms CPU per ms of signal for a 30 km reflected link (23h, user decisions, 2026-12-19).
 - Should a future accuracy mode shorten or adapt the 10 ms terrain interval on steep ridges? The 23l stress case differs from instantaneous loss by 0.58 dB between surveys. The 0.1 dB criterion applies to diffraction on a given profile.
 - Long-range crease flicker: at 300 km on a 1″ grid the bounce disappears briefly at convex curvature creases, and each flicker bisects with ~18 ms full queries (4.2 ms CPU per ms of signal). Bisect with held surfaces and leg checks, or treat sub-update flickers as continuous? (23h)
-- ~~Which ground and roughness defaults, and how to handle uncovered carriers?~~ Dry silty loam and 0 m RMS when reflection is enabled. Reject uncovered carriers at resolution and command admission (23f plan approval, 2026-12-19).
-- Should `cargo xtask ci` run the Python P.526 self-tests and `check`? That makes python3 a CI requirement. (23a)
-- ~~Export listener obstruction and diffraction?~~ Yes, in JSON and Parquet with truth schema 5 (23k plan approval, 2026-12-20).
+- Should `cargo xtask ci` run the Python P.526 and atmosphere self-tests and `check`? That makes python3 a CI requirement. (23a, 29)
 - The 1 ms window extension adds selections. Cheap at Mode A/C rates, but a dense pulse environment may want a tighter per-emission bound. (23i)
 - Should blockage and other gain steps be band-limited (edge-table treatment of amplitude steps) rather than a sample-resolution step? (10)
 
@@ -172,6 +171,7 @@ Questions that need a decision from the user or a later prompt. Each item names 
 
 Declared approximations and gaps that are not bugs. Fix one only when a prompt asks for it.
 
+- **Atmosphere (§32):** no bending (metres near the horizon), tropospheric loss, higher-order ionosphere or scintillation. One delay across the band (lint warns). The refractivity integral costs up to 0.15 ms CPU per ms of signal and satellite link.
 - **Editor (§31)** uses trusted IPv4 loopback, one active run at a time and SigMF recording. Keep each saved revision and its inputs for replay. The current draft lives in browser storage. The editor does not import arbitrary TOML.
 - **Satellite (§30):** fixed TEME alignment with UTC approximating UT1. Relay inputs are explicitly named immutable continuous sources. CPU uplink rendering and nonlinear processing require separate capacity measurements. Strong compression can alias. DVB-S2 uses periodic short QPSK frames with random payload and no FEC.
 - **HIL TX:** X410 host limits are planning estimates. Physical multi-radio timing, X410 throughput, DUT power and second-SDR reply capture remain unverified. The example calibration is synthetic (24).
