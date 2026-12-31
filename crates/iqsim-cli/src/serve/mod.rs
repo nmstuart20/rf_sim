@@ -373,6 +373,16 @@ async fn listen(port: &str, settings: Settings, options: RunOptions) -> Result<(
     let addr = listener.local_addr()?;
     let router = Router::new()
         .route("/", get(async || Html(include_str!("index.html"))))
+        .route("/wiki", get(async || Html(include_str!("wiki.html"))))
+        .route(
+            "/wiki.css",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/css")],
+                    include_str!("wiki.css"),
+                )
+            }),
+        )
         .route(
             "/editor.css",
             get(async || {

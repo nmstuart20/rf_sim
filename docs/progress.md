@@ -2,7 +2,7 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 31b, 2026-12-31)
+## Current state (after prompt 31c, 2026-12-31)
 
 - **End to end:** `sim serve` (including CUDA builds), `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
 - **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 19, manifest schema 3, truth schema 5 (6 with `[atmosphere]`, 8 with `[gnss]`), work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source, 6 relay noise, 7 DVB payload, 8 satellite clock error.
@@ -92,6 +92,9 @@ Each item says what exists and where, then the deviations or decisions that stil
   `serve/settings.rs` validates a replacement for `POST /api/config`. Changes affect all tabs until the process exits. Drafts still reject paths and endpoints.
   An unchanged UDP listener retains tracks. Device handles are reused for the same selector. No dependency, version or golden changes.
   [Map controls](history/prompt-31b.md#follow-up-on-run-and-map-controls) put **Stop run** in the header. **Zoom to track** follows simulated platforms or incoming fixes. **Reset map** clears this tab’s trails and fits the draft without changing a run.
+- **31c, user wiki** ([history](history/prompt-31c.md)). **Wiki ↗** opens the offline guide at `/wiki` in a new tab.
+  Before installing, open [wiki.html](../crates/iqsim-cli/src/serve/wiki.html) in a browser. It covers installation, the map editor, example recordings, replay and customization.
+  The CLI embeds the page and stylesheet with the editor. No new dependencies or contract changes.
 
 ## Decisions in force
 

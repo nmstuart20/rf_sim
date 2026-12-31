@@ -88,6 +88,19 @@ impl Editor {
 }
 
 #[test]
+fn editor_links_to_the_offline_wiki() {
+    let server = Editor::start("wiki", &[], false);
+    let editor = server.http("/", None, &server.addr, 200);
+    assert!(editor.contains(r#"href="/wiki" target="_blank""#));
+    let wiki = server.http("/wiki", None, &server.addr, 200);
+    assert!(wiki.contains("sim serve"));
+    assert!(wiki.contains("sim run --offline"));
+    assert!(wiki.contains(r#"href="wiki.css""#));
+    server.http("/wiki.css", None, &server.addr, 200);
+    server.http("/wiki", None, "other.invalid", 403);
+}
+
+#[test]
 fn reference_from_editor_control_recovery_and_replay() {
     let server = Editor::start("reference", &[], false);
     assert!(

@@ -2,6 +2,8 @@
 
 A real-time, deterministic simulator that turns RF scenarios into IQ at simulated receivers and outputs streams to software consumers or SDRs.
 
+**New to iqsim?** Open the [user wiki](crates/iqsim-cli/src/serve/wiki.html) in a browser from your checkout, or click **Wiki ↗** in the editor. It walks you through installation, your first recording and a one-line change to the signal.
+
 ## Install
 
 Packaged releases (RPM for RHEL 9, or a relocatable tarball) need no network, no CUDA and no system libzmq: see [docs/install.md](docs/install.md), then [docs/quickstart.md](docs/quickstart.md) for a first lint, dry run, verified replay and a strict real-time stream into GNU Radio.

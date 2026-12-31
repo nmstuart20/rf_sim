@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iqsim · User wiki</title>
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body>
+<header>
+  <h1>iqsim <span>User wiki</span></h1>
+  <nav aria-label="On this page">
+    <a href="#install">Install</a>
+    <a href="#editor">Map editor</a>
+    <a href="#examples">Examples</a>
+    <a href="#customize">Customize</a>
+  </nav>
+</header>
+<main>
+  <p>Record what a simulated receiver hears. These examples run without a GPU or radio.</p>
+
+  <section id="install">
+    <h2>Install and start</h2>
+    <details>
+      <summary>RHEL 9 · from the release folder</summary>
+      <pre><code>sha256sum -c SHA256SUMS
+sudo rpm -i iqsim-0.1.0-1.el9.x86_64.rpm</code></pre>
+    </details>
+    <details>
+      <summary>Source checkout · project root</summary>
+      <p>You'll need rustup, C and C++ compilers, and <code>ar</code>.</p>
+      <pre><code>cargo install --locked --path crates/iqsim-cli</code></pre>
+    </details>
+    <p>Start the editor in a writable folder on a trusted machine.</p>
+    <pre><code>sim --version
+sim serve</code></pre>
+    <p>Open the printed address. If the port is busy, try <code>sim serve --port 0</code>.</p>
+    <p>Choose where to save recordings in <b>Editor settings → Output directory</b>. The default is <code>iqsim-editor/</code>.</p>
+  </section>
+
+  <section id="editor">
+    <h2>Record three aircraft on the map</h2>
+    <ol>
+      <li>Save any draft you want to keep with <b>Save TOML</b>, then click <b>Mode A/C</b>.</li>
+      <li>Under <b>Run settings</b>, keep <b>Pacing</b> at <code>offline</code> and <b>Duration</b> at <code>1200 ms</code> (96 MB).</li>
+      <li>Click <b>Dry run</b>. Expect warnings about missing antenna mounts and possible clipping in <b>Report</b>.</li>
+      <li>Click <b>Start run</b>. At <b>Finished</b>, check <b>Operator telemetry</b> for the manifest path.</li>
+    </ol>
+    <p>Open <code>output/consumer/</code> in the new <code>scenario-…/</code> folder for
+      radar interrogations (1030 MHz) and aircraft replies (1090 MHz).</p>
+    <p><b>Try it.</b> Select <code>ac1</code>, change <b>Squawk</b> from <code>4521</code> to <code>2345</code> and run again.</p>
+  </section>
+
+  <section id="examples">
+    <h2>Run an example in the terminal</h2>
+    <p>Open a second terminal. Set the example folder for your install.</p>
+    <ul>
+      <li>From the project root, run <code>examples="$PWD/examples"</code></li>
+      <li>With the RPM, run <code>examples=/usr/share/iqsim/examples</code></li>
+    </ul>
+    <pre><code>sim lint "$examples/minimal.toml"
+sim dry-run "$examples/minimal.toml"
+sim run --offline "$examples/minimal.toml" --out tone
+sim replay tone/run/manifest.json</code></pre>
+    <p>Look for <code>replay ok, 2 outputs match</code>. Keep the same build and inputs for replay.</p>
+    <p>In <code>tone/consumer/</code>, each <code>.sigmf-data</code> file holds samples and its
+      <code>.sigmf-meta</code> file describes them. Keep <code>tone/run/</code> private.</p>
+    <p>Try another TOML file with a fresh output folder.</p>
+    <pre><code>sim run --offline "$examples/moving.toml" --out flyby</code></pre>
+    <table>
+      <thead><tr><th>Example</th><th>What to look for</th></tr></thead>
+      <tbody>
+        <tr><td><code>minimal.toml</code></td><td>One tone, before and after the receiver</td></tr>
+        <tr><td><code>moving.toml</code></td><td>Doppler shift from a turning aircraft</td></tr>
+        <tr><td><code>radar.toml</code></td><td>Coded pulses from a scanning beam</td></tr>
+        <tr><td><code>gnss_static.toml</code></td><td>100 ms of GPS at a fixed site</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="customize">
+    <h2>Move the tone by 1 MHz</h2>
+    <p>In the <a href="#examples">same terminal</a>, copy the example.</p>
+    <pre><code>cp "$examples/minimal.toml" my-tone.toml</code></pre>
+    <p>In <code>my-tone.toml</code>, change only <code>frequency</code> under <code>[[emitters]]</code>.</p>
+    <pre><code>frequency = "1091 MHz"</code></pre>
+    <pre><code>sim dry-run my-tone.toml
+sim run --offline my-tone.toml --out shifted</code></pre>
+    <p>Check <b>Links → offset</b> in the dry run. Both rows should show <code>+1.000 MHz</code>.</p>
+  </section>
+</main>
+</body>
+</html>
