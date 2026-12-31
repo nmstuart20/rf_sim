@@ -160,7 +160,7 @@ Questions that need a decision from the user or a later prompt. Each item names 
 
 **Models**
 
-- Should stage 1 of the resampler run on several threads, or on the GPU, so that a GPS constellation renders in real time? (30)
+- Should path fits and stage 1 of the resampler run in parallel per emitter, and stage 1 later on the GPU, so that a GPS constellation renders in real time? Stage 1 alone is only half the cost. (30)
 - SLS between 0 and 9 dB is a linear-in-dB reply probability (my choice). Keep it or use a hard threshold? Pulse-level decoding and garbling? Control antenna on a separate mount? Measured LVA grids instead of the analytic SSR beam? (10, 12)
 - Should a receiver's pattern use the channel centre instead of the emitter carrier? (10)
 - Should operator switching get filtered transients for spectral measurements? (16)
@@ -171,7 +171,7 @@ Questions that need a decision from the user or a later prompt. Each item names 
 Declared approximations and gaps that are not bugs. Fix one only when a prompt asks for it.
 
 - **Atmosphere (§32):** no bending (metres near the horizon), tropospheric loss, higher-order ionosphere or scintillation. One delay across the band (lint warns). The refractivity integral costs up to 0.15 ms CPU per ms of signal and satellite link.
-- **GNSS (§33):** no yaw steering, phase-centre offset or real almanac. A new ephemeris steps position and phase. Satellites appear at whole seconds with a hard edge. Relays cannot take these emitters. Constellations render about 13 times slower than real time (stage 1 of the resampler is one control thread).
+- **GNSS (§33):** no yaw steering, phase-centre offset or real almanac. A new ephemeris steps position and phase. Satellites appear at whole seconds with a hard edge. Relays cannot take these emitters. Constellations render about 13 times slower than real time (path fits and stage 1 of the resampler, about half each, share one control thread).
 - **Editor (§31)** uses trusted IPv4 loopback, one active run at a time and SigMF recording. Keep each saved revision and its inputs for replay. The current draft lives in browser storage. The editor does not import arbitrary TOML.
 - **Satellite (§30):** fixed TEME alignment with UTC approximating UT1. Relay inputs are explicitly named immutable continuous sources. CPU uplink rendering and nonlinear processing require separate capacity measurements. Strong compression can alias. DVB-S2 uses periodic short QPSK frames with random payload and no FEC.
 - **HIL TX:** X410 host limits are planning estimates. Physical multi-radio timing, X410 throughput, DUT power and second-SDR reply capture remain unverified. The example calibration is synthetic (24).

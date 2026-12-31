@@ -39,7 +39,7 @@ A `[gnss]` section transmits every GPS satellite of a broadcast navigation file,
 
 **Goldens:** one new, `runtime/gnss_three_satellites`. No existing golden changed.
 
-**Render cost** (i7-9700KF, release, 1 ms blocks, 4 MS/s): 1.0 s of CPU per satellite and second of signal, the same for 1, 4 and 12 satellites. More than half of it is stage 1 of the resampler, on the control thread, so `--threads` and a GPU do not help. A receiver of more than one satellite does not run in real time.
+**Render cost** (i7-9700KF, release, 1 ms blocks, 4 MS/s): 1.0 s of CPU per satellite and second of signal, the same for 1, 4 and 12 satellites. It is spent on the control thread, so `--threads` and a GPU do not help (four satellites: 4.0 s on the CPU and on the RTX 3060). Of 90 stack samples of that thread, about 46 % were in the path fits and 50 % in stage 1 of the resampler and the copy of its output. Stage 1 also computes 65.5 million points per second of signal, of which stage 2 reads at most 24 million (6 per output sample). A receiver of more than one satellite does not run in real time.
 
 ## Findings during the work
 
