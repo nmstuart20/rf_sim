@@ -179,6 +179,13 @@ struct Log {
 }
 
 impl Log {
+    fn clear(&mut self) {
+        *self = Log {
+            next: self.next,
+            ..Log::default()
+        };
+    }
+
     fn add(&mut self, fix: std::result::Result<Fix, String>) {
         match fix.and_then(Fix::check) {
             Ok(fix) => {
@@ -227,44 +234,47 @@ impl Log {
 pub(super) struct Positions {
     /// The bound address.
     pub addr: SocketAddr,
-    log: Mutex<Log>,
+    log: Arc<Mutex<Log>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+// The task owns the socket and a log handle, never the listener itself.
+impl Drop for Positions {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 impl Positions {
-    pub async fn listen(addr: &str) -> Result<Arc<Self>> {
+    pub fn listen(addr: &str) -> Result<Arc<Self>> {
         let addr: SocketAddr = addr
             .parse()
             .map_err(|_| format!("--positions {addr:?}: expected ADDRESS:PORT"))?;
-        let socket = UdpSocket::bind(addr)
-            .await
-            .map_err(|e| format!("--positions {addr}: {e}"))?;
-        let positions = Arc::new(Self {
-            addr: socket.local_addr()?,
-            log: Mutex::default(),
-        });
-        let sink = positions.clone();
-        tokio::spawn(async move {
+        let socket =
+            std::net::UdpSocket::bind(addr).map_err(|e| format!("--positions {addr}: {e}"))?;
+        socket.set_nonblocking(true)?;
+        let socket = UdpSocket::from_std(socket)?;
+        let addr = socket.local_addr()?;
+        let log = Arc::new(Mutex::new(Log::default()));
+        let sink = log.clone();
+        let task = tokio::spawn(async move {
             let mut data = vec![0; 65_536];
             loop {
                 match socket.recv_from(&mut data).await {
-                    Ok((n, from)) => sink.log.lock().unwrap().datagram(&data[..n], from),
+                    Ok((n, from)) => sink.lock().unwrap().datagram(&data[..n], from),
                     Err(e) => {
-                        sink.log.lock().unwrap().add(Err(e.to_string()));
+                        sink.lock().unwrap().add(Err(e.to_string()));
                         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     }
                 }
             }
         });
-        Ok(positions)
+        Ok(Arc::new(Self { addr, log, task }))
     }
 
     /// Forgets the tracks of the previous run.
     pub fn clear(&self) {
-        let mut log = self.log.lock().unwrap();
-        *log = Log {
-            next: log.next,
-            ..Log::default()
-        };
+        self.log.lock().unwrap().clear();
     }
 
     pub fn since(&self, after: usize) -> Value {
@@ -387,13 +397,10 @@ mod tests {
 
     #[test]
     fn paging_eviction_and_clear() {
-        let positions = Positions {
-            addr: from(),
-            log: Mutex::default(),
-        };
+        let mut positions = Log::default();
         for _ in 0..KEPT + 10 {
             let fix = b"{\"track\":\"a\",\"lat\":1,\"lon\":1}";
-            positions.log.lock().unwrap().datagram(fix, from());
+            positions.datagram(fix, from());
         }
         let page = positions.since(0);
         assert_eq!((&page["first"], &page["from"]), (&json!(10), &json!(10)));

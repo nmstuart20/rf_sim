@@ -252,6 +252,64 @@ impl Editor {
 }
 
 #[test]
+fn stop_running_editor_drains_to_acknowledged_counts_and_replays() {
+    let server = Editor::start("stop", &["--backend", "cpu"], false);
+    let draft = server.json("/api/config", None)["reference"].take();
+    let saved = server.json("/api/edit/prepare", Some(&draft));
+    let path = format!("/api/runs/{}/control", saved["id"].as_str().unwrap());
+    let send = |kind: &str| {
+        let command = json!({"schema_version":1,"client_session_id":"editor","id":kind,
+            "msg_type":"command","payload":{"requested_ps":0,"action":{"kind":kind}}});
+        let reply = server.json(&path, Some(&command));
+        assert_eq!(reply["msg_type"], "ack", "{reply}");
+        assert!(reply["payload"]["rejection"].is_null(), "{reply}");
+        reply
+    };
+    send("start");
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let status = server.json(
+            &path,
+            Some(&json!({"schema_version":1,"client_session_id":"editor",
+            "id":"check","msg_type":"status","payload":{}})),
+        );
+        if status["payload"]["delivered_blocks"].as_u64().unwrap() > 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{status}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stop = send("stop");
+    let manifest = loop {
+        let run = server.json("/api/run", None);
+        assert!(run["error"].is_null(), "{run}");
+        if let Some(path) = run["manifest"].as_str() {
+            break PathBuf::from(path);
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let record: iqsim_contracts::RunManifest =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(record.outputs.len(), 2);
+    for stream in record.outputs {
+        assert!((1..12_000_000).contains(&stream.sample_count));
+        assert_eq!(
+            stop["payload"]["final_output"][&stream.stream_id],
+            stream.sample_count
+        );
+    }
+    assert!(
+        Command::new(SIM)
+            .arg("replay")
+            .arg(manifest)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
 fn mounts_from_template_and_custom_receiver_reach_manifest() {
     let server = Editor::start("mounts", &[], false);
     server.http("/mounts.mjs", None, &server.addr, 200);
@@ -322,7 +380,19 @@ fn live_iq_out_and_positions_back() {
         .chain(["--live-iq", &endpoint, "--positions", "127.0.0.1:0"])
         .collect::<Vec<_>>();
     let server = Editor::start("live", &options, false);
-    let config = server.json("/api/config", None);
+    let startup = server.json("/api/config", None);
+    assert_eq!(startup["settings"]["navigation"], navigation);
+    assert_eq!(startup["settings"]["live_iq"], endpoint);
+    assert_eq!(startup["settings"]["positions"], startup["positions"]);
+    // Enable the same workflow on the running server that started without these flags.
+    let server = plain;
+    let mut settings = config["settings"].clone();
+    settings["navigation"] = config["example_navigation"].clone();
+    settings["live_iq"] = json!(endpoint);
+    settings["positions"] = json!("127.0.0.1:0");
+    let config = server.json("/api/config", Some(&settings));
+    assert_eq!(config["gps"], startup["gps"]);
+    assert_eq!(config["atmospheres"], startup["atmospheres"]);
     let send = |data: &str| {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let to = config["positions"].as_str().unwrap();
@@ -341,6 +411,15 @@ fn live_iq_out_and_positions_back() {
     };
     send(r#"{"track":"old","lat":1,"lon":2}"#);
     assert_eq!(positions(0, 1)["next"], 1);
+
+    // A failed bind must leave both the settings and existing track intact.
+    let mut changed = config["settings"].clone();
+    let busy = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    changed["positions"] = json!(busy.local_addr().unwrap().to_string());
+    server.http("/api/config", Some(&changed), &server.addr, 400);
+    assert_eq!(server.json("/api/config", None), config);
+    let refreshed = server.json("/api/config", Some(&config["settings"]));
+    assert_eq!(positions(0, 1)["fixes"][0]["track"], "old");
 
     let mut gps = config["gps"].clone();
     gps["render"]["duration"] = json!("5 ms");
@@ -364,6 +443,13 @@ fn live_iq_out_and_positions_back() {
         saved["live"],
         json!([{"stream":"rx.l1","endpoint":endpoint}])
     );
+    let error = server.http(
+        "/api/config",
+        Some(&refreshed["settings"]),
+        &server.addr,
+        400,
+    );
+    assert!(error.contains("active run"), "{error}");
     // The new run forgot the old track.
     let page = positions(0, 0);
     assert_eq!((&page["first"], &page["next"]), (&json!(1), &json!(1)));
@@ -399,6 +485,22 @@ fn live_iq_out_and_positions_back() {
     // A finished run keeps its tracks.
     assert_eq!(positions(1, 1)["fixes"], page["fixes"]);
 
+    // Release the listener and turn off live output without restarting.
+    let mut off = refreshed["settings"].clone();
+    off["positions"] = Value::Null;
+    off["live_iq"] = Value::Null;
+    let cleared = server.json("/api/config", Some(&off));
+    assert_eq!(cleared["live"], false);
+    server.http("/api/positions/0", None, &server.addr, 404);
+    let deadline = Instant::now() + LIMIT;
+    while std::net::UdpSocket::bind(config["positions"].as_str().unwrap()).is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "previous UDP listener still bound"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
     // The satellites are platforms too, but not for the map.
     server.json("/api/edit/prepare", Some(&gps));
     let deadline = Instant::now() + LIMIT;
@@ -414,6 +516,83 @@ fn live_iq_out_and_positions_back() {
         assert!(Instant::now() < deadline, "{run}");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn settings_update_catalog_terrain_output_and_rendering() {
+    use iqsim_terrain::synth::{DtedSpec, dted_bytes};
+    let server = Editor::start("settings", &["--backend", "cpu", "--threads", "3"], false);
+    let initial = server.json("/api/config", None);
+    let original = &initial["settings"];
+    assert_eq!(original["threads"], 3);
+    assert_eq!(original["backend"], "cpu");
+    let mut settings = original.clone();
+    server.http("/api/config", Some(original), "other.invalid", 403);
+    for (key, bad) in [
+        ("navigation", json!("missing.24n")),
+        ("terrain", json!("missing-dir")),
+        ("library", json!(["missing-dir"])),
+        ("profile", json!("missing-profile")),
+        ("backend", json!("cuda:99")),
+        ("live_iq", json!("bad")),
+        ("threads", json!(257)),
+    ] {
+        let mut invalid = original.clone();
+        invalid[key] = bad;
+        server.http("/api/config", Some(&invalid), &server.addr, 400);
+    }
+    assert_eq!(server.json("/api/config", None), initial);
+    let out = server.dir.join("new output");
+    let profile = server.dir.join("machine.json");
+    std::fs::write(
+        &profile,
+        serde_json::to_vec(&iqsim_runtime::Profile::default()).unwrap(),
+    )
+    .unwrap();
+    let terrain = server.dir.join("terrain");
+    std::fs::create_dir(&terrain).unwrap();
+    std::fs::write(
+        terrain.join("test.dt0"),
+        dted_bytes(&DtedSpec::new(0, 51, 0), |_, _| Some(10)),
+    )
+    .unwrap();
+    let antennas = server.dir.join("antennas");
+    std::fs::create_dir(&antennas).unwrap();
+    std::fs::write(
+        antennas.join("custom.toml"),
+        "schema_version = 1\n[antenna]\nkind = 'isotropic'\n",
+    )
+    .unwrap();
+    settings["out"] = json!(out);
+    settings["library"] = json!([server.dir]);
+    settings["terrain"] = json!(terrain);
+    settings["profile"] = json!(profile);
+    settings["threads"] = json!(2);
+    settings["backend"] = json!("auto");
+    settings["partition"] = json!("channels");
+    settings["finalize"] = json!("host");
+    let config = server.json("/api/config", Some(&settings));
+    assert_eq!(config["terrain"], json!([51.5, 0.5]));
+    assert!(config["library"]["antennas"]["custom"].is_object());
+    assert_eq!(config["renderers"][0]["id"], "auto");
+    assert_eq!(server.json("/api/config", None), config);
+    server.http("/api/config", Some(original), &server.addr, 400);
+    let mut draft = initial["reference"].clone();
+    draft["settings_revision"] = original["revision"].clone();
+    server.http("/api/edit/save", Some(&draft), &server.addr, 400);
+    draft["settings_revision"] = config["settings"]["revision"].clone();
+    let saved = server.json("/api/edit/save", Some(&draft));
+    assert!(std::path::Path::new(saved["file"].as_str().unwrap()).starts_with(out));
+    let text = saved["toml"].as_str().unwrap();
+    assert!(text.contains(terrain.to_str().unwrap()));
+    assert!(!text.contains("settings_revision"));
+    let mut next = config["settings"].clone();
+    next["terrain"] = Value::Null;
+    next["library"] = json!([]);
+    let cleared = server.json("/api/config", Some(&next));
+    assert!(cleared["terrain"].is_null());
+    assert!(cleared["library"]["antennas"]["custom"].is_null());
+    assert_eq!(server.short_run("cpu").backend.threads, 2);
 }
 
 #[test]
@@ -487,5 +666,27 @@ fn gpu_choices_split_and_fallback_match_cpu() {
         }
         assert_eq!(run.outputs, cpu.outputs);
         assert_eq!(run.truth, cpu.truth);
+
+        // Reconfigure this same server, including changes that reuse open handles.
+        let mut settings = pinned.json("/api/config", None)["settings"].take();
+        assert_eq!(settings["partition"], "split");
+        assert_eq!(settings["finalize"], "host");
+        settings["partition"] = json!("channels");
+        settings["finalize"] = json!("owner");
+        let changed = pinned.json("/api/config", Some(&settings));
+        let whole = pinned.short_run(&devices);
+        for assignment in &whole.backend.assignments {
+            assert_eq!(assignment.parts.len(), 1);
+            assert_ne!(assignment.finalizer, "host");
+        }
+        assert_eq!(whole.outputs, cpu.outputs);
+        let mut settings = changed["settings"].clone();
+        settings["backend"] = json!("cpu");
+        let changed = pinned.json("/api/config", Some(&settings));
+        assert_eq!(pinned.short_run("cpu").outputs, cpu.outputs);
+        let mut settings = changed["settings"].clone();
+        settings["backend"] = json!("auto");
+        pinned.json("/api/config", Some(&settings));
+        assert_eq!(pinned.short_run("auto").backend.name, "cuda");
     }
 }

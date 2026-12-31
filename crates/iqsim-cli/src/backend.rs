@@ -61,7 +61,7 @@ pub fn take_backend(args: &mut Vec<OsString>, options: &mut RunOptions) -> Resul
 }
 
 #[cfg(feature = "cuda")]
-fn select(
+pub(super) fn select(
     choice: &str,
     partition: PartitionPolicy,
     finalize: FinalizePolicy,
@@ -100,7 +100,7 @@ fn select(
 }
 
 #[cfg(not(feature = "cuda"))]
-fn select(
+pub(super) fn select(
     choice: &str,
     partition: PartitionPolicy,
     finalize: FinalizePolicy,

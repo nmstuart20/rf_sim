@@ -3,6 +3,9 @@
 mod draft;
 mod positions;
 mod relief;
+mod settings;
+
+use settings::{Config, Settings};
 
 use axum::{
     Json, Router,
@@ -27,8 +30,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 type Http<T> = std::result::Result<T, (StatusCode, String)>;
 type Shared = Arc<App>;
 
-// The CLI opens the devices once. Only handles selected at startup can be
-// offered to the browser. A run gets fresh planning and receiver state.
+// Each run shares configured device handles and gets fresh planning and receiver state.
 #[derive(Serialize)]
 struct Renderer {
     id: String,
@@ -94,18 +96,12 @@ impl Renderer {
     }
 }
 
+const JOBS: u32 = 4;
+
 struct App {
-    renderers: Vec<Renderer>,
-    /// The machine profile of `--profile`.
-    profile: Option<iqsim_runtime::Profile>,
-    out: PathBuf,
+    config: Mutex<Arc<Config>>,
+    // Unique run URLs even when switching output directories.
     next: AtomicU64,
-    roots: Vec<PathBuf>,
-    catalog: Value,
-    terrain: Option<relief::Relief>,
-    navigation: Option<draft::Navigation>,
-    live: Option<draft::LiveIq>,
-    positions: Option<Arc<positions::Positions>>,
     current: Mutex<Option<Run>>,
     jobs: Arc<Semaphore>,
 }
@@ -134,6 +130,10 @@ impl Run {
 }
 
 impl App {
+    fn config(&self) -> Arc<Config> {
+        self.config.lock().unwrap().clone()
+    }
+
     fn control(&self, id: &str) -> Http<WebControl> {
         self.current
             .lock()
@@ -164,7 +164,7 @@ impl App {
                         .map_err(|e| e.to_string());
                 app.current.lock().unwrap().as_mut().unwrap().result = Some(result);
             })?;
-        if let Some(positions) = &self.positions {
+        if let Some(positions) = &self.config().positions {
             positions.clear();
         }
         *current = Some(Run {
@@ -180,12 +180,13 @@ impl App {
 
 async fn work<T: Send + 'static>(
     app: Shared,
+    permits: u32,
     f: impl FnOnce(&Shared) -> Result<T> + Send + 'static,
 ) -> Http<T> {
     let permit = app
         .jobs
         .clone()
-        .try_acquire_owned()
+        .try_acquire_many_owned(permits)
         .map_err(|_| (StatusCode::TOO_MANY_REQUESTS, "editor busy".into()))?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -204,13 +205,20 @@ async fn edit(
     if !matches!(action.as_str(), "save" | "dry-run" | "prepare") {
         return Err((StatusCode::NOT_FOUND, "unknown editor action".into()));
     }
-    work(app, move |app| {
+    work(app, 1, move |app| {
+        let config = app.config();
+        if let Some(revision) = draft
+            .as_object_mut()
+            .and_then(|d| d.remove("settings_revision"))
+        {
+            config.check_revision(serde_json::from_value(revision)?)?;
+        }
         // A per-run choice is transport metadata, never scenario TOML.
         let renderer = if action != "save"
             && let Some(id) = draft.get("backend")
         {
             let id = id.as_str().ok_or("backend must be a string")?;
-            let selected = app
+            let selected = config
                 .renderers
                 .iter()
                 .find(|r| r.id == id)
@@ -218,13 +226,13 @@ async fn edit(
             draft.as_object_mut().unwrap().remove("backend");
             selected
         } else {
-            &app.renderers[0]
+            &config.renderers[0]
         };
-        let mut saved = app.save(draft)?;
+        let mut saved = config.save(draft, &app.next)?;
         match action.as_str() {
             "dry-run" => {
                 let options = iqsim_runtime::DryRunOptions {
-                    profile: app.profile.clone(),
+                    profile: config.profile.clone(),
                     threads: Some(renderer.options.threads),
                     devices: Some(renderer.devices()),
                     ..Default::default()
@@ -240,7 +248,7 @@ async fn edit(
                     let limit = std::time::Duration::from_secs(1);
                     saved.data["estimate"] =
                         iqsim_runtime::prepare_run(&saved.file, renderer.options.clone(), true)
-                            .and_then(|run| run.estimate(app.profile.as_ref(), limit))
+                            .and_then(|run| run.estimate(config.profile.as_ref(), limit))
                             .map_or(Value::Null, |e| {
                                 json!(format!("Real time, {}:\n{}", e.basis(), e.text()))
                             });
@@ -277,8 +285,12 @@ async fn socket(
 }
 
 async fn shade(State(app): State<Shared>, Json(view): Json<relief::View>) -> Http<Vec<u8>> {
-    work(app, move |app| {
-        app.terrain.as_ref().ok_or("no terrain loaded")?.shade(view)
+    work(app, 1, move |app| {
+        app.config()
+            .terrain
+            .as_ref()
+            .ok_or("no terrain loaded")?
+            .shade(view)
     })
     .await
 }
@@ -294,17 +306,33 @@ async fn status(State(app): State<Shared>) -> Json<Value> {
 }
 
 async fn config(State(app): State<Shared>) -> Json<Value> {
-    Json(
-        json!({"reference":draft::reference(),"library":app.catalog,"renderers":app.renderers,
-        "terrain":app.terrain.as_ref().map(|t|t.center),
-        "gps":app.navigation.as_ref().map(|n|&n.starter),
-        "atmospheres":app.navigation.as_ref().map(|n|&n.atmospheres),"live":app.live.is_some(),
-        "positions":app.positions.as_ref().map(|p|p.addr.to_string())}),
-    )
+    Json(app.config().describe())
+}
+
+async fn configure(State(app): State<Shared>, Json(settings): Json<Settings>) -> Http<Json<Value>> {
+    // Take all work slots so no save or preparation can cross a settings change.
+    // Status and position reads remain available while opening files and devices.
+    work(app, JOBS, move |app| {
+        if app
+            .current
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|r| r.result.is_none())
+        {
+            return Err("Finish the active run before changing editor settings.".into());
+        }
+        let next = app.config().replace(settings)?;
+        let response = next.describe();
+        *app.config.lock().unwrap() = Arc::new(next);
+        Ok(Json(response))
+    })
+    .await
 }
 
 async fn fixes(State(app): State<Shared>, Path(after): Path<usize>) -> Http<Json<Value>> {
-    let positions = app.positions.as_ref();
+    let config = app.config();
+    let positions = config.positions.as_ref();
     Ok(Json(
         positions
             .ok_or((StatusCode::NOT_FOUND, "no --positions listener".into()))?
@@ -333,47 +361,13 @@ async fn local(State(host): State<String>, req: Request, next: Next) -> Response
     res
 }
 
-async fn listen(
-    args: crate::Args,
-    renderers: Vec<Renderer>,
-    profile: Option<iqsim_runtime::Profile>,
-) -> Result<()> {
-    let port = args.value("port").unwrap_or("8080").parse::<u16>()?;
-    let roots = crate::template_roots(
-        &args
-            .options
-            .iter()
-            .filter(|(k, _)| k == "library")
-            .filter_map(|(_, s)| s.clone())
-            .collect::<Vec<_>>(),
-    );
-    let out = PathBuf::from(args.value("out").unwrap_or("iqsim-editor"));
-    std::fs::create_dir_all(&out)?;
+async fn listen(port: &str, settings: Settings, options: RunOptions) -> Result<()> {
+    let port = port.parse::<u16>()?;
     let app = Arc::new(App {
-        renderers,
-        profile,
-        out: out.canonicalize()?,
+        config: Mutex::new(Arc::new(settings.open(options, None)?)),
         next: AtomicU64::new(1),
-        catalog: draft::catalog(&roots)?,
-        roots,
-        terrain: args
-            .value("terrain")
-            .map(relief::Relief::open)
-            .transpose()?,
-        navigation: args
-            .value("navigation")
-            .map(draft::Navigation::open)
-            .transpose()?,
-        live: args
-            .value("live-iq")
-            .map(draft::LiveIq::parse)
-            .transpose()?,
-        positions: match args.value("positions") {
-            Some(addr) => Some(positions::Positions::listen(addr).await?),
-            None => None,
-        },
         current: Mutex::new(None),
-        jobs: Arc::new(Semaphore::new(4)),
+        jobs: Arc::new(Semaphore::new(JOBS as usize)),
     });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let addr = listener.local_addr()?;
@@ -407,6 +401,15 @@ async fn listen(
             }),
         )
         .route(
+            "/tracks.mjs",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("tracks.mjs"),
+                )
+            }),
+        )
+        .route(
             "/scenario.schema.json",
             get(async || {
                 (
@@ -415,7 +418,7 @@ async fn listen(
                 )
             }),
         )
-        .route("/api/config", get(config))
+        .route("/api/config", get(config).post(configure))
         .route("/api/relief", post(shade))
         .route("/api/edit/{action}", post(edit))
         .route("/api/run", get(status))
@@ -435,14 +438,17 @@ async fn listen(
 
 pub(super) fn serve(args: &[OsString]) -> ExitCode {
     let mut remaining = args.to_vec();
-    let (options, choice) = match crate::take_run_options(&mut remaining, "serve") {
-        Ok(options) => options,
-        Err(code) => return code,
+    let threads = match crate::take_threads(&mut remaining) {
+        Ok(options) => options.threads,
+        Err(e) => return crate::usage_error(&format!("serve: {e}")),
     };
     let parsed = match crate::Args::parse(&remaining, &[]).and_then(|a| {
         a.check(
             &[
                 "port",
+                "backend",
+                "partition",
+                "finalize",
                 "library",
                 "out",
                 "terrain",
@@ -453,15 +459,24 @@ pub(super) fn serve(args: &[OsString]) -> ExitCode {
             ],
             0,
         )?;
+        for name in ["backend", "partition", "finalize"] {
+            if a.options.iter().filter(|(k, _)| k == name).count() > 1 {
+                return Err(format!("--{name} given twice"));
+            }
+        }
         Ok(a)
     }) {
         Ok(a) => a,
         Err(e) => return crate::usage_error(&e),
     };
-    let profile = match crate::read_profile(parsed.value("profile").map(OsString::from)) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("sim serve: {e}");
+    let settings = Settings::from_args(&parsed, threads);
+    let options = match settings.options(None) {
+        Ok(o) => o,
+        Err(crate::backend::Refusal::Usage(e)) => {
+            return crate::usage_error(&format!("serve: {e}"));
+        }
+        Err(crate::backend::Refusal::Unavailable(e)) => {
+            eprintln!("sim serve: error: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -470,7 +485,13 @@ pub(super) fn serve(args: &[OsString]) -> ExitCode {
         .enable_all()
         .build()
         .map_err(Into::into)
-        .and_then(|rt| rt.block_on(listen(parsed, renderers(&choice, options), profile)));
+        .and_then(|rt| {
+            rt.block_on(listen(
+                parsed.value("port").unwrap_or("8080"),
+                settings,
+                options,
+            ))
+        });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

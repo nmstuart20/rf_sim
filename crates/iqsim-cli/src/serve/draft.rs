@@ -1,6 +1,6 @@
 //! The editor changes scenario data. Only the server chooses paths and sinks.
 
-use super::{App, Result};
+use super::{Config, Result};
 use iqsim_core::{ReportedTime, TruthTime};
 use iqsim_geo::gnss::{BroadcastOrbit, GPS_EPOCH_UNIX_S, NavFile, Rinex, WEEK_S};
 use serde_json::{Value, json};
@@ -181,7 +181,11 @@ impl LiveIq {
     pub fn parse(text: &str) -> Result<Self> {
         text.strip_prefix("tcp://")
             .and_then(|s| s.rsplit_once(':'))
-            .filter(|(host, _)| !host.is_empty())
+            .filter(|(host, _)| {
+                !host.is_empty()
+                    && !host.contains(['/', '\\', '\0'])
+                    && !host.contains(char::is_whitespace)
+            })
             .and_then(|(host, port)| {
                 let port = port.parse().ok().filter(|p| *p > 0)?;
                 Some(Self {
@@ -384,7 +388,7 @@ fn check_fields(value: &Value) -> Result<()> {
         Value::String(s)
             if s.split('/').any(|part| part == "..") || s.starts_with('/') || s.contains('\\') =>
         {
-            return Err("paths are set by sim serve".into());
+            return Err("set paths in Editor settings".into());
         }
         _ => {}
     }
@@ -438,7 +442,7 @@ fn source(mut draft: Value, inputs: Inputs<'_>) -> Result<(String, Vec<Value>)> 
     if let Some(gnss) = draft.get_mut("gnss") {
         let path = inputs
             .navigation
-            .ok_or("GPS satellites need sim serve --navigation FILE")?;
+            .ok_or("Choose a navigation file in Editor settings to use GPS satellites.")?;
         gnss.as_object_mut()
             .ok_or("expected gnss settings")?
             .insert("navigation".into(), json!({"path":path}));
@@ -447,7 +451,7 @@ fn source(mut draft: Value, inputs: Inputs<'_>) -> Result<(String, Vec<Value>)> 
         Output::Record => Vec::new(),
         _ => inputs
             .live
-            .ok_or("live IQ needs sim serve --live-iq tcp://HOST:PORT")?
+            .ok_or("Set the Live IQ endpoint in Editor settings.")?
             .attach(&mut draft, output == Output::Both)?,
     };
     Ok((toml::to_string_pretty(&draft)?, live))
@@ -462,8 +466,8 @@ pub(super) struct Saved {
     pub live: Vec<Value>,
 }
 
-impl App {
-    pub(super) fn save(&self, draft: Value) -> Result<Saved> {
+impl Config {
+    pub(super) fn save(&self, draft: Value, next: &std::sync::atomic::AtomicU64) -> Result<Saved> {
         let realtime = draft["run_mode"] == "realtime";
         let (text, live) = source(
             draft,
@@ -482,7 +486,7 @@ impl App {
         loop {
             let id = format!(
                 "scenario-{:06}",
-                self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             );
             let dir = self.out.join(&id);
             match fs::create_dir(&dir) {
@@ -671,6 +675,8 @@ mod tests {
             "127.0.0.1:5600",
             "tcp://:5600",
             "tcp://a:0",
+            "tcp://bad host:5600",
+            "tcp://a/path:31",
             "ipc:///x",
             "tcp://a",
         ] {

@@ -31,7 +31,7 @@ Commands:
   serve [--port <PORT>] [--out <DIR>]    Offline map editor on 127.0.0.1 (port 8080)
     [--terrain <DIR>] [--library <DIR>]  Local elevation tiles and starter library
     [--backend <B>] [--threads <N>]      Auto offers usable GPUs and CPU in the browser
-    [--partition <P>] [--finalize <F>]   Explicit devices pin the server to that list
+    [--partition <P>] [--finalize <F>]   Serve options except port are editable in the browser
     [--profile <FILE>]                   Machine profile for the real-time estimate
     [--navigation <FILE>]                Offer GPS satellites from a RINEX navigation file
     [--live-iq tcp://<HOST:PORT>]        Offer live raw IQ: ZMQ PUB, one port per channel

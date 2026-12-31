@@ -24,6 +24,8 @@ cargo test            # tests only
 
 The [offline scenario editor](docs/quickstart.md#offline-map-editor) opens with the Mode A/C reference scenario. From a checkout, run `cargo run --locked -p iqsim-cli -- serve` and open the printed address. For [GPU rendering](docs/quickstart.md#gpu-rendering-in-the-editor), use `cargo run --release --locked -p iqsim-cli --features cuda -- serve` or the installed `sim-cuda serve`.
 
+Choose **GPS** to load the example navigation file and optionally set up [live IQ and position reports](docs/quickstart.md#live-positions-on-the-map). **Editor settings** lets you change all `serve` options except the web port between runs. Command-line values set the initial configuration.
+
 ```sh
 cargo install --path crates/iqsim-cli       # puts `sim` on PATH
 

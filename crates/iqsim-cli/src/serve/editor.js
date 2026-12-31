@@ -1,5 +1,6 @@
 // Scenario data stays in authored form. The server expands library items at lint time.
 import {mountsFor, assignments, editMounts, applyMounts} from './mounts.mjs';
+import {CONFIDENCE, METERS_PER_DEGREE, trackTargets, trackScale, hitTrack} from './tracks.mjs';
 
 const $ = id => document.getElementById(id);
 function el(parent, tag, text = '', cls = '') {
@@ -65,10 +66,12 @@ const colors = {rx:'#65efbc', ssr:'#ffbc6e', air:'#74cfff', site:'#b5cddc'};
 // Positions that a receiver reports to the server, by track. Display only.
 const tracks = new Map();
 const trackColors = ['#ff8fd0','#ffe066','#c9a7ff','#ff9f80'];
-let nextFix = 0;
-async function pollFixes() {
+let nextFix = 0, listener = 0;
+async function pollFixes(id) {
+  if (id!==listener) return;
   try {
     const page = await api('/api/positions/'+nextFix);
+    if (id!==listener) return;
     let changed = page.fixes.length > 0;
     // Fixes before `first` are gone: a new run began, or the server's list is full.
     for (const [name,track] of tracks) {
@@ -85,26 +88,50 @@ async function pollFixes() {
       tracks.get(fix.track).fixes.push({...fix,n:page.from+i});
     });
     nextFix = page.next;
-    const followed = tracks.get(follow)?.fixes.at(-1);
-    if (changed && followed) { [lat,lon]=[followed.lat,followed.lon]; view(); }
-    else if (changed) draw();
+    if (changed) redrawTracks();
     showFixes(page);
-  } catch(e) { $('fixes').textContent = 'Positions: '+e.message }
-  setTimeout(pollFixes,500);
+  } catch(e) { if (id===listener) $('fixes').textContent = 'Positions: '+e.message }
+  setTimeout(pollFixes,500,id);
 }
-// 95 % of two-dimensional normal errors lie within this many standard deviations.
-const CONFIDENCE = Math.sqrt(-2*Math.log(.05));
-const METERS_PER_DEGREE = 111320;
-// The track that the map keeps in the middle, until the user pans or fits.
-let follow;
-function followTrack(name) {
-  const f=tracks.get(name)?.fixes.at(-1);
-  if (!f) return;
-  follow=name;
-  // Show the ellipse at a readable size.
-  if (f.ellipse) scale=70/(f.ellipse.major_m*CONFIDENCE)*METERS_PER_DEGREE;
-  [lat,lon]=[f.lat,f.lon];
+// Keep the menu stable while points update, including while the menu is open.
+const trackMenu=$('track');
+let targetKeys=[];
+function refreshTargets() {
+  const targets=trackTargets(draft.platforms,flown,tracks);
+  const keys=[...targets.keys()];
+  if (keys.length!==targetKeys.length || keys.some((k,i)=>k!==targetKeys[i])) {
+    const previous=trackMenu.value;
+    const platforms=document.createElement('optgroup'), reports=document.createElement('optgroup');
+    platforms.label='Platforms';
+    reports.label='Receiver tracks';
+    for (const key of keys) {
+      const group=key.startsWith('platform:')?platforms:reports;
+      group.append(new Option(key.slice(key.indexOf(':')+1),key));
+    }
+    trackMenu.replaceChildren(new Option('Zoom to track',''));
+    for (const group of [platforms,reports]) if (group.children.length) trackMenu.append(group);
+    trackMenu.value=targets.has(previous)?previous:'';
+    targetKeys=keys;
+  }
+  trackMenu.disabled=!keys.length;
+  return targets;
+}
+function followTrack(key) {
+  const p=refreshTargets().get(key);
+  if (!p) return;
+  trackMenu.value=key;
+  tool('select');
+  scale=trackScale(p,w,h);
+  [lat,lon]=[p.lat,p.lon];
   view();
+}
+trackMenu.onchange=()=>followTrack(trackMenu.value);
+function redrawTracks() {
+  const targets=refreshTargets(), p=targets.get(trackMenu.value);
+  if (p && (lat!==p.lat || lon!==p.lon)) {
+    [lat,lon]=[p.lat,p.lon];
+    view();
+  } else draw();
 }
 function showFixes({rejected,error}) {
   const box=$('fixes');
@@ -115,7 +142,7 @@ function showFixes({rejected,error}) {
     el(line,'i').style.background=color;
     line.title='Follow this track on the map';
     // Not onclick: the list is redrawn twice a second, also between press and release.
-    line.onpointerdown=()=>followTrack(name);
+    line.onpointerdown=()=>followTrack('report:'+name);
     const size=f.ellipse && [f.ellipse.major_m,f.ellipse.minor_m].map(m=>(2*m*CONFIDENCE).toFixed(1)).join(' × ')+' m';
     line.append([name,f.lat.toFixed(6)+'°, '+f.lon.toFixed(6)+'°',
       f.alt_m==null?null:f.alt_m.toFixed(1)+' m HAE',size&&'95 % ellipse '+size,f.time,fixes.length+' fixes'].filter(Boolean).join(' · '));
@@ -163,7 +190,7 @@ function movePlatforms(run) {
     const path=flown.get(name), last=path.at(-1);
     if (last?.lat!==p.lat || last?.lon!==p.lon) path.push(p);
   }
-  if (flown.size) draw();
+  if (flown.size) redrawTracks();
 }
 function drawPlatforms() {
   for (const [name,path] of flown) {
@@ -229,7 +256,7 @@ function drawTracks() {
   }
 }
 function fit() {
-  follow = null;
+  trackMenu.value='';
   const pts = [...draft.platforms.flatMap(positions),...[...flown.values()].flat(),...[...tracks.values()].flatMap(t => t.fixes)];
   if (pts.length) {
     // Not Math.min(...list): a long track has more points than a call has arguments.
@@ -249,10 +276,10 @@ function view() {
   lat = clamp(lat,-90+h/2/scale,90-h/2/scale);
   relief = null;
   draw();
-  if (!config.terrain || !w || !h) return;
-  $('layer').textContent='Loading hillshade…';
   const id = ++generation;
   clearTimeout(debounce);
+  if (!config.terrain || !w || !h) return;
+  $('layer').textContent='Loading hillshade…';
   debounce = setTimeout(async () => {
     const dx=w/2/scale/aspect(), dy=h/2/scale;
     const width=Math.min(w,800), height=Math.min(h,650);
@@ -343,7 +370,17 @@ function tool(next) {
     route:'Click to add waypoints · Esc finishes',select:'Drag to pan or move a point · Scroll to zoom'}[mode];
 }
 $('fit').onclick=fit;
-$('terrain').onclick=() => { follow=null; [lat,lon]=config.terrain; scale=h; view(); };
+$('resetMap').onclick=()=>{
+  tool('select');
+  // Keep the position cursor. Only new fixes should reappear on this page.
+  tracks.clear();
+  flown.clear();
+  if (config.positions) showFixes({});
+  $('coords').textContent='';
+  refreshTargets();
+  fit();
+};
+$('terrain').onclick=() => { trackMenu.value=''; [lat,lon]=config.terrain; scale=h; view(); };
 $('plus').onclick=() => {scale*=1.5; view()};
 $('minus').onclick=() => {scale/=1.5; view()};
 $('add').onclick=() => tool(mode==='place'?'select':'place');
@@ -367,6 +404,9 @@ canvas.onpointerdown=e => {
     update();
     return;
   }
+  const hit=hitTrack(flown,tracks,xy,x,y);
+  if (hit) { followTrack(hit); return; }
+  trackMenu.value='';
   for (const p of draft.platforms) {
     for (const pos of positions(p)) {
       const [a,b]=xy(pos);
@@ -375,7 +415,6 @@ canvas.onpointerdown=e => {
       }
     }
   }
-  follow=null;
   drag={lat,lon,x,y};
 };
 canvas.onpointermove=e => {
@@ -425,6 +464,7 @@ function field(parent,label,obj,key,options={}) {
   return input;
 }
 function changed() {
+  refreshTargets();
   $('title').textContent=draft.metadata.name;
   try {
     localStorage.setItem('iqsim.draft.v1',JSON.stringify(draft));
@@ -649,10 +689,11 @@ function load(value) {
   fit();
 }
 $('reference').onclick=()=>load(config.reference);
-$('gps').onclick=()=>{
+$('gps').onclick=()=>config.gps?startGpsDraft():openSettings(true);
+function startGpsDraft() {
   load(config.gps);
   if (config.live) setOutput('live');
-};
+}
 // Live samples follow the wall clock.
 function setOutput(value) {
   $('output').value=value;
@@ -670,7 +711,7 @@ $('new').onclick=()=>load({...config.reference,metadata:{name:'untitled'},platfo
 
 // Only v1 commands reach the scheduler. Reloads recover the original session and ack.
 const session = sessionStorage.iqsimSession ??= crypto.randomUUID();
-let active, socket, sequence=0, latest, busy=false;
+let active, socket, sequence=0, busy=false;
 const envelope=(msg_type,payload)=>({schema_version:1,client_session_id:session,
   id:crypto.randomUUID(),msg_type,payload});
 const showSnapshot=s=>{ if ($('snapshot').open) $('json').textContent=JSON.stringify(s,null,2) };
@@ -696,7 +737,9 @@ function metrics(s) {
     if (names.includes(previous)) target.value=previous;
   }
   $('resume').hidden=s.state!=='waiting';
-  $('stop').disabled=s.state!=='running';
+  active.phase=s.state;
+  if (s.state==='draining') active.stopped=true;
+  stopButton();
   $('enable').disabled=$('disable').disabled=!names.length||s.state!=='running';
 }
 async function request(run,env) {
@@ -706,6 +749,7 @@ async function request(run,env) {
   return reply.payload;
 }
 function showAck(a) {
+  if (a && !a.rejection && Object.keys(a.final_output??{}).length) active.stopped=true;
   if (a) $('ack').textContent=(a.rejection??'Accepted')+' · ingress '+a.ingress+' · effective '+a.effective_ps+' ps';
 }
 async function sync(run) {
@@ -719,17 +763,32 @@ async function sync(run) {
 }
 async function command(kind,target) {
   const run=active;
+  if (kind==='stop') {
+    if ($('stop').disabled || run.done) return;
+    run.stopping=true;
+    stopButton();
+    tab('live');
+    $('ack').textContent='Stop requested. Delivering committed samples…';
+  }
   const env=envelope('command',{requested_ps:0,action:{kind,target}});
   sessionStorage[run.id]=env.id;
   try {
     const ack=await request(run,env);
-    if (active===run) showAck(ack);
+    if (active!==run) return;
+    showAck(ack);
+    if (!ack.rejection && kind==='start') run.phase='running';
+    if (!ack.rejection && kind==='stop') run.stopped=true;
   } catch (e) {
+    if (active!==run) return;
     $('ack').textContent=e.message;
     try { await sync(run); } catch { /* retain the original failure */ }
+  } finally {
+    if (kind==='stop') run.stopping=false;
+    if (active===run) stopButton();
   }
 }
 function connect(run) {
+  let latest;
   const ws=new WebSocket('ws://'+location.host+'/api/runs/'+run.id+'/ws');
   socket=ws;
   ws.onopen=()=>sync(run).catch(e=>{$('ack').textContent=e.message});
@@ -742,7 +801,7 @@ function connect(run) {
     // Snapshots come 40 times a second. Showing each would take processor time from the
     // run, which often shares the machine.
     if (!latest) setTimeout(()=>{
-      if (active===run && latest.sequence>=sequence) metrics(latest);
+      if (active===run && !run.done && socket===ws && latest.sequence>=sequence) metrics(latest);
       latest=null;
     },250);
     latest=payload;
@@ -751,13 +810,25 @@ function connect(run) {
     if (active===run && !run.done && socket===ws) connect(run);
   },500);
 }
+function stopButton() {
+  const running=active && !active.done;
+  $('start').hidden=Boolean(running);
+  const stop=$('stop');
+  stop.hidden=!running;
+  const pending=active?.stopping||active?.stopped;
+  stop.disabled=!running || active.phase!=='running' || Boolean(pending);
+  stop.textContent=pending?'Stopping…':'■ Stop run';
+}
 function buttons() {
+  stopButton();
   $('dry').disabled=$('save').disabled=busy;
-  $('start').disabled=$('backend').disabled=busy||Boolean(active&&!active.done);
+  $('configure').disabled=$('start').disabled=$('backend').disabled=busy||Boolean(active&&!active.done);
+  $('gps').disabled=busy||(!config.gps && $('configure').disabled);
 }
 async function watch(run,start) {
   active=run;
   flown.clear();
+  refreshTargets();
   movePlatforms(run);
   socket?.close();
   sequence=0;
@@ -766,8 +837,9 @@ async function watch(run,start) {
   $('state').textContent='Preparing';
   $('ack').textContent='';
   $('path').textContent=run.id;
-  $('backend').value=run.renderer;
-  $('renderInfo').textContent='Selected backend · '+$('backend').selectedOptions[0].textContent;
+  const renderer=config.renderers.find(r=>r.id===run.renderer);
+  if (!run.done && renderer) $('backend').value=run.renderer;
+  $('renderInfo').textContent='Selected backend · '+(renderer?.label??run.renderer);
   $('liveInfo').textContent=(run.live??[]).map(l=>l.stream+' · live IQ on '+l.endpoint+' (ZMQ SUB, int16 I/Q)').join(' · ');
   $('commands').hidden=run.done;
   $('enable').disabled=$('disable').disabled=$('stop').disabled=true;
@@ -791,7 +863,7 @@ async function watch(run,start) {
   socket?.close();
   $('commands').hidden=true;
   try { await sync(run); } catch(e) { $('ack').textContent=e.message }
-  $('state').textContent=run.error?'Failed':'Finished';
+  $('state').textContent=run.error?'Failed':run.stopped?'Stopped':'Finished';
   $('path').textContent=run.error??run.manifest;
   if (run.backend) {
     const {name,assignments,fallback}=run.backend;
@@ -805,7 +877,7 @@ async function edit(action) {
   buttons();
   if (!active||active.done) $('state').textContent='Checking';
   try {
-    const payload={...draft};
+    const payload={...draft,settings_revision:config.settings.revision};
     if (config.live) payload.output=$('output').value;
     if (action!=='save') payload.backend=$('backend').value;
     const data=await api('/api/edit/'+action,post(payload));
@@ -834,6 +906,116 @@ $('resume').onclick=()=>command('start');
 $('stop').onclick=()=>command('stop');
 for (const id of ['enable','disable']) $(id).onclick=()=>command(id,$('target').value);
 
+// Editor settings belong to this server process. Keep the draft and viewport when
+// changing them, unless the operator explicitly asks to load the GPS starter.
+const dialog=$('editorSettings'), form=$('editorForm');
+let loadGps=false;
+function openSettings(gps=false) {
+  loadGps=gps;
+  $('applySettings').textContent=gps?'Apply & load GPS':'Apply settings';
+  $('settingsError').textContent='';
+  $('exampleNav').hidden=!config.example_navigation;
+  for (const [name,value] of Object.entries(config.settings)) {
+    if (name!=='revision') form.elements[name].value=Array.isArray(value)?value.join('\n'):value??'';
+  }
+  const nav=form.elements.navigation;
+  nav.required=gps;
+  if (gps && !nav.value) nav.value=config.example_navigation??'';
+  nav.oninput=()=>{
+    const changing=draft.gnss && (nav.value.trim()||null)!==config.settings.navigation;
+    $('gpsNotice').textContent=gps?'Loading GPS replaces the current draft. Live IQ is selected if configured.':
+      !changing?'':nav.value.trim()?'Changing navigation updates the GPS epoch, UTC offset and atmosphere preset.':
+      'Clearing navigation turns off satellites and atmosphere in this draft.';
+  };
+  nav.oninput();
+  dialog.showModal();
+  dialog.scrollTop=0;
+}
+$('configure').onclick=()=>openSettings();
+$('editorCancel').onclick=()=>dialog.close();
+$('exampleNav').onclick=()=>{
+  form.elements.navigation.value=config.example_navigation;
+  form.elements.navigation.oninput();
+};
+$('localPorts').onclick=()=>{
+  form.elements.live_iq.value='tcp://127.0.0.1:5600';
+  form.elements.positions.value='127.0.0.1:1234';
+};
+
+function refreshConfig(previous) {
+  const backend=$('backend'), selected=backend.value;
+  backend.replaceChildren();
+  for (const {id,label} of config.renderers) backend.add(new Option(label,id));
+  if (config.renderers.some(r=>r.id===selected) && previous?.settings.backend===config.settings.backend)
+    backend.value=selected;
+  backend.onchange=()=>{backend.title=backend.selectedOptions[0].textContent};
+  backend.onchange();
+  const ids=new Set(['auto','cpu',...config.renderers.map(r=>r.id)]);
+  $('devices').replaceChildren(...Array.from(ids,id=>new Option(id,id)));
+  $('layer').textContent=config.terrain?'Local hillshade':'Smooth Earth · no DTED';
+  $('terrain').hidden=!config.terrain;
+  $('outputBox').hidden=!config.live;
+  if (previous?.live && !config.live) setOutput('record');
+  if (previous?.positions!==config.positions) {
+    ++listener;
+    tracks.clear();
+    refreshTargets();
+    nextFix=0;
+    $('fixes').replaceChildren();
+    $('fixes').hidden=!config.positions;
+    if (config.positions) pollFixes(listener);
+  }
+}
+
+function updateNavigation(previous) {
+  if (!draft.gnss || previous.settings.navigation===config.settings.navigation) return;
+  if (!config.gps) {
+    delete draft.gnss;
+    delete draft.atmosphere;
+    return;
+  }
+  draft.epoch=config.gps.epoch;
+  delete draft.gnss.gps_utc_offset;
+  if (config.gps.gnss.gps_utc_offset!==undefined) draft.gnss.gps_utc_offset=config.gps.gnss.gps_utc_offset;
+  const preset=Object.keys(previous.atmospheres??{}).find(name=>
+    JSON.stringify(previous.atmospheres[name])===JSON.stringify(draft.atmosphere));
+  if (preset) draft.atmosphere=structuredClone(config.atmospheres?.[preset]);
+}
+
+dialog.oncancel=e=>{ if (busy) e.preventDefault(); };
+form.onsubmit=async e=>{
+  e.preventDefault();
+  if (busy) return;
+  const values={revision:config.settings.revision};
+  for (const [name,value] of new FormData(form)) values[name]=value.trim()||null;
+  values.library=(values.library??'').split('\n').map(s=>s.trim()).filter(Boolean);
+  values.threads=Number(values.threads);
+  busy=true;
+  buttons();
+  for (const control of form.elements) control.disabled=true;
+  $('settingsError').textContent='';
+  try {
+    const previous=config;
+    config=await api('/api/config',post(values));
+    refreshConfig(previous);
+    if (loadGps) startGpsDraft();
+    else {
+      updateNavigation(previous);
+      settings();
+      update();
+      view();
+    }
+    dialog.close();
+  } catch(e) {
+    $('settingsError').textContent=e.message;
+    dialog.scrollTop=0;
+  } finally {
+    for (const control of form.elements) control.disabled=false;
+    busy=false;
+    buttons();
+  }
+};
+
 function resize() {
   w=canvas.clientWidth; h=canvas.clientHeight;
   const ratio=devicePixelRatio;
@@ -843,25 +1025,16 @@ function resize() {
 async function init() {
   config=await api('/api/config');
   defs=(await api('/scenario.schema.json')).$defs;
-  for (const {id,label} of config.renderers) $('backend').add(new Option(label,id));
-  $('backend').onchange=()=>{ $('backend').title=$('backend').selectedOptions[0].textContent };
-  $('backend').onchange();
-  $('layer').textContent=config.terrain?'Local hillshade':'Smooth Earth · no DTED';
-  $('terrain').hidden=!config.terrain;
   resize();
   let previous;
   try { previous=JSON.parse(localStorage.getItem('iqsim.draft.v1')); } catch { /* no saved draft */ }
   load(previous??config.reference);
-  $('gps').hidden=!config.gps;
-  $('outputBox').hidden=!config.live;
+  refreshConfig();
+  buttons();
   if (config.live) {
     let output;
     try { output=localStorage.getItem('iqsim.output.v1'); } catch { /* no saved choice */ }
     setOutput(['live','both'].includes(output)?output:'record');
-  }
-  if (config.positions) {
-    $('fixes').hidden=false;
-    pollFixes();
   }
   new ResizeObserver(()=>{resize();view()}).observe(canvas);
   tab('live');

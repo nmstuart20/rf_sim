@@ -11,12 +11,14 @@
 <header>
   <strong><svg width="34" height="30" viewBox="0 0 34 30" aria-hidden="true"><path d="M1 15h5l3-8 5 18 5-23 5 19 3-6h6" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/></svg>iqsim</strong>
   <span id="title">Scenario editor</span>
+  <button id="configure" disabled>Editor settings</button>
   <button id="save">Save TOML</button><button id="dry">Dry run</button><button class="primary" id="start">▶ Start run</button>
+  <button id="stop" hidden disabled title="Stop after delivering committed samples">■ Stop run</button>
 </header>
 <main>
   <aside>
     <div class="section">
-      <div class="row"><h2>Scenario</h2><button id="reference">Mode A/C</button><button id="gps" hidden>GPS</button><button id="new">New</button></div>
+      <div class="row"><h2>Scenario</h2><button id="reference">Mode A/C</button><button id="gps" disabled>GPS</button><button id="new">New</button></div>
       <label>Render backend<select id="backend"></select></label>
       <label id="outputBox" hidden>IQ output<select id="output"><option value="record">Recording</option><option value="live">Live</option><option value="both">Live and recording</option></select></label>
       <details><summary>Run settings</summary><div id="settings"></div></details>
@@ -30,7 +32,13 @@
   <section id="workspace">
     <div id="map">
       <canvas aria-label="Geographic map. Select a platform or drag to move it."></canvas>
-      <div id="tools"><button id="fit">Fit all</button><button id="terrain" hidden>Terrain</button><button id="plus" aria-label="Zoom in">＋</button><button id="minus" aria-label="Zoom out">−</button></div>
+      <div id="tools">
+        <select id="track" aria-label="Zoom to track" title="Zoom to a platform or reported track and follow it"><option value="">Zoom to track</option></select>
+        <button id="fit">Fit all</button>
+        <button id="resetMap" title="Clear displayed tracks and return to the scenario view">Reset map</button>
+        <button id="terrain" hidden>Terrain</button>
+        <button id="plus" aria-label="Zoom in">＋</button><button id="minus" aria-label="Zoom out">−</button>
+      </div>
       <span id="layer"></span>
       <div id="hint"></div>
       <div id="coords"></div>
@@ -52,7 +60,7 @@
           <div id="commands" hidden>
             <select id="target" aria-label="Emitter"></select>
             <button id="enable">Enable</button><button id="disable">Disable</button>
-            <button id="resume" hidden>Start prepared run</button><button id="stop">Stop</button>
+            <button id="resume" hidden>Start prepared run</button>
           </div>
           <p id="ack"></p><p id="path"></p>
           <details id="snapshot" hidden><summary>Full operator snapshot</summary><pre id="json"></pre></details>
@@ -63,6 +71,53 @@
     </section>
   </section>
 </main>
+<dialog id="editorSettings" aria-labelledby="editorHeading">
+  <form id="editorForm" autocomplete="off">
+    <div class="row mountBar">
+      <h2 id="editorHeading">Editor settings</h2>
+      <button type="button" id="editorCancel">Cancel</button>
+      <button class="primary" id="applySettings">Apply settings</button>
+    </div>
+    <div class="settingsBody">
+      <p id="settingsError" role="alert"></p>
+      <p>Changes apply to all tabs until the server stops. Use paths on the server, absolute or relative to its working directory.</p>
+      <fieldset>
+        <legend>GPS and live connections</legend>
+        <div class="row">
+          <button type="button" id="exampleNav">Use example RINEX</button>
+          <button type="button" id="localPorts">Use GNSS-SDR ports</button>
+        </div>
+        <label>RINEX navigation file<input name="navigation" placeholder="Optional · enables GPS satellites"></label>
+        <div class="row">
+          <label>Live IQ · first ZMQ endpoint<input name="live_iq" placeholder="tcp://127.0.0.1:5600"></label>
+          <label>Position reports · UDP listener<input name="positions" placeholder="127.0.0.1:1234"></label>
+        </div>
+        <p>Leave connections blank to disable them. Use loopback for local receivers. Other interfaces can expose IQ or accept reports from the network.</p>
+        <p id="gpsNotice"></p>
+      </fieldset>
+      <fieldset>
+        <legend>Files and terrain</legend>
+        <label>Output directory<input name="out" required></label>
+        <label>Terrain directory<input name="terrain" placeholder="Smooth Earth"></label>
+        <label>Extra library directories · one per line, first match wins<textarea name="library" rows="2" placeholder="Use the default search paths"></textarea></label>
+      </fieldset>
+      <fieldset>
+        <legend>Rendering</legend>
+        <div class="row">
+          <label>Devices<input name="backend" list="devices" required></label>
+          <datalist id="devices"></datalist>
+          <label>Worker threads<input type="number" name="threads" required min="1" max="256"></label>
+        </div>
+        <p>Use auto for per-run choices, cpu, or a device list such as cuda:0,cuda:1 on a CUDA build.</p>
+        <div class="row">
+          <label>Partitioning<select name="partition"><option value="auto">Automatic</option><option value="channels">Whole channels</option><option value="split">Split channels</option></select></label>
+          <label>Finalization<select name="finalize"><option value="owner">Owning device</option><option value="host">Host</option></select></label>
+        </div>
+        <label>Machine profile<input name="profile" placeholder="Optional · JSON from sim bench"></label>
+      </fieldset>
+    </div>
+  </form>
+</dialog>
 <dialog id="mountEditor" aria-labelledby="mountTitle">
   <form id="mountForm">
     <div class="row mountBar">

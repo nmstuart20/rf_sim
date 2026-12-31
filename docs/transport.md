@@ -215,25 +215,28 @@ Keep `run/events.jsonl` beside `run/manifest.json`. Replay with `sim replay capt
 
 ## Browser control
 
-`sim serve` provides [the offline editor](quickstart.md#offline-map-editor) on IPv4 loopback. Use the printed host and port. The server rejects foreign browser origins, requires an exact origin for WebSocket upgrades and accepts POST bodies as `application/json`. There is no authentication between users of the local machine.
+`sim serve` provides [the offline editor](quickstart.md#offline-map-editor) on IPv4 loopback. Use the printed host and port. The server rejects foreign browser origins, requires an exact origin for WebSocket upgrades and accepts POST bodies as `application/json`. There is no authentication between users of the local machine. Anyone with access can configure server paths, devices and network binds. Use a trusted machine.
 
 | Request | Result |
 | --- | --- |
-| GET `/api/config` | `gps` starter draft (with `--navigation`), whether `live` IQ is offered, the UDP address of `positions`. Editable reference draft, platform templates with mounts, emitter defaults and airframe geometry, antenna patterns, emitter presets and receiver profiles, optional map center and ordered `renderers` with `id` and `label`. First is the default. |
+| GET `/api/config` | Current `settings`, optional `example_navigation` path, `gps` starter draft (with navigation configured), whether `live` IQ is offered, the UDP address of `positions`. Editable reference draft, platform templates with mounts, emitter defaults and airframe geometry, antenna patterns, emitter presets and receiver profiles, optional map center and ordered `renderers` with `id` and `label`. First is the default. |
+| POST `/api/config` | Send the edited `settings` object with its current `revision` between runs. Returns the updated GET response. A failed update keeps the old configuration. |
 | POST `/api/relief` | Send south, north, west, east in degrees and width, height in pixels (1–900). Receive one shade byte per pixel, north row first. Zero marks gaps. |
-| POST `/api/edit/save` | Send the draft from config with edits, up to 1 MiB. With `--live-iq`, an optional top-level `output` of `record` (default), `live` or `both`, here and in the next two requests. Get revision id, file path, validated TOML and warnings. |
+| POST `/api/edit/save` | Send the draft from config with edits, up to 1 MiB. With live IQ configured, an optional top-level `output` of `record` (default), `live` or `both`, here and in the next two requests. Get revision id, file path, validated TOML and warnings. |
 | POST `/api/edit/dry-run` | Save the draft and return the CLI text report and its failure flag. |
 | POST `/api/edit/prepare` | Save the draft and prepare a controlled run. Optional top-level `backend` selects one advertised renderer id for this run only. The response includes `renderer`, the run id and `live`, a list of `stream` and `endpoint`. Send Start to that id. |
 | GET `/api/run` | Null before preparation. Otherwise the current id, selected `renderer`, `live` endpoints, completion flag and `platforms`: latitude, longitude, height above the ellipsoid and course of each platform at the end of the last delivered block, refreshed every 200 ms, without the `[gnss]` satellites. This is operator truth. Success adds the manifest path and its `backend` record with device assignments or fallback. Failure adds `error`. |
 | POST `/api/runs/{id}/control` | One v1 request and one reply |
 | WS `/api/runs/{id}/ws` | Bidirectional v1 text frames with interleaved best-effort operator telemetry |
-| GET `/api/positions/{after}` | With `--positions`: up to 5,000 received fixes from number `after` on, with the number of the oldest one kept (`first`), of the first one sent (`from`) and of the `next` one to ask for, and the count of `rejected` reports with the last `error` |
+| GET `/api/positions/{after}` | With position input configured, up to 5,000 received fixes from number `after` on, with the number of the oldest one kept (`first`), of the first one sent (`from`) and of the `next` one to ask for, and the count of `rejected` reports with the last `error` |
+
+Settings include `out`, ordered extra `library` directories, `terrain`, `navigation`, `live_iq`, `positions`, `profile`, `threads`, `backend`, `partition` and `finalize`. Use the corresponding CLI formats, JSON numbers for threads and revision, and null for disabled optional inputs. With UDP port zero the reply gives the actual bound port. The editor includes the current `settings_revision` in save, dry-run and prepare requests. This optional field guards against changes in another tab. Reload on a stale revision error.
 
 Both transports accept the [same commands and status queries](#operator-control) up to 65,536 bytes. Keep the session and request id when retrying. A reply timeout (30 seconds) can leave the outcome unknown. Query status with that command id. WebSocket writes time out after two seconds. Reconnect and use status on a gap. The latest run's final snapshot and acknowledgements remain available over HTTP until the next run or server exit. Operator data is privileged. Raw spectrum previews on the separate native PUB endpoint are best effort.
 
 ### Position reports
 
-`sim serve --positions ADDRESS:PORT` receives positions over UDP and shows them on the map. A datagram holds one of two forms.
+The **Position reports** setting or `sim serve --positions ADDRESS:PORT` enables UDP position reports on the map. A datagram holds one of two forms.
 
 **JSON**, one object or several one after the other:
 

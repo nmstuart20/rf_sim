@@ -13,19 +13,29 @@ sim --version          # sim 0.1.0
 Start the editor and open the printed address in a local browser.
 
 ```sh
-sim serve --out ~/iqsim/editor
+sim serve
 ```
 
-The default address is `http://127.0.0.1:8080/`. Use `--port 0` for an available port. Over SSH, forward the same port on both ends, for example `ssh -L 8080:127.0.0.1:8080 host`, and open the numeric address above. Use a trusted host. Local users can control the run.
+The default address is `http://127.0.0.1:8080/`. Use `--port 0` for an available port. Over SSH, forward the same port on both ends, for example `ssh -L 8080:127.0.0.1:8080 host`, and open the numeric address above. Use a trusted host. Local users can choose server files, set network listeners and control the run.
+
+Open **Editor settings** to change the output directory, libraries, terrain, GPS navigation, live connections, machine profile or rendering options. Command-line options fill in the form. Only `--port` requires a restart. Use absolute paths on the server or paths relative to the directory where you started it. The form does not expand `~`. The default output directory is `iqsim-editor`.
+
+Choose **Apply settings** between runs. Changes last until the server stops. Reload other open tabs to pick them up. Applying keeps the current draft. Clearing the navigation file turns off its satellites and atmosphere. Replacing it updates the GPS epoch, UTC offset and atmosphere preset. Saved revisions keep their original paths, so retain those input files for replay.
 
 1. Choose **Mode A/C** for the reference scenario. The eight platforms include three aircraft, four SSRs and the receiver. Choose **Fit all** after moving the map. Select an aircraft to edit its position, maneuver sequence or transponder. **Run settings** includes duration, seed and pacing.
 2. Choose **Save TOML** to lint and save a revision. **Report** shows the path and diagnostics. **TOML** shows the saved source. The three reference transponders intentionally use isotropic antennas at the platform origins. Their warnings are expected.
 3. Choose **Dry run**. Expand the panel with ↕ to inspect the link and budget tables. Choose a **Render backend** and **Start run** to record the current draft. Each action saves a fresh revision. The default 1.2 s scenario records about 96 MB of IQ. Real-time pacing requires sufficient host capacity.
-4. Watch **Operator telemetry** for commit time, command delay, delivered blocks, per-channel render progress and underruns. Expand the snapshot for entity values and links. **Stop** drains committed output. Wait for **Finished** and the manifest path before replay. For example, after the three actions above in a fresh directory, run `sim replay ~/iqsim/editor/scenario-000003/output/run/manifest.json`.
+4. Watch **Operator telemetry** for commit time, command delay, delivered blocks, per-channel render progress and underruns. Expand the snapshot for entity values and links. While running, **Stop run** replaces **Start run** in the header on every tab. It finishes delivering committed samples and saves the partial run. Wait for **Stopped** (or **Finished** for a complete run) and the manifest path before replay. For example, after the three actions above in a fresh directory, run `sim replay iqsim-editor/scenario-000003/output/run/manifest.json`.
+
+Use the map toolbar to inspect a run.
+
+- **Zoom to track** lists platforms and receiver tracks separately. Choose a name to center and follow its latest position. You can also click the moving arrow, latest fix or a track in **Operator telemetry**. Zoom in or out while following. Pan to release the target.
+- **Fit all** shows the draft, flight paths and reported positions together.
+- **Reset map** ends following and placement, clears the trails and fixes displayed in this tab and frames the draft again. It preserves your scenario, settings and run. New positions continue to appear. Reloading can restore reports retained by the server.
 
 To build a variant from scratch, choose **New**, then **Place** and click the map. Set a receiver profile such as `dual_1030_1090` on one platform. Place another and choose the emitter preset `ssr_terminal` to attach an SSR and its site template. Place an aircraft, set its altitude to `FL120`, and choose `generic_transport` for a built-in transponder. Select **route** under **Motion**, click waypoints and choose **Finish**. Drag markers to reposition them or expand a waypoint to edit its altitude. The map connects authored waypoints with straight lines. Dry run evaluates the actual flight.
 
-For hillshade, supply a local DTED directory at launch. **Terrain** centers the view on the first tile. The same directory becomes the saved scenario's terrain source. Without tiles the display uses a coordinate grid and the simulation uses smooth Earth.
+For hillshade, enter a local DTED directory in **Editor settings** or supply one at launch. **Terrain** centers the view on the first tile. The same directory becomes the saved scenario's terrain source. Without tiles the display uses a coordinate grid and the simulation uses smooth Earth.
 
 ```sh
 sim serve --terrain /data/dted --library ~/iqsim/library --out ~/iqsim/editor
@@ -35,7 +45,13 @@ sim serve --terrain /data/dted --library ~/iqsim/library --out ~/iqsim/editor
 
 ### Live positions on the map
 
-Another program can receive the run's IQ while it plays, and send back the positions it computes. The map then draws them as tracks over the scenario. Three options turn the parts on:
+Another program can receive the run's IQ while it plays, and send back the positions it computes. The map draws those positions as tracks.
+
+1. Start `sim serve` or `sim-cuda serve` and choose **GPS**. When navigation is unset, the dialog offers the example RINEX file from the checkout or installation. You can also enter your own file.
+2. For a local GNSS-SDR receiver, choose **Use GNSS-SDR ports** and then **Apply & load GPS**. This replaces the draft and selects **Live**. For recording only, leave both connections blank. Recording the full five-minute starter takes about 4.8 GB.
+3. Start GNSS-SDR with the matching configuration below, then choose **Start run** in the editor.
+
+To configure connections without replacing your draft, use **Editor settings**. Clear either address to disable it. The same settings are available at launch.
 
 | Option | Effect |
 | --- | --- |
@@ -43,7 +59,7 @@ Another program can receive the run's IQ while it plays, and send back the posit
 | `--positions 127.0.0.1:1234` | Listens for [position reports](transport.md#position-reports) over UDP. |
 | `--navigation FILE` | Adds the **GPS** starter and the **GPS satellites** setting, with orbits from a RINEX navigation file. Turning them on moves the epoch to a time that the file covers. Also adds the **Atmosphere** setting below. |
 
-With GNSS-SDR on the same machine:
+For example, these commands preconfigure the editor and start GNSS-SDR on the same machine.
 
 ```sh
 cd /usr/share/iqsim/examples/gnss
@@ -92,7 +108,7 @@ cargo run --release --locked -p iqsim-cli --features cuda -- serve
 
 **Auto** opens all usable GPUs on the server. Use **Render backend** to select a single GPU or the CPU for the next run. Automatic placement prefers whole channels and can leave some GPUs idle. After a run, **Operator telemetry** shows which devices rendered each stream. If no GPU can open, Auto uses the CPU and reports the reason. The standard `sim` build is CPU-only.
 
-To restrict every run to specific devices, set `--backend` at launch. An unavailable explicit device fails startup. Use `sim-cuda backend` to see the ordinals. For example, choose one of these commands.
+To select a fixed device list, enter it under **Editor settings → Devices** or set `--backend` at launch. This applies until the next device change. An unavailable explicit device fails startup or leaves the existing settings in place when applied in the browser. Use `sim-cuda backend` to see the ordinals. For example, choose one of these commands.
 
 ```sh
 sim-cuda serve --backend cuda:0
