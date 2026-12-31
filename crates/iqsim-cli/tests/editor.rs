@@ -96,6 +96,21 @@ fn editor_links_to_the_offline_wiki() {
     assert!(wiki.contains("sim serve"));
     assert!(wiki.contains("sim run --offline"));
     assert!(wiki.contains(r#"href="wiki.css""#));
+    // Every scenario the wiki runs exists, except the one it tells the reader to make.
+    let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/");
+    let names: std::collections::BTreeSet<_> = wiki
+        .split(|c: char| !(c.is_alphanumeric() || "_-./".contains(c)))
+        .filter_map(|w| w.strip_suffix(".toml"))
+        .map(|w| w.trim_start_matches("examples/"))
+        .filter(|w| !w.contains('/') && *w != "gps-45s")
+        .collect();
+    assert!(names.contains("reference_modeac") && names.contains("gnss_static"));
+    for name in names {
+        assert!(
+            std::path::Path::new(&format!("{examples}{name}.toml")).is_file(),
+            "{name}.toml"
+        );
+    }
     server.http("/wiki.css", None, &server.addr, 200);
     server.http("/wiki", None, "other.invalid", 403);
 }

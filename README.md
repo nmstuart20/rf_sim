@@ -2,7 +2,7 @@
 
 A real-time, deterministic simulator that turns RF scenarios into IQ at simulated receivers and outputs streams to software consumers or SDRs.
 
-**New to iqsim?** Open the [user wiki](crates/iqsim-cli/src/serve/wiki.html) in a browser from your checkout, or click **Wiki ↗** in the editor. It walks you through installation, your first recording and a one-line change to the signal.
+**New to iqsim?** Open the [user wiki](crates/iqsim-cli/src/serve/wiki.html) in a browser from your checkout, or click **Wiki ↗** in the editor. It has short, runnable examples: a first recording, Mode A/C, GPS with GNSS-SDR, streaming and your own scenario.
 
 ## Install
 

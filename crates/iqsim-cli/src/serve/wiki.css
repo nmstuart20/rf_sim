@@ -2,20 +2,27 @@
 body {margin:0 auto;padding:0 5% 3rem;max-width:46rem}
 header,nav {display:flex;align-items:center;gap:.6rem 1.2rem;flex-wrap:wrap}
 header {justify-content:space-between;padding:1.2rem 0;border-bottom:2px solid var(--teal)}
-h1,h2 {font-size:1.35rem;line-height:1.25;margin:0}
+h1,h2,h3 {font-size:1.35rem;line-height:1.25;margin:0}
+h3 {font-size:1rem;margin-top:1.5rem}
 h1 span {font-size:1rem;color:var(--teal);margin-left:.3rem}
 nav {font-size:.9rem}
-a,summary {color:var(--teal);font-weight:600;text-underline-offset:3px}
+a {color:var(--teal);font-weight:600;text-underline-offset:3px}
 section {border-top:1px solid var(--line);margin-top:1.6rem;padding-top:1.4rem}
 section:target h2 {color:var(--teal)}
 p,ol,pre {margin:.8rem 0}
 ol,ul {padding-left:1.4rem}
 li {padding-left:.25rem;margin:.45rem 0}
 li::marker {color:var(--teal);font-weight:700}
-details {background:#edf6f5;padding:.6rem 1rem;border-radius:6px;margin:.35rem 0}
-summary {cursor:pointer}
 code {font: .9em/1.6 monospace;overflow-wrap:anywhere}
 pre {background:#0e2231;color:#e8fbf8;padding:.8rem 1rem;border-radius:6px;overflow:auto}
 table {width:100%;text-align:left;border-collapse:collapse}
 th,td {padding:.4rem .6rem;border-bottom:1px solid var(--line)}
 th {background:#f1f5f7}
+pre.out {background:#edf6f5;color:#172d3e;border-left:3px solid var(--teal);border-radius:0 6px 6px 0}
+samp {font: .85em/1.6 monospace}
+.src {font-size:.75rem;color:var(--teal);background:#edf6f5;border:1px solid var(--teal);border-radius:4px;padding:0 .35rem}
+figure {margin:.8rem 0}
+figcaption {font-size:.9rem}
+svg {width:100%}
+polyline {fill:none;stroke:var(--teal);stroke-width:1.5}
+text {font:12px system-ui,sans-serif;text-anchor:middle;fill:#172d3e}

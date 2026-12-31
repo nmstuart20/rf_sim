@@ -93,7 +93,7 @@ Each item says what exists and where, then the deviations or decisions that stil
   An unchanged UDP listener retains tracks. Device handles are reused for the same selector. No dependency, version or golden changes.
   [Map controls](history/prompt-31b.md#follow-up-on-run-and-map-controls) put **Stop run** in the header. **Zoom to track** follows simulated platforms or incoming fixes. **Reset map** clears this tab’s trails and fits the draft without changing a run.
 - **31c, user wiki** ([history](history/prompt-31c.md)). **Wiki ↗** opens the offline guide at `/wiki` in a new tab.
-  Before installing, open [wiki.html](../crates/iqsim-cli/src/serve/wiki.html) in a browser. It covers installation, the map editor, example recordings, replay and customization.
+  Before installing, open [wiki.html](../crates/iqsim-cli/src/serve/wiki.html) in a browser. It shows runnable examples with their output: first run, Mode A/C decoding and geolocation, GPS with GNSS-SDR (recorded and live), streaming, GNU Radio and customization. Keep it short: show commands and output, explain little.
   The CLI embeds the page and stylesheet with the editor. No new dependencies or contract changes.
 
 ## Decisions in force

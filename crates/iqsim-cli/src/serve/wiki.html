@@ -11,82 +11,185 @@
   <h1>iqsim <span>User wiki</span></h1>
   <nav aria-label="On this page">
     <a href="#install">Install</a>
-    <a href="#editor">Map editor</a>
-    <a href="#examples">Examples</a>
+    <a href="#first">First run</a>
+    <a href="#modeac">Mode A/C</a>
+    <a href="#gps">GPS + GNSS-SDR</a>
+    <a href="#stream">Streaming</a>
     <a href="#customize">Customize</a>
+    <a href="#examples">More examples</a>
   </nav>
 </header>
 <main>
-  <p>Record what a simulated receiver hears. These examples run without a GPU or radio.</p>
+  <p>Describe a radio scene in a TOML file. Get the IQ samples a receiver there would record.</p>
 
   <section id="install">
-    <h2>Install and start</h2>
-    <details>
-      <summary>RHEL 9 · from the release folder</summary>
-      <pre><code>sha256sum -c SHA256SUMS
-sudo rpm -i iqsim-0.1.0-1.el9.x86_64.rpm</code></pre>
-    </details>
-    <details>
-      <summary>Source checkout · project root</summary>
-      <p>You'll need rustup, C and C++ compilers, and <code>ar</code>.</p>
-      <pre><code>cargo install --locked --path crates/iqsim-cli</code></pre>
-    </details>
-    <p>Start the editor in a writable folder on a trusted machine.</p>
-    <pre><code>sim --version
-sim serve</code></pre>
-    <p>Open the printed address. If the port is busy, try <code>sim serve --port 0</code>.</p>
-    <p>Choose where to save recordings in <b>Editor settings → Output directory</b>. The default is <code>iqsim-editor/</code>.</p>
+    <h2>Install</h2>
+    <h3>From source</h3>
+    <pre><code>cd rf_sim
+cargo install --locked --path crates/iqsim-cli</code></pre>
+    <h3>RHEL 9 package</h3>
+    <pre><code>sudo rpm -i iqsim-0.1.0-1.el9.x86_64.rpm
+mkdir rf_sim &amp;&amp; cd rf_sim
+cp -r /usr/share/iqsim/{examples,library} .</code></pre>
+    <p>Run everything below from <code>rf_sim</code>. Steps marked <b class="src">source</b> need the source checkout.</p>
   </section>
 
-  <section id="editor">
-    <h2>Record three aircraft on the map</h2>
+  <section id="first">
+    <h2>First run: one tone</h2>
+    <pre><code>sim lint examples/minimal.toml                          # check the file
+sim dry-run examples/minimal.toml                       # preview levels
+sim run --offline examples/minimal.toml --out out/tone  # record
+sim replay out/tone/run/manifest.json                   # same bits again?</code></pre>
+    <pre class="out"><samp>out/tone/run/manifest.json: replay ok, 2 outputs match</samp></pre>
+    <pre class="out"><samp>out/tone/
+  consumer/   what the receiver knows: IQ (SigMF) and knowledge.json
+  run/        the truth and the manifest. Don't give this to the receiver.</samp></pre>
+    <p>Read a recording in Python:</p>
+    <pre><code>import numpy as np
+x = np.fromfile("out/tone/consumer/recording/rx.ch0.sigmf-data", "&lt;i2")
+iq = (x[0::2] + 1j * x[1::2]) / 32768</code></pre>
+    <p>Use a new <code>--out</code> folder for each run. Warnings about terrain and the geoid are normal.</p>
+  </section>
+
+  <section id="modeac">
+    <h2>Mode A/C: find three aircraft</h2>
+    <p>Four radars interrogate three aircraft. One receiver records both sides.</p>
+    <pre><code>sim run --offline examples/reference_modeac.toml --out out/modeac</code></pre>
+    <pre class="out"><samp>rx.uplink     1030 MHz   radar interrogations
+rx.downlink   1090 MHz   aircraft replies</samp></pre>
+
+    <h3>Decode the replies <b class="src">source</b></h3>
+    <pre><code>cargo run --release -p iqsim-testtools --example replies -- \
+  out/modeac/consumer/recording/rx.downlink.sigmf-data</code></pre>
+    <pre class="out"><samp>0.103413005 1200 clean      time (s), code, quality
+0.103691936 6543 clean
+0.104377537 4521 clean</samp></pre>
+    <p>That last reply, from the recording:</p>
+    <figure>
+      <svg viewBox="0 -16 700 106" role="img" aria-label="Pulses F1, C2, A4, B1, D1, B4, F2 and SPI of one reply"><polyline points="0,83 3,83 5,82 8,84 10,83 13,83 15,80 18,82 20,83 23,83 25,83 28,82 30,82 33,82 35,80 38,67 40,15 43,11 45,13 48,11 50,56 53,79 55,81 58,80 60,83 63,82 65,84 68,83 70,83 73,82 75,83 78,83 80,83 83,83 85,84 88,83 90,82 93,83 95,83 98,82 100,83 103,83 105,84 108,83 110,83 113,83 115,83 118,82 120,82 123,82 125,84 128,82 130,83 133,83 135,84 138,83 141,83 143,83 146,79 148,40 151,7 153,16 156,6 158,26 161,79 163,83 166,83 168,82 171,82 173,81 176,83 178,83 181,83 183,83 186,83 188,83 191,84 193,83 196,83 198,83 201,83 203,84 206,83 208,83 211,83 213,83 216,82 218,83 221,83 223,83 226,84 228,84 231,82 233,83 236,83 238,83 241,82 243,82 246,81 248,82 251,82 253,81 256,69 258,16 261,11 263,12 266,10 268,57 271,80 273,81 276,82 278,83 281,83 284,82 286,83 289,83 291,83 294,83 296,83 299,83 301,83 304,84 306,83 309,82 311,82 314,84 316,82 319,82 321,83 324,81 326,79 329,67 331,14 334,11 336,14 339,11 341,57 344,79 346,80 349,81 351,83 354,82 356,83 359,83 361,83 364,81 366,37 369,9 371,16 374,8 376,28 379,79 381,83 384,82 386,82 389,83 391,81 394,82 396,82 399,82 401,81 404,82 406,83 409,83 411,84 414,83 416,82 419,83 422,83 424,82 427,83 429,84 432,83 434,84 437,83 439,82 442,83 444,82 447,82 449,82 452,84 454,84 457,83 459,80 462,82 464,83 467,82 469,82 472,79 474,68 477,13 479,10 482,14 484,11 487,56 489,81 492,83 494,83 497,81 499,83 502,83 504,83 507,83 509,83 512,82 514,83 517,83 519,83 522,84 524,83 527,83 529,83 532,82 534,83 537,81 539,80 542,82 544,80 547,68 549,17 552,12 554,13 557,12 559,57 562,80 565,81 567,83 570,82 572,83 575,83 577,82 580,83 582,83 585,83 587,83 590,82 592,83 595,83 597,83 600,82 602,83 605,84 607,82 610,83 612,83 615,83 617,82 620,84 622,83 625,83 627,83 630,83 632,82 635,84 637,82 640,84 642,82 645,82 647,82 650,84 652,81 655,81 657,39 660,8 662,16 665,6 667,26 670,79 672,83 675,81 677,83 680,83 682,82 685,82 687,84 690,83 692,83 695,83 697,83 700,82"/><text x="42" y="-4">F1</text><text x="151" y="-4">C2</text><text x="260" y="-4">A4</text><text x="332" y="-4">B1</text><text x="369" y="-4">D1</text><text x="477" y="-4">B4</text><text x="550" y="-4">F2</text><text x="659" y="-4">SPI</text></svg>
+      <figcaption>A4 = 4, B4 + B1 = 5, C2 = 2, D1 = 1: squawk <b>4521</b>. SPI is the ident pulse.</figcaption>
+    </figure>
+    <p>Codes that aren't squawks, such as <code>7720</code>, are Mode C altitudes.</p>
+
+    <h3>Locate the aircraft <b class="src">source</b></h3>
+    <pre><code>cargo run --release -p iqsim-testtools --example geolocate -- out/modeac</code></pre>
+    <pre class="out"><samp>1587 interrogations, 180 replies … 12 fixes, 0 rejected
+ssr_s  squawk 6543  FL200  lat 51.91782  lon -0.19098
+ssr_e  squawk 1200  FL080  lat 51.82867  lon  0.16108
+ssr_n  squawk 4521  FL120  lat 52.11420  lon  0.18530</samp></pre>
+
+    <h3>Or use the map</h3>
+    <pre><code>sim serve        # then open http://127.0.0.1:8080/</code></pre>
     <ol>
-      <li>Save any draft you want to keep with <b>Save TOML</b>, then click <b>Mode A/C</b>.</li>
-      <li>Under <b>Run settings</b>, keep <b>Pacing</b> at <code>offline</code> and <b>Duration</b> at <code>1200 ms</code> (96 MB).</li>
-      <li>Click <b>Dry run</b>. Expect warnings about missing antenna mounts and possible clipping in <b>Report</b>.</li>
-      <li>Click <b>Start run</b>. At <b>Finished</b>, check <b>Operator telemetry</b> for the manifest path.</li>
+      <li>Click <b>Mode A/C</b>. This replaces your draft.</li>
+      <li>Select <code>ac1</code> and change its <b>Squawk</b>.</li>
+      <li>Click <b>Start run</b> and wait for <b>Finished</b>.</li>
+      <li><b>Operator telemetry</b> shows where the recording went.</li>
     </ol>
-    <p>Open <code>output/consumer/</code> in the new <code>scenario-…/</code> folder for
-      radar interrogations (1030 MHz) and aircraft replies (1090 MHz).</p>
-    <p><b>Try it.</b> Select <code>ac1</code>, change <b>Squawk</b> from <code>4521</code> to <code>2345</code> and run again.</p>
   </section>
 
-  <section id="examples">
-    <h2>Run an example in the terminal</h2>
-    <p>Open a second terminal. Set the example folder for your install.</p>
-    <ul>
-      <li>From the project root, run <code>examples="$PWD/examples"</code></li>
-      <li>With the RPM, run <code>examples=/usr/share/iqsim/examples</code></li>
-    </ul>
-    <pre><code>sim lint "$examples/minimal.toml"
-sim dry-run "$examples/minimal.toml"
-sim run --offline "$examples/minimal.toml" --out tone
-sim replay tone/run/manifest.json</code></pre>
-    <p>Look for <code>replay ok, 2 outputs match</code>. Keep the same build and inputs for replay.</p>
-    <p>In <code>tone/consumer/</code>, each <code>.sigmf-data</code> file holds samples and its
-      <code>.sigmf-meta</code> file describes them. Keep <code>tone/run/</code> private.</p>
-    <p>Try another TOML file with a fresh output folder.</p>
-    <pre><code>sim run --offline "$examples/moving.toml" --out flyby</code></pre>
+  <section id="gps">
+    <h2>GPS: get a fix with GNSS-SDR</h2>
+    <p><a href="https://gnss-sdr.org">GNSS-SDR</a> is a separate GPS receiver. Get it once with podman (2.4 GB):</p>
+    <pre><code>GNSS=docker.io/carlesfernandez/docker-gnsssdr@sha256:8d4cd6e0443625f1ddbf62d5b243956819941f37506af71e6c6edc4f8cd58c70
+podman pull $GNSS</code></pre>
+
+    <h3>From a recording <b class="src">source</b></h3>
+    <p>A receiver in Boulder, Colorado, at 40° N, 105.25° W, 1650 m. A fix needs about 45 s of signal (720 MB).</p>
+    <pre><code>sed 's/"100 ms"/"45 s"/' examples/gnss_static.toml &gt; examples/gps-45s.toml
+sim run --offline examples/gps-45s.toml --out out/gps
+
+cp tests/gnss-sdr/gnss_sdr.conf out/gps/consumer/recording/
+podman run --rm --security-opt=label=disable \
+  -v $PWD/out/gps/consumer/recording:/work -w /work \
+  $GNSS gnss-sdr --config_file=gnss_sdr.conf --keyboard=false | grep Position</code></pre>
+    <pre class="out"><samp>Position at 2024-Jun-28 12:26:18.500000 UTC using 11 observations is
+  Lat = 39.999996 [deg], Long = -105.250000 [deg], Height = 1648.89 [m]</samp></pre>
+
+    <h3>Live on the map</h3>
+    <p>An aircraft flies, GNSS-SDR listens, and its fixes appear on the map. This usually needs a GPU to keep up.</p>
+    <pre><code># terminal 1
+sim-cuda serve --navigation examples/gnss/brdc1800_24n_subset.24n \
+  --live-iq tcp://127.0.0.1:5600 --positions 127.0.0.1:1234
+
+# terminal 2 (set GNSS again; restart this for every run)
+podman run --rm --network=host --security-opt=label=disable \
+  -v $PWD/examples/gnss:/conf:ro -w /tmp \
+  $GNSS gnss-sdr --config_file=/conf/gnss-sdr-live.conf</code></pre>
+    <p>From source, replace <code>sim-cuda</code> with
+      <code>cargo run --release -p iqsim-cli --features cuda --</code></p>
+    <ol>
+      <li>In the editor, click <b>GPS</b>. This replaces your draft.</li>
+      <li>Click <b>Start run</b>. The first fix takes 30 to 40 s.</li>
+      <li>Compare the track (GNSS-SDR) with the dashed line (truth).</li>
+    </ol>
+    <p>If you change <b>Atmosphere</b> from <b>none</b>, use <code>gnss-sdr-live-corrected.conf</code>.</p>
+  </section>
+
+  <section id="stream">
+    <h2>Stream to your own software</h2>
+    <p>This example sends 10 s of a tone in real time. The run fails if a sample is lost.</p>
+    <pre><code># terminal 1: receive
+sim receive framed tcp://127.0.0.1:5555 --consumer gnuradio --out out/iq
+
+# terminal 2: send
+sim run --realtime examples/gnuradio.toml --out out/stream</code></pre>
+    <pre class="out"><samp>rx.ch0: 1000 blocks, 20000000 samples, sha256 9c64ffa1…
+end of stream confirmed</samp></pre>
+
+    <h3>Into GNU Radio</h3>
+    <p>Replace terminal 1 with these two:</p>
+    <pre><code>sim bridge gnuradio tcp://127.0.0.1:5555 --consumer gnuradio \
+  --push tcp://127.0.0.1:5600 --tags
+
+python3 packaging/gnuradio/iqsim_rx.py strict tcp://127.0.0.1:5600 \
+  --gui --center 1090e6</code></pre>
+    <p>With the RPM, the script is <code>/usr/share/iqsim/gnuradio/iqsim_rx.py</code>.</p>
+  </section>
+
+  <section id="customize">
+    <h2>Make your own scenario</h2>
+    <p>Start from a template with one radar and two aircraft:</p>
+    <pre><code>sim new --template terminal_area out/mine</code></pre>
+    <p>Add a third aircraft at the end of <code>out/mine/scenario.toml</code>:</p>
+    <pre><code>[[platforms]]
+name = "ac9"
+template = "generic_transport"
+position = { lat = 52.15, lon = 0.06, alt = "FL180" }
+emitters = [{ name = "xpdr", mode_ac_transponder = { squawk = "7700" } }]</code></pre>
+    <pre><code>sim run --offline out/mine/scenario.toml --out out/mine-run</code></pre>
+    <p>Find it in the recording <b class="src">source</b>:</p>
+    <pre><code>cargo run --release -p iqsim-testtools --example geolocate -- out/mine-run</code></pre>
+    <pre class="out"><samp>radar  squawk 7700  FL180  lat 52.15000  lon 0.06052     ← yours
+radar  squawk 3721  FL150  lat 52.26059  lon 0.11356
+radar  squawk 5132  FL250  lat 52.19533  lon 0.18201</samp></pre>
+    <h3>Other quick edits</h3>
     <table>
-      <thead><tr><th>Example</th><th>What to look for</th></tr></thead>
       <tbody>
-        <tr><td><code>minimal.toml</code></td><td>One tone, before and after the receiver</td></tr>
-        <tr><td><code>moving.toml</code></td><td>Doppler shift from a turning aircraft</td></tr>
-        <tr><td><code>radar.toml</code></td><td>Coded pulses from a scanning beam</td></tr>
-        <tr><td><code>gnss_static.toml</code></td><td>100 ms of GPS at a fixed site</td></tr>
+        <tr><td>Run longer</td><td><code>duration = "2 s"</code></td><td>under <code>[render]</code></td></tr>
+        <tr><td>New noise and jitter</td><td><code>seed = 2</code></td><td>at the top</td></tr>
+        <tr><td>Move a tone</td><td><code>frequency = "1091 MHz"</code></td><td>under <code>[[emitters]]</code></td></tr>
       </tbody>
     </table>
   </section>
 
-  <section id="customize">
-    <h2>Move the tone by 1 MHz</h2>
-    <p>In the <a href="#examples">same terminal</a>, copy the example.</p>
-    <pre><code>cp "$examples/minimal.toml" my-tone.toml</code></pre>
-    <p>In <code>my-tone.toml</code>, change only <code>frequency</code> under <code>[[emitters]]</code>.</p>
-    <pre><code>frequency = "1091 MHz"</code></pre>
-    <pre><code>sim dry-run my-tone.toml
-sim run --offline my-tone.toml --out shifted</code></pre>
-    <p>Check <b>Links → offset</b> in the dry run. Both rows should show <code>+1.000 MHz</code>.</p>
+  <section id="examples">
+    <h2>More examples</h2>
+    <pre><code>sim run --offline examples/radar.toml --out out/radar</code></pre>
+    <table>
+      <thead><tr><th>File in <code>examples/</code></th><th>What you get</th></tr></thead>
+      <tbody>
+        <tr><td><code>mode_ac.toml</code></td><td>One radar sweeping past two aircraft</td></tr>
+        <tr><td><code>mode_s.toml</code></td><td>Mode S and ADS-B messages from an aircraft</td></tr>
+        <tr><td><code>dme.toml</code></td><td>DME interrogations and replies</td></tr>
+        <tr><td><code>radar.toml</code></td><td>Barker-coded pulses from a scanning beam</td></tr>
+        <tr><td><code>moving.toml</code></td><td>Doppler from an aircraft flying past</td></tr>
+        <tr><td><code>modulation.toml</code></td><td>AM, FM, QPSK and 16-QAM</td></tr>
+        <tr><td><code>dvb_s2.toml</code></td><td>DVB-S2 frames</td></tr>
+        <tr><td><code>satellite.toml</code></td><td>Two tones relayed by a satellite</td></tr>
+        <tr><td><code>iq_file.toml</code></td><td>Your own IQ file played as a transmitter</td></tr>
+      </tbody>
+    </table>
   </section>
 </main>
 </body>
