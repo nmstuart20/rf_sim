@@ -477,6 +477,7 @@ fn expanded_waveforms_replay_on_each_device() {
         "modulation",
         "dvb_s2",
         "satellite",
+        "gnss_static",
     ] {
         let file =
             Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../examples/{name}.toml"));

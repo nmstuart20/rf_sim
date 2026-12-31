@@ -44,10 +44,10 @@ pub use validate::validate;
 pub fn parse(source: &str) -> Result<Scenario, Diagnostic> {
     toml::from_str(source).map_err(|e| {
         let mut d = Diagnostic::from_toml(&e);
-        if source.contains("atmosphere")
+        if ["atmosphere", "gnss"].iter().any(|s| source.contains(s))
             && let Ok(root) = toml::de::DeTable::parse(source)
         {
-            library::atmosphere_help(&mut d, root.get_ref());
+            library::section_help(&mut d, root.get_ref());
         }
         d
     })
@@ -352,6 +352,61 @@ mod atmosphere_tests {
                     .any(|d| !d.is_error() && d.message.contains("GNSS-SDR") && d.help.is_some()),
                 section == "broadcast"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod gnss_tests {
+    use super::*;
+    const BASE: &str = include_str!("../../../examples/minimal.toml");
+    const NAV: &str = "navigation = { path = 'nav.24n' }";
+
+    #[test]
+    fn gnss_diagnostics_have_spans_and_help() {
+        assert!(lint(&format!("{BASE}\n[gnss]\n{NAV}")).is_empty());
+        for bad in [
+            "",
+            "navigation = { path = ' ' }",
+            &format!("{NAV}\nunknown = 1"),
+            &format!("{NAV}\nsatellites = [5]"),
+            &format!("{NAV}\nsatellites = []"),
+            &format!("{NAV}\nsatellites = ['G33']"),
+            &format!("{NAV}\nsatellites = ['G05', 'G05']"),
+            &format!("{NAV}\nelevation_mask = '-1 deg'"),
+            &format!("{NAV}\nreceived_power = '-90 dBW'"),
+            &format!("{NAV}\ngps_utc_offset = 61"),
+            &format!(
+                "{NAV}\ngps_utc_offset = 18\n[atmosphere]\ngps_utc_offset = 17\n[atmosphere.troposphere]"
+            ),
+            &format!("{NAV}\nrandom_clock_error = '2 ms'"),
+            &format!("{NAV}\nclock_errors = [{{ satellite = 'E05', offset = '1 us' }}]"),
+            &format!("{NAV}\nclock_errors = [{{ satellite = 'G05', offset = '2 ms' }}]"),
+            &format!("{NAV}\nclock_errors = [{{ satellite = 'G05', drift_ppb = 1001.0 }}]"),
+        ] {
+            let diags = lint(&format!("{BASE}\n[gnss]\n{bad}"));
+            assert_eq!(diags.len(), 1, "{bad}: {diags:?}");
+            assert!(
+                diags[0].help.is_some() && diags[0].span.is_some(),
+                "{bad}: {diags:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn early_epochs_need_the_leap_seconds() {
+        for (date, offset, valid) in [
+            ("1980-01-05", true, false),
+            ("1980-01-06", true, true),
+            ("2016-12-31", false, false),
+            ("2016-12-31", true, true),
+            ("2017-01-01", false, true),
+        ] {
+            let mut text = format!("{BASE}\n[gnss]\n{NAV}\n").replace("2026-01-01", date);
+            if offset {
+                text.push_str("gps_utc_offset = 17\n");
+            }
+            assert_eq!(lint(&text).is_empty(), valid, "{date} {offset}");
         }
     }
 }

@@ -72,9 +72,9 @@ pub const EMISSION_CONTINUOUS: u32 = 3;
 pub const FARROW_BEFORE: u64 = 2;
 /// Farrow taps from the cell start on (nodes 0..3).
 pub const FARROW_AFTER: u64 = 4;
-/// Largest stage-1 oversampling exponent: U = 2^log2_up ≤ 32 grid points per native
+/// Largest stage-1 oversampling exponent: U = 2^log2_up ≤ 256 grid points per native
 /// sample.
-pub const MAX_WINDOW_LOG2_UP: u32 = 5;
+pub const MAX_WINDOW_LOG2_UP: u32 = 8;
 /// Largest source window, z samples (2²⁶), so `w·U` can never leave Q32.32.
 pub const MAX_WINDOW_LEN: u32 = 1 << 26;
 
@@ -949,7 +949,7 @@ mod tests {
             Err(WorkListError::Window)
         );
         assert_eq!(
-            windows.push(6, &[[0.0, 0.0]; 64]),
+            windows.push(9, &[[0.0, 0.0]; 64]),
             Err(WorkListError::Window)
         );
         assert_eq!(

@@ -128,6 +128,9 @@ pub enum StreamKind {
     RelayNoise = 6,
     /// DVB-S2 payload indexed by data symbol.
     DvbPayload = 7,
+    /// Constant extra clock error of a navigation satellite (prompt 30; entity = the
+    /// satellite's emitter id, instance 0, counter 0 → I).
+    SatelliteClockError = 8,
 }
 
 impl StreamKind {
@@ -146,6 +149,7 @@ impl StreamKind {
             5 => Some(Self::InjectedNoise),
             6 => Some(Self::RelayNoise),
             7 => Some(Self::DvbPayload),
+            8 => Some(Self::SatelliteClockError),
             _ => None,
         }
     }
@@ -327,11 +331,13 @@ mod tests {
             StreamKind::InjectedNoise,
             StreamKind::RelayNoise,
             StreamKind::DvbPayload,
+            StreamKind::SatelliteClockError,
         ] {
             assert_eq!(StreamKind::from_code(kind.code()), Some(kind));
         }
         assert_eq!(StreamKind::SurveyError.code(), 3);
         assert_eq!(StreamKind::ReceiverClock.code(), 4);
-        assert_eq!(StreamKind::from_code(8), None);
+        assert_eq!(StreamKind::SatelliteClockError.code(), 8);
+        assert_eq!(StreamKind::from_code(9), None);
     }
 }

@@ -6,7 +6,7 @@
 //! earlier by that amount ([`PathModel::waveform_instant`]).
 
 use iqsim_core::AcqInstant;
-use iqsim_geo::atmosphere::delay::{AtmosphereModel, Excess, elevation_rad};
+use iqsim_geo::atmosphere::delay::{AtmosphereModel, Excess, elevation_from, elevation_rad};
 use iqsim_geo::atmosphere::troposphere::RayEnd;
 use iqsim_geo::light_time::{LightTime, PathEnd, instant_offset};
 use iqsim_geo::{EarthOrientation, Ecef, GeoError, Vec3};
@@ -55,7 +55,7 @@ pub fn direct_excess(
 }
 
 /// Both ends of a direct ray in the Earth-fixed frame at reception.
-fn direct_ends(tx: &PathEnd, rx: &PathEnd) -> (RayEnd, RayEnd) {
+pub(super) fn direct_ends(tx: &PathEnd, rx: &PathEnd) -> (RayEnd, RayEnd) {
     let turn = AcqInstant::from_q64_64(rx.instant.to_q64_64() - tx.instant.to_q64_64());
     let rotation = EarthOrientation::at(turn);
     (
@@ -74,6 +74,13 @@ fn direct_ends(tx: &PathEnd, rx: &PathEnd) -> (RayEnd, RayEnd) {
 pub(crate) fn direct_elevation(tx: &PathEnd, rx: &PathEnd) -> Result<f64, GeoError> {
     let (a, b) = direct_ends(tx, rx);
     elevation_rad(a.position, b.position)
+}
+
+/// Elevation (rad) of the transmitter above the receiver's horizontal plane, whichever
+/// end is higher.
+pub(crate) fn receiver_elevation(tx: &PathEnd, rx: &PathEnd) -> Result<f64, GeoError> {
+    let (a, b) = direct_ends(tx, rx);
+    elevation_from(b.position, a.position)
 }
 
 /// Elevation (rad) at the bounce of a reflected path's leg to its higher end.

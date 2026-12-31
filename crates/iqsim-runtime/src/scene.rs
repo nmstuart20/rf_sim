@@ -45,7 +45,6 @@ use std::sync::{Arc, Mutex};
 use iqsim_antenna::link::LinkAntennas;
 use iqsim_behavior::Emission;
 use iqsim_core::amplitude::rms_volts;
-use iqsim_core::wide::U128;
 use iqsim_core::{
     AcqInstant, AmplitudeError, BlockSpec, ClockMap, DelayPoly, Headroom, NumericError,
     OffsetFrequency, ResponseError, ResponseSpec, SampleIndex, SampleRate, TapKind, TapResponse,
@@ -73,8 +72,8 @@ use iqsim_worklist::{
 
 use crate::geometry::{
     Boundary, BoundarySide, CoordModel, FitError, LinkFit, PathFit, PathGeometry, PathModel,
-    Propagation, Segment, Surveys, TERRAIN_UPDATE_PS, Track, doppler_tolerance_hz, fit_path,
-    fit_paths, observations_in,
+    Propagation, Segment, Surveys, TERRAIN_UPDATE_PS, Track, doppler_tolerance_hz, fit_on_grid,
+    fit_path, fit_paths, observations_in,
 };
 
 /// A continuous source shared by every target and block that reads it. Reads are pure
@@ -120,6 +119,16 @@ pub struct ContinuousSpec {
     pub scale: f64,
     /// max |x| of the normalized samples (for the pre-filter cull bound).
     pub peak: f64,
+    /// `Some`: each sample is a rectangular chip that lasts one native sample, and the
+    /// transmitter limits the band to φ, which is sampled at this rate (contracts §33.4).
+    pub chips: Option<SampleRate>,
+}
+
+impl ContinuousSpec {
+    /// The rate at which φ is sampled.
+    pub fn response_rate(&self) -> SampleRate {
+        self.chips.unwrap_or(self.rate)
+    }
 }
 
 /// One pulse, in emitted time relative to its train's emission time.
@@ -201,6 +210,8 @@ pub struct SceneEmitter {
     pub power_w: f64,
     /// Waveform.
     pub waveform: StaticWaveform,
+    /// A navigation satellite's clock and visibility (contracts §33), or `None`.
+    pub satellite: Option<crate::gnss::Satellite>,
 }
 
 /// A receiver and its emitters, each on a trajectory.
@@ -227,6 +238,7 @@ impl From<&StaticScene> for Scene {
                 .emitters
                 .iter()
                 .map(|e| SceneEmitter {
+                    satellite: None,
                     trajectory: fixed(e.position),
                     mount: MountPlan::origin(),
                     carrier_uhz: e.carrier_uhz,
@@ -440,6 +452,8 @@ struct Link {
     epoch: Option<(usize, TruthTime, TruthTime)>,
     /// Effective parameter changes.
     boundaries: Vec<Boundary>,
+    /// A navigation satellite's clock and visibility.
+    satellite: Option<crate::gnss::Satellite>,
     /// Per-link terrain memos when propagation is enabled.
     prop: Option<LinkPropagationState>,
     carrier_uhz: i64,
@@ -571,8 +585,8 @@ fn ps_to_coord(ps: i64, rate: SampleRate) -> Result<i64, SceneError> {
     Ok(((whole << 32) + frac) as i64)
 }
 
-/// Coordinate registers: `start` (Q32.32 bits, |start| < 2⁶²) as D0, the variation's
-/// D1..D3.
+/// Coordinate registers: `start` (Q32.32 bits, |start| < 2⁶²) and the variation's
+/// fraction of a bit as D0, the variation's D1..D3.
 fn coord_registers(
     start: i128,
     variation: &DelayPoly,
@@ -582,7 +596,7 @@ fn coord_registers(
         return Err(SceneError::CoordinateRange);
     }
     let mut regs = variation.registers();
-    regs[0] = U128::new(start as i64 as u64, 0);
+    regs[0].hi = start as i64 as u64;
     Ok(PolyRegisters::from_poly(&DelayPoly::from_registers(
         regs, len,
     )?))
@@ -676,7 +690,7 @@ impl<'c> SceneBuilder<'c> {
                     {
                         return Err(SceneError::Emitter { index: i });
                     }
-                    let phi = source_response(spec.rate, spec.response)?;
+                    let phi = source_response(spec.response_rate(), spec.response)?;
                     let source_id = match sources.iter().position(|s| *s == spec.source) {
                         Some(p) => p,
                         None => {
@@ -751,6 +765,7 @@ impl<'c> SceneBuilder<'c> {
                 antennas,
                 epoch: None,
                 boundaries: Vec::new(),
+                satellite: e.satellite.clone(),
                 prop: None,
                 carrier_uhz: e.carrier_uhz,
                 volts_m,
@@ -779,7 +794,7 @@ impl<'c> SceneBuilder<'c> {
             match &link.wave {
                 LinkWave::Cw | LinkWave::Scheduled { .. } => {}
                 LinkWave::Continuous(c) => {
-                    builder.kernel(&c.phi, link.offset_uhz)?;
+                    builder.kernel(c, link.offset_uhz)?;
                 }
                 LinkWave::Pulses { pulses, .. } => {
                     for p in pulses {
@@ -863,13 +878,16 @@ impl<'c> SceneBuilder<'c> {
     /// The resampling kernel of φ into this target at `offset_uhz`, built once.
     fn kernel(
         &self,
-        phi: &TapResponse,
+        source: &ContinuousLink,
         offset_uhz: i64,
     ) -> Result<Arc<ResampleKernel>, SceneError> {
+        let phi = &source.phi;
+        let chips = source.spec.chips.map(|_| source.spec.rate);
         let key = ResampleKey {
             source: phi.id(),
             target: self.response.id(),
             offset_uhz,
+            chips,
         };
         let cache = &self.cache.kernels;
         let current = cache
@@ -879,7 +897,10 @@ impl<'c> SceneBuilder<'c> {
             return Ok(Arc::clone(k));
         }
         drop(current);
-        let k = Arc::new(ResampleKernel::build(phi, &self.response, offset_uhz)?);
+        let k = Arc::new(match chips {
+            None => ResampleKernel::build(phi, &self.response, offset_uhz)?,
+            Some(rate) => ResampleKernel::build_chips(rate, phi, &self.response, offset_uhz)?,
+        });
         cache.lock().unwrap().insert(key, Arc::clone(&k));
         Ok(k)
     }
@@ -1030,6 +1051,7 @@ impl<'c> SceneBuilder<'c> {
             fold: cw.then_some(&self.response),
             filtered: (!cw).then_some((&self.response, self.doppler_tol_hz)),
             atmosphere: self.atmosphere.as_deref(),
+            satellite: link.satellite.as_ref(),
             volts_m: link.volts_m,
             antennas: link.antennas.as_ref(),
             boundaries: &link.boundaries,
@@ -1230,13 +1252,53 @@ impl<'c> SceneBuilder<'c> {
                     let mut track = state.track.lock().map_err(|_| {
                         ContinuousError::Source("propagation cache lock poisoned".to_owned())
                     })?;
-                    let mut fit =
-                        fit_paths(&model, &prop, &mut surveys, &mut track, self.clock, n0, len)
-                            .map_err(|error| SceneError::Fit {
-                                index: i,
-                                block: b,
-                                error,
+                    let mut fit = (|| -> Result<LinkFit, FitError> {
+                        if model.satellite.is_none() {
+                            return fit_paths(
+                                &model,
+                                &prop,
+                                &mut surveys,
+                                &mut track,
+                                self.clock,
+                                n0,
+                                len,
+                            );
+                        }
+                        let [direct, reflected] =
+                            fit_on_grid(&model, n0, len, self.sample_limit, |a, n| {
+                                fit_paths(&model, &prop, &mut surveys, &mut track, self.clock, a, n)
+                                    .map(|f| [Some(f.direct), f.reflected])
                             })?;
+                        let direct = direct.expect("a block holds at least one cell");
+                        // Terrain is observed only where the satellite is received.
+                        let mut observations = Vec::new();
+                        if let (Some(a), Some(z)) =
+                            (direct.segments.first(), direct.segments.last())
+                        {
+                            let (first, end) = (n0.get() + a.first, n0.get() + z.first + z.len);
+                            let from = SampleIndex::new(first);
+                            let pieces = track.pieces(
+                                &mut surveys,
+                                &model,
+                                &prop,
+                                self.clock,
+                                from,
+                                end - first,
+                            )?;
+                            observations =
+                                observations_in(&pieces, &model, &prop, self.clock, first, end)?;
+                        }
+                        Ok(LinkFit {
+                            observations,
+                            direct,
+                            reflected,
+                        })
+                    })()
+                    .map_err(|error| SceneError::Fit {
+                        index: i,
+                        block: b,
+                        error,
+                    })?;
                     debug_assert!(
                         link.epoch.is_none_or(|(_, lo, hi)| {
                             lo < hi
@@ -1346,12 +1408,19 @@ impl<'c> SceneBuilder<'c> {
                     fit
                 }
                 _ => {
-                    let mut fit =
-                        fit_path(&model, self.clock, n0, len).map_err(|error| SceneError::Fit {
-                            index: i,
-                            block: b,
-                            error,
-                        })?;
+                    let mut fit = if model.satellite.is_some() {
+                        fit_on_grid(&model, n0, len, self.sample_limit, |a, n| {
+                            fit_path(&model, self.clock, a, n).map(|f| [Some(f), None])
+                        })
+                        .map(|[direct, _]| direct.expect("a block holds at least one cell"))
+                    } else {
+                        fit_path(&model, self.clock, n0, len)
+                    }
+                    .map_err(|error| SceneError::Fit {
+                        index: i,
+                        block: b,
+                        error,
+                    })?;
                     // Continuous epochs are cut at their split points. Without any, an
                     // epoch must cover the whole run, or skipping the filter is wrong.
                     debug_assert!(
@@ -1716,7 +1785,7 @@ impl<'c> SceneBuilder<'c> {
                     }
                 }
                 for (si, seg) in ray.segments.iter().enumerate() {
-                    let kernel = self.kernel(&c.phi, seg.offset_uhz)?;
+                    let kernel = self.kernel(c, seg.offset_uhz)?;
                     // Lossless pre-filter cull: |z| ≤ l1_max·peak|x|, so nothing in this
                     // segment can reach the threshold.
                     let bound = FARROW_LEBESGUE
@@ -1876,6 +1945,7 @@ mod tests {
             receiver: Arc::clone(&rx) as Arc<dyn Trajectory>,
             receiver_mount: MountPlan::origin(),
             emitters: vec![SceneEmitter {
+                satellite: None,
                 trajectory: Arc::clone(&tx) as Arc<dyn Trajectory>,
                 mount: MountPlan::origin(),
                 carrier_uhz: carrier,

@@ -11,6 +11,7 @@
 pub mod continuous;
 pub mod dvb_s2;
 pub mod edge;
+pub mod gps_l1ca;
 pub mod mode_ac;
 pub mod mode_s;
 pub mod modulation;

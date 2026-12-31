@@ -627,6 +627,11 @@ pub const TRUTH_SCHEMA_VERSION: u32 = 5;
 /// Runs without one keep [`TRUTH_SCHEMA_VERSION`].
 pub const ATMOSPHERE_TRUTH_SCHEMA_VERSION: u32 = 6;
 
+/// Truth record schema of a run with a GPS constellation (contracts §33.8), with or
+/// without an atmosphere: satellite links state their clock and visibility, and the
+/// `gnss` section when each satellite is received.
+pub const GNSS_TRUTH_SCHEMA_VERSION: u32 = 7;
+
 /// The canonical truth record: per stream its index and time mapping; per stream and
 /// emitter the path at the stream's first sample (light-time range, range rate,
 /// Doppler, emission instant, delay, level) and the run's geometry-fit summary
@@ -723,8 +728,12 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
                     .map_err(SceneError::Geo)?,
                 ),
             };
+            let received = crate::geometry::visible_at(e.satellite.as_ref(), &path, t0)
+                .map_err(|e| RunError::Io(e.to_string()))?;
+            // No terrain profile leads through the Earth to a hidden satellite.
             let rays = initial
                 .as_ref()
+                .filter(|_| received)
                 .map(|(builder, prop)| builder.initial_paths(i, prop))
                 .transpose()?;
             let lt = path
@@ -753,7 +762,10 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
                 .transpose()
                 .map_err(SceneError::Geo)?
                 .unwrap_or_default();
-            let doppler_hz = -(carrier_hz * (lt.tau_rate + excess.phase_rate()));
+            let clock = e.satellite.as_ref().map(|s| s.clock.at(lt.tx.instant).0);
+            // A satellite's clock rate shifts its carrier (contracts §33.3).
+            let clock_rate = clock.map_or(0.0, |c| c.rate * (1.0 - lt.tau_rate));
+            let doppler_hz = -(carrier_hz * (lt.tau_rate + excess.phase_rate() - clock_rate));
             let gain = resp.magnitude(offset_hz + doppler_hz);
             // The envelope's delay (contracts §32.6).
             let delay_s = lt.tau_s + excess.group_s();
@@ -775,6 +787,19 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
                 let parts = crate::path_delays::RayDelays::direct(m, &lt, carrier_hz)
                     .map_err(SceneError::Geo)?;
                 map.insert("atmosphere".into(), json!(parts));
+            }
+            if let Some(clock) = clock {
+                map.insert(
+                    "satellite".into(),
+                    json!({
+                        "visible": received,
+                        "elevation_deg": crate::geometry::receiver_elevation(&lt.tx, &lt.rx)
+                            .map_err(SceneError::Geo)?
+                            .to_degrees(),
+                        "clock_offset_s": clock.offset_s,
+                        "clock_rate": clock.rate,
+                    }),
+                );
             }
             let db = |x: f64| 10.0 * libm::log10(x);
             map.insert(
@@ -823,7 +848,12 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
                         };
                         let ray_delay_s = ray.tau_s + excess.group_s();
                         let spreading = lambda / (4.0 * core::f64::consts::PI * ray.range_m);
-                        let doppler = -carrier_hz * (ray.tau_rate + excess.phase_rate());
+                        // This ray left at another instant, so it has its own clock rate.
+                        let clock_rate = e.satellite.as_ref().map_or(0.0, |s| {
+                            s.clock.at(ray.tx.instant).0.rate * (1.0 - ray.tau_rate)
+                        });
+                        let doppler =
+                            -carrier_hz * (ray.tau_rate + excess.phase_rate() - clock_rate);
                         let reference =
                             e.power_w * spreading * spreading * ray.gain.gain.norm_sqr();
                         let mut snapshot = json!({
@@ -887,7 +917,9 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
         }
     }
     let mut record = json!({
-        "truth_schema_version": if plan.resolved.atmosphere.is_some() {
+        "truth_schema_version": if plan.resolved.gnss.is_some() {
+            GNSS_TRUTH_SCHEMA_VERSION
+        } else if plan.resolved.atmosphere.is_some() {
             ATMOSPHERE_TRUTH_SCHEMA_VERSION
         } else {
             TRUTH_SCHEMA_VERSION
@@ -898,6 +930,9 @@ pub fn truth_record(plan: &RunPlan, run: &PipelineResult) -> Result<Value, RunEr
     });
     if plan.resolved.atmosphere.is_some() {
         record["atmosphere"] = json!({ "paths": crate::path_delays::path_delays(plan, run)? });
+    }
+    if plan.resolved.gnss.is_some() {
+        record["gnss"] = crate::gnss::truth(plan)?;
     }
     if !run.commands.is_empty() {
         record["control"] = json!(run.commands);
@@ -1433,6 +1468,18 @@ pub fn asset_registry(resolved: &ResolvedScenario) -> Result<AssetRegistry, RunE
             sha(sha256)?,
             metadata.format,
             Some(&json!(metadata)),
+        )
+        .map_err(|e| RunError::Io(e.to_string()))?;
+    }
+    if let Some(g) = &resolved.gnss {
+        reg.register_digest(
+            AssetKind::GnssNavigation,
+            "gnss.navigation",
+            &g.path,
+            g.byte_len,
+            sha(&g.sha256)?,
+            &g.format,
+            None,
         )
         .map_err(|e| RunError::Io(e.to_string()))?;
     }

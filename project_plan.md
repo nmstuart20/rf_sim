@@ -194,8 +194,18 @@ Each emitter is a behavior (when and whether to transmit) plus a waveform genera
 2. Mode S and ADS-B (1090ES squitters), DME, generic pulsed radar
 3. AM, FM, generic PSK and QAM
 4. DVB-S2-structured carriers: framing, pilots, symbol rate, rolloff, random payload
+5. GPS L1 C/A constellation: broadcast ephemerides, satellite clocks, C/A code and LNAV message
 
 An IQ-file emitter is delivered in phase 2 (prompt 6a). It reads SigMF ci16_le or cf32_le captures, has explicit frequency, rate, level, start-time and end/loop behavior, and uses the same pre-sampling filtering and fractional-delay path as later continuous waveforms. Its source bytes and metadata are hashed in the run manifest.
+
+**GNSS constellation (optional).** A `[gnss]` section creates one platform and emitter per GPS satellite from a hashed RINEX 2.11 or 3.0x navigation file.
+
+- **Orbit and clock:** the IS-GPS-200N user equations on the quantised values the message carries. Each new ephemeris set takes over at a 30 s frame boundary, at the start of its fit interval, and is a trajectory knot.
+- **Satellite time:** t + Δt\_SV − T\_GD, applied to code and carrier, plus an optional extra error (fixed or random) that the message does not contain.
+- **Signal:** one source sample per chip. The resampling kernel includes the exact chip shape, a 20.46 MHz satellite band limit and the receiver's response.
+- **Power:** −158.5 dBW at a 0 dBic antenna from any visible satellite, from an RHCP pattern that offsets range across the Earth's disc (isoflux).
+- **Visibility:** the horizon, or an elevation mask, is checked on a fixed 1 s grid, so block size never changes output.
+- **Simplifications:** nadir pointing without Sun-tracking yaw, no antenna phase-centre offset, dummy almanac pages.
 
 ## Receiver model
 
@@ -359,6 +369,11 @@ Prompt 0 records the initial numeric, timebase, resource and transport contracts
 | Code–carrier divergence | CW satellite pass; rendered phase against envelope delay | 2·I within the existing delay and phase budgets |
 | Atmosphere isolation | Link below the shell with the ionosphere on or off; atmosphere omitted | Bit-identical; existing hashes unchanged |
 | Atmosphere replay | Changed IONEX bytes; different thread counts | Replay rejected; identical hashes |
+| GPS orbit and clock | Broadcast user equations against an independent Python reference | Position within 1 mm |
+| GPS acquisition | Independent receiver searches all 32 PRNs in a rendered recording | Exactly the visible satellites, within 0.05 chips and 5 Hz of truth |
+| GPS message | Independent tracking and LNAV decoder (parity, time of week) | Ephemeris words bit-exact |
+| GPS replay | Different threads and block lengths; changed RINEX bytes | Identical hashes; replay rejected |
+| GNSS-SDR | External receiver on a 45 s recording (`cargo xtask validate gnss --smoke`) | Acquires, tracks and decodes every visible satellite |
 | HIL power | Analyzer at the device under test against commanded power | Within calibration tolerance |
 | Realism | Comparison with real 1030/1090 MHz captures, where permitted | Pulse shape, spectrum and reply-rate statistics agree |
 | Out-of-band rejection | Emitters outside and straddling a channel, e.g. 1030 MHz interrogations into a 1090 MHz channel | No aliased images; in-band level matches the selected H_rx or B_out within 0.1 dB |

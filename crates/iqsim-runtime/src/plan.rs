@@ -416,6 +416,18 @@ pub enum Generator {
         /// RRC excess bandwidth.
         rolloff: f64,
     },
+    /// The chips of one GPS satellite (contracts §33).
+    GpsL1Ca {
+        /// PRN.
+        prn: u8,
+        /// Satellite time of the first chip, GPS seconds since 1980.
+        start_gps_s: i64,
+        /// Satellite time after the last chip.
+        end_gps_s: i64,
+        /// The navigation message. The navigation file's hash identifies it.
+        #[serde(skip)]
+        message: Arc<iqsim_waveform::gps_l1ca::Lnav>,
+    },
     /// Equal-amplitude signed bins in accumulation order.
     Multitone(Vec<i32>),
     /// Amplitude modulation depth.
@@ -462,7 +474,7 @@ impl Generator {
                 *samples_per_symbol,
                 *rolloff,
             ),
-            Self::Relay(_) => Err(iqsim_waveform::ContinuousError::Range),
+            Self::Relay(_) | Self::GpsL1Ca { .. } => Err(iqsim_waveform::ContinuousError::Range),
             Self::Multitone(bins) => MemorySource::multitone(n, bins),
             Self::Am(m) => MemorySource::analog(n, Analog::Am(*m)),
             Self::Fm(b) => MemorySource::analog(n, Analog::Fm(*b)),
@@ -780,6 +792,10 @@ pub struct ResolvedScenario {
     /// Optional physical delays and broadcast corrections.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub atmosphere: Option<crate::atmosphere::ResolvedAtmosphere>,
+    /// The GPS constellation, whose satellites are also platforms and emitters
+    /// (resolver 19).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gnss: Option<crate::gnss::ResolvedGnss>,
     /// Antenna definitions, in file order.
     pub antennas: Vec<ResolvedAntenna>,
     /// Platforms, in file order, with their trajectory fingerprints, mounts and
@@ -855,6 +871,9 @@ impl ResolvedScenario {
             self.atmosphere.as_mut().and_then(|a| a.ionosphere.as_mut())
         {
             *path = f(path);
+        }
+        if let Some(g) = &mut self.gnss {
+            g.path = f(&g.path);
         }
         if let Some(hil) = &mut self.hil {
             for d in &mut hil.devices {
@@ -986,7 +1005,8 @@ pub struct ResolvedPlatform {
     pub orbit: Option<OrbitFile>,
     /// Name.
     pub name: String,
-    /// Trajectory kind: `static`, `maneuvers`, `route`, `track`, `sgp4` or `ground`.
+    /// Trajectory kind: `static`, `maneuvers`, `route`, `track`, `sgp4`, `ground` or
+    /// `gps` (a satellite of the `[gnss]` section).
     pub kind: String,
     /// Trajectory span start, ps (absent: unbounded).
     pub span_start_ps: Option<i64>,
@@ -1013,7 +1033,7 @@ const FINGERPRINT_LOOKBACK_PS: i64 = 1_000_000_000_000;
 /// and the run end.
 fn resolved_platform(
     name: &str,
-    kind: TrajectoryKind,
+    kind: &str,
     t: &dyn Trajectory,
     until: TruthTime,
 ) -> Result<ResolvedPlatform, ResolveError> {
@@ -1059,15 +1079,7 @@ fn resolved_platform(
     Ok(ResolvedPlatform {
         orbit: None,
         name: name.to_owned(),
-        kind: match kind {
-            TrajectoryKind::Static => "static",
-            TrajectoryKind::Maneuvers => "maneuvers",
-            TrajectoryKind::Route => "route",
-            TrajectoryKind::Track => "track",
-            TrajectoryKind::Sgp4 => "sgp4",
-            TrajectoryKind::Ground => "ground",
-        }
-        .to_owned(),
+        kind: kind.to_owned(),
         span_start_ps: span.start.map(TruthTime::as_ps),
         span_end_ps: span.end.map(TruthTime::as_ps),
         knots: knots.len() as u64,
@@ -1305,7 +1317,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         .map_err(|d| ResolveError(d.message))?;
     let propagation = crate::propagation::resolve_propagation(scenario, base)
         .map_err(|d| ResolveError(d.message))?;
-    let (antennas, grids) = resolve_antennas(scenario, base)?;
+    let (mut antennas, grids) = resolve_antennas(scenario, base)?;
     // Every trajectory, built until the last instant the run evaluates (a plan that
     // ends earlier continues straight and level), with a fingerprint of what it
     // evaluates to. The last block is fitted whole and a clock offset moves sampling
@@ -1483,12 +1495,32 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         } else {
             crate::trajectory::build_until(p, &model, ground.ground(), until)?
         };
-        let mut rp = resolved_platform(&name, p.trajectory.kind, &*t, until)?;
+        let kind = match p.trajectory.kind {
+            TrajectoryKind::Static => "static",
+            TrajectoryKind::Maneuvers => "maneuvers",
+            TrajectoryKind::Route => "route",
+            TrajectoryKind::Track => "track",
+            TrajectoryKind::Sgp4 => "sgp4",
+            TrajectoryKind::Ground => "ground",
+        };
+        let mut rp = resolved_platform(&name, kind, &*t, until)?;
         rp.orbit = file;
         rp.mounts = resolve_mounts(p);
         rp.airframe = resolve_airframe(p, base)?;
         platforms.push(rp);
         trajectories.0.insert(name, t);
+    }
+    let constellation =
+        crate::gnss::resolve_gnss(scenario, base, until).map_err(|d| ResolveError(d.message))?;
+    if let Some(c) = &constellation {
+        antennas.push(c.antenna.clone());
+        for s in &c.gnss.satellites {
+            let mut rp = resolved_platform(&s.name, "gps", &*s.orbit, until)?;
+            rp.mounts.push(c.mount.clone());
+            platforms.push(rp);
+            let orbit: Arc<dyn Trajectory> = Arc::clone(&s.orbit) as _;
+            trajectories.0.insert(s.name.clone(), orbit);
+        }
     }
     let position_of = |name: &str, owner: &str| -> Result<[f64; 3], ResolveError> {
         let t = trajectories
@@ -2065,6 +2097,10 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
             }
         }
     }
+    let gnss = constellation.map(|c| {
+        emitters.extend(c.emitters);
+        c.gnss
+    });
     let consumer_knowledge = scenario.consumer_knowledge.survey_error.as_ref().map(|e| {
         let sigma = e.get_ref().meters();
         ResolvedKnowledge {
@@ -2100,6 +2136,7 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
         world,
         propagation,
         atmosphere,
+        gnss,
         antennas,
         platforms,
         emitters,
@@ -2132,8 +2169,9 @@ pub fn resolve(scenario: &Scenario, base: &Path) -> Result<ResolvedScenario, Res
 /// hardware-in-the-loop radios, mappings and calibration; 14 since prompt 25:
 /// timed SDR input; 15 since prompt 26: generated multitone periods; 16: expanded waveform library;
 /// 17 since prompt 27: SGP4, relay dependencies and PL frames,
-/// 18 since prompt 29: atmosphere models, broadcast coefficients and IONEX maps).
-pub const RESOLVER_VERSION: u32 = 18;
+/// 18 since prompt 29: atmosphere models, broadcast coefficients and IONEX maps,
+/// 19 since prompt 30: the GPS constellation).
+pub const RESOLVER_VERSION: u32 = 19;
 
 /// Default pulse rise and fall, ps (50 ns; the scenario's default).
 pub const DEFAULT_EDGE_PS: i64 = iqsim_scenario::DEFAULT_PULSE_EDGE_PS;
@@ -2651,6 +2689,7 @@ impl RunPlan {
                 });
             }
             emitters.push(SceneEmitter {
+                satellite: resolved.gnss.as_ref().and_then(|g| g.satellite(&e.name)),
                 trajectory: trajectory(&e.platform, &owner)?,
                 mount: mount.clone(),
                 carrier_uhz: e.carrier_uhz,
@@ -2667,6 +2706,7 @@ impl RunPlan {
                     ..mount
                 };
                 emitters.push(SceneEmitter {
+                    satellite: None,
                     trajectory: trajectory(&e.platform, &owner)?,
                     mount: control,
                     carrier_uhz: e.carrier_uhz,
@@ -2716,6 +2756,14 @@ impl RunPlan {
                         .map_err(|e| ResolveError(format!("{owner}: {e}")))
                 };
                 a.check_coverage(at(0)?, at(s.sample_count.saturating_sub(1))?)
+                    .map_err(|e| ResolveError(format!("{owner}: {e}")))?;
+            }
+            if let Some(g) = &resolved.gnss {
+                let first =
+                    iqsim_core::ClockMap::instant(&clocks.sampling, iqsim_core::SampleIndex::ZERO);
+                first
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| g.check_start(t.ps().as_ps()))
                     .map_err(|e| ResolveError(format!("{owner}: {e}")))?;
             }
             let format = if s.format == "ci16_le" {
@@ -2794,9 +2842,30 @@ pub(crate) fn native_response(
 
 fn open_source(src: &ResolvedIqSource, name: &str) -> Result<ContinuousSpec, ResolveError> {
     let owner = format!("emitter \"{name}\"");
+    let mut chips = None;
     let source = if matches!(src.generator, Some(Generator::Relay(_))) {
         // Replaced in topological order after resolving every antenna mount.
         SharedSource::new(crate::rx::Unbound(src.sample_count))
+    } else if let Some(Generator::GpsL1Ca {
+        prn,
+        start_gps_s,
+        end_gps_s,
+        message,
+    }) = &src.generator
+    {
+        chips = Some(
+            SampleRate::from_hz(crate::gnss::RESPONSE_RATE_HZ)
+                .map_err(|e| ResolveError(format!("{owner}: {e}")))?,
+        );
+        let source = iqsim_waveform::gps_l1ca::L1ca::new(
+            *prn,
+            iqsim_waveform::gps_l1ca::Lnav::clone(message),
+            *start_gps_s,
+            *end_gps_s,
+        );
+        SharedSource::new(
+            source.ok_or_else(|| ResolveError(format!("{owner}: invalid chip range")))?,
+        )
     } else if let Some(generator) = &src.generator {
         let period = u32::try_from(src.sample_count)
             .map_err(|_| ResolveError(format!("{owner}: invalid generated period")))?;
@@ -2841,6 +2910,7 @@ fn open_source(src: &ResolvedIqSource, name: &str) -> Result<ContinuousSpec, Res
         response: src.response.spec(),
         scale: src.scale,
         peak: src.peak,
+        chips,
     })
 }
 

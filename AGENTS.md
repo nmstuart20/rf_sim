@@ -42,7 +42,8 @@ crates/iqsim-testkit       test support: golden-hash helper (dev-dependency only
 crates/iqsim-cli           the `sim` binary
 xtask/                     cargo xtask ci | bless | gpu-test | deps
 tests/golden/              checked-in SHA-256 golden files
-tests/tools/               iqsim-testtools: independent Mode A/C decoder and estimator (no iqsim deps)
+tests/tools/               iqsim-testtools: independent Mode A/C decoder and estimator, GPS receiver (no iqsim deps)
+tests/gnss-sdr/            GNSS-SDR configuration for the smoke test
 schema/                    generated JSON Schemas (checked in; `cargo xtask schema`)
 examples/                  example scenarios (must lint clean)
 docs/                      contracts.md, progress.md (summary), history/ (full per-prompt handoffs)
@@ -84,6 +85,7 @@ cargo xtask ci        # fmt check, clippy -D warnings, all tests, rustdoc -D war
 cargo xtask bless     # regenerate golden hashes (IQSIM_BLESS=1); extra args go to cargo test
 cargo xtask gpu-test  # CUDA tests (placeholder until prompt 20)
 cargo xtask deps      # dependency-graph rules only
+cargo xtask validate gnss --smoke   # GNSS-SDR (podman, pinned image) receives the GPS constellation; not part of ci
 cargo xtask schema    # regenerate schema/scenario.schema.json (a test fails while it is stale)
 cargo run -p iqsim-cli -- --help
 cargo run -p iqsim-cli -- run --offline examples/minimal.toml --out <dir>   # then: sim replay <dir>/run/manifest.json

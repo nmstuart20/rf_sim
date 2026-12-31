@@ -141,6 +141,7 @@ Floating point is allowed only where its rounding is fixed by construction.
   | 5 | `InjectedNoise` (prompt 16) | 0 | emitter | 0, native source sample index |
   | 6 | `RelayNoise` (prompt 27) | 0 | relay emitter | 0, native white sample index |
   | 7 | `DvbPayload` (prompt 27) | 0 | emitter | 0, payload symbol index in period |
+  | 8 | `SatelliteClockError` (prompt 30) | 0 | satellite emitter | 0; sample 0: I·√2 the constant clock error (§33.3) |
 
 - **Entity ids (prompt 6).** A receiver's entity id is the first four bytes, little-endian, of SHA-256(`"iqsim.entity.v1\0"` ‖ name). It does not depend on file order, so reordering a scenario keeps every noise stream. Two receivers whose ids collide are rejected at resolution. Since prompt 11 emitters get ids the same way (the behavior entity id, §16.1); two emitters whose ids collide are rejected at resolution. An emitter and a receiver may share an id: their streams have different kinds.
 - **Gaussian noise (settled, prompt 3).** `noise(seed, entity, stream, n) -> (f32, f32)` (or `NoiseStream::sample`) is circularly symmetric complex Gaussian with **unit complex power**: `E[I²] = E[Q²] = ½`, `E[I·Q] = 0`, `E|z|² = 1`. Scale it by the RMS voltage of the wanted noise power (§2). Sample n uses one block at counter (n, 0):
@@ -426,13 +427,13 @@ K is φ convolved with h shifted to the offset, exactly as an edge table is the 
 
 **Kernel construction** (`ResampleKernel::build`, f64 + libm, fixed order). The frequency integral runs over the band where both responses exceed erfc(8)/2, with 8-point Gauss–Legendre on equal panels (half a cycle of e^{j2πνt} at the largest |t| and at least 8 per σ). Panels double until no tap moves by more than 10⁻⁹ of the largest (`KERNEL_QUADRATURE_BOUND`), up to six doublings, else `Quadrature`. K is truncated to supp φ + supp h, which costs at most ~10⁻⁷·(‖φ‖₁ + ‖h‖₁). Key: `ResampleKey = (φ id, H id, offset µHz)`; ids cover rates, tap kind and centre.
 
-**Stage 1** (`filter_window`, control plane, per source × target × block). z is evaluated on a grid of U = 2^log2_up points per native sample: `z[m] = Σ_i x[⌊m/U⌋ − i]·K((m mod U)/U + i)`, summed in f64 over increasing i (complex products as `xr·kr − xi·ki`, `xr·ki + xi·kr`), each point multiplied by the source's level factor (1, or 1/RMS) and rounded once to f32, so z is near unit scale whatever the recording's raw level. U is the smallest power of two ≤ 32 with `lagrange6_error(ν_max) ≤ 2·10⁻⁶` (`FARROW_ERROR_BOUND`), `ν_max = min(f_s,φ, |Δf| + f_s,H)/(U·F_n)`; `lagrange6_error` is the worst |interpolated − 1| of a unit tone over 513 values of μ. U = 16 suffices for any content up to native Nyquist (2.8·10⁻⁷).
+**Stage 1** (`filter_window`, control plane, per source × target × block). z is evaluated on a grid of U = 2^log2_up points per native sample: `z[m] = Σ_i x[⌊m/U⌋ − i]·K((m mod U)/U + i)`, summed in f64 over increasing i (complex products as `xr·kr − xi·ki`, `xr·ki + xi·kr`), each point multiplied by the source's level factor (1, or 1/RMS) and rounded once to f32, so z is near unit scale whatever the recording's raw level. U is the smallest power of two ≤ 256 (32 before prompt 30; only sources of chips, §33.4, exceed 16) with `lagrange6_error(ν_max) ≤ 2·10⁻⁶` (`FARROW_ERROR_BOUND`), `ν_max = min(f_s,φ, |Δf| + f_s,H)/(U·F_n)`; `lagrange6_error` is the worst |interpolated − 1| of a unit tone over 513 values of μ. U = 16 suffices for any content up to native Nyquist (2.8·10⁻⁷).
 - **History and halos.** Each z[m] is a pure function of m and the source, so windows of different block splits are bit-identical where they overlap. No filter state is carried: each window reads its own halo (`source_span`) from the immutable source.
 - **Boundary padding** (`SourceTimeline`): zeros before sample 0 for every policy (the onset is band-limited by K). After sample N − 1: zeros (`stop`, `zero_pad`) or `x[n mod N]` (`loop`, the seam is sample N − 1 followed directly by sample 0, no gap or crossfade, band-limited by K). `stop` is strict: a block whose retarded coordinate passes N − 1 (`w_max > (N − 1)·2³²`) over the samples the run keeps fails with `SourceExhausted` (the builder's `with_sample_limit` excludes the discarded tail of a final partial block); its filter halo past the end still reads zeros.
 - **Group delay.** The target's τ_g only (φ is zero-phase); stage 2 adds none.
 - **Lookahead.** A z point reads `i ∈ tap_range()` native samples around it (supp φ + supp h), plus 3 cells of Farrow lookahead. For a recorded file this is known in advance. A live or generated source must count it as filter lookahead for the commit boundary (§4).
 
-**Stage 2** (render kernel, f32). Work-list emission kind `EMISSION_CONTINUOUS` (3) points to a `ContinuousEmission { window }`; windows live in the block's `SourceWindowArena` (`SourceWindowHeader { first, len, log2_up, peak }`, 24 bytes, ≤ 2²⁶ points, log2_up ≤ 5). The path coordinate uses `COORD_NATIVE_SAMPLES`: Q32.32 native samples relative to the window's z[0]. Per sample, every operation separate, per component:
+**Stage 2** (render kernel, f32). Work-list emission kind `EMISSION_CONTINUOUS` (3) points to a `ContinuousEmission { window }`; windows live in the block's `SourceWindowArena` (`SourceWindowHeader { first, len, log2_up, peak }`, 24 bytes, ≤ 2²⁶ points, log2_up ≤ 8). The path coordinate uses `COORD_NATIVE_SAMPLES`: Q32.32 native samples relative to the window's z[0]. Per sample, every operation separate, per component:
 1. `u = w << log2_up`, `m = u >> 32`, `μ = f32((u mod 2³²) >> 8)·2⁻²⁴` (exact).
 2. For j = 1..5: `c_j = FARROW[j][0]·z[m−2] + FARROW[j][1]·z[m−1] + … + FARROW[j][5]·z[m+3]`, accumulated left to right from the first product.
 3. `y = c5`; then `y = c_j + μ·y` for j = 4, 3, 2, 1; then `out = z[m] + μ·y`.
@@ -493,6 +494,7 @@ A versioned document written alongside every run. It is never part of consumer-v
 - **Since prompt 23f (resolver 12).** The optional resolved `propagation` record holds the effective k, reflection settings and material identity (§26.5). A built-in preset records the P.527 edition and preset name. An external table registers one `ground_table` asset with canonical format and coverage metadata. This appends an asset kind as in prompt 10 and extends the resolved JSON. Manifest schema 3, truth schema 4, scenario schema version 1 and numeric contract 0 remain unchanged. Older scenarios omit the new record and change only in resolver version within the resolved JSON.
 - **Since prompt 23k (truth schema 5).** Per-ray fits and propagation diagnostics are privileged (§26.10). Listener receptions include obstruction and applied loss. Manifest and resolver versions are unchanged.
 - **Since prompt 29 (resolver 18; truth schema 6 only with an atmosphere).** The optional resolved `atmosphere` record holds the GPS − UTC offset, the troposphere model with its mapping and surface weather, the ionosphere model and the broadcast coefficients (§32). An IONEX file is one `ionex_map` asset (logical name `atmosphere.ionosphere.ionex`, format `ionex/1`). This appends an asset kind as in prompt 10. Manifest schema 3, scenario schema version 1 and numeric contract 0 are unchanged. A scenario without `[atmosphere]` changes only in resolver version and keeps truth schema 5 byte for byte.
+- **Since prompt 30 (resolver 19; truth schema 7 only with a constellation).** The optional resolved `gnss` record holds the file version, GPS − UTC offset, power, mask, message coefficients and each satellite's data sets and clock error (§33). The RINEX file is one `gnss_navigation` asset (logical name `gnss.navigation`). This appends an asset kind. A scenario without `[gnss]` changes only in resolver version.
 - **Since prompt 20 (manifest schema unchanged).** `build.features` is `["cuda"]` and `build.cuda` is `{toolkit, fatbin_sha256, architectures}` when the binary was built with the CUDA backend, whichever backend the run used. `backend.name` may be `cuda`, and `backend` may hold `device` and `fallback` (§23.6). Every new field is omitted when absent, so default-build manifests are unchanged.
 - `backend` (name, threads, device, fallback) and `nondeterministic` (wall-clock start/end, host, render seconds) are excluded from `deterministic_sha256`.
 - **Canonical JSON (decided, prompt 6):** "iqsim canonical JSON v1": no whitespace, object keys sorted by UTF-8 bytes, serde_json string escaping, decimal integers and serde_json's shortest round-trip floats (`float_roundtrip` is enabled so parsing gives the same bits back). It is RFC 8785 except for float formatting outside 10⁻⁶..10²¹; exact quantities are integers, so they never reach that difference.
@@ -951,7 +953,7 @@ All in `iqsim-geo::trajectory`, f64 through `libm`, separate multiplies and adds
 ### 14.1 Light time
 
 - Every path solves `|r_rx(t) − r_tx(t − τ)| = c·τ` in the pseudo-inertial ECI frame (§12.1), each endpoint rotated at its own instant (`EarthOrientation::at`), velocities including ω × r. Earth rotation during the light time (the Sagnac term) is therefore included: ≈ 155 ps on a 30 km east–west link at the equator.
-- `solve_receive(rx, tx, t)`: fixed-point iteration from τ₀ = |r_rx(t) − r_tx(t)|/c, `τₙ₊₁ = |r_rx(t) − r_tx(t − τₙ)|/c`, with `t − τ` formed as Q64.64 ps (`instant_offset`, τ rounded once to f64 ps then scaled exactly by 2⁶⁴; |τ| ≤ 10⁶ s), so no absolute time meets a float product. **Stopping rule:** stop when `|τₙ₊₁ − τₙ| ≤ max(10⁻¹⁶ s, 4·ulp(τₙ₊₁))`, at most 10 updates (`NoConvergence` beyond); the transmitter is then evaluated once more at `t − τₙ₊₁`, and τ is reported as that distance / c, so τ, the range and the endpoint states agree. The map contracts with factor β ≈ |v_tx|/c (3·10⁻⁵ for LEO), so the remaining error is ≈ β/(1−β) times the last step (< 10⁻²⁰ s); LEO and GEO converge in 3 updates (tests assert ≤ 5). Coincident endpoints are an error.
+- `solve_receive(rx, tx, t)`: fixed-point iteration from τ₀ = |r_rx(t) − r_tx(t)|/c, `τₙ₊₁ = |r_rx(t) − r_tx(t − τₙ)|/c`, with `t − τ` formed as Q64.64 ps (`instant_offset`, τ rounded once to f64 ps then scaled exactly by 2⁶⁴; |τ| ≤ 10⁶ s), so no absolute time meets a float product. **Stopping rule:** stop when `|τₙ₊₁ − τₙ| ≤ max(10⁻¹⁶ s, 4·ulp(τₙ₊₁))`, at most 10 updates (`NoConvergence` beyond); the transmitter is then evaluated once more at `t − τₙ₊₁`, and τ is reported as that distance / c, so τ, the range and the endpoint states agree. The map contracts with factor β ≈ |v_tx|/c (3·10⁻⁵ for LEO), so the remaining error is ≈ β/(1−β) times the last step (< 10⁻²⁰ s); LEO and GEO converge in 3 updates (tests assert ≤ 5). Coincident endpoints are an error. **Steps (prompt 30):** a transmitter whose position steps at an instant (a new broadcast ephemeris, §33.2) can make the iteration alternate between the two sides. On the last update only, that 2-cycle is accepted with the state after the step instead of failing. No converging solution changes.
 - `tau_rate` = dτ/dt = `û·(v_rx − v_tx)/(c − û·v_tx)` (ECI, û from transmitter to receiver). The received carrier's Doppler shift is `−f_e·τ̇`.
 - `solve_emit(rx, tx, t_e)` solves `|r_rx(t_e + τ) − r_tx(t_e)| = c·τ` the same way; it maps a transmitter knot (emission time) to its receive time.
 - The first guess evaluates the moving endpoint at the fixed instant **clamped into its span** (review fix: a transmitter knot before the receiver's start, or a reception after the transmitter's end, made the first guess fail although the solution was valid).
@@ -2118,3 +2120,55 @@ Only a run with `[atmosphere]` writes `truth_schema_version` 6 (user decision). 
 - `iqsim-geo/tests/atmosphere.rs`: all models against the Python references in `tests/reference/atmosphere` (IS-GPS-200N, Saastamoinen and Niell, P.453-14, P.835-7 and IONEX, written independently). Klobuchar and IONEX agree within 1 mm at L1 (in fact 10⁻⁹ relative). The integral is within 0.6 % of Saastamoinen and Niell from 15° to 90°, 2.40 m at zenith and 87.8 m at the horizon. Also rates, smoothness across panels and shell isolation.
 - `iqsim-runtime/tests/atmosphere.rs`: rendered carrier phase against the fitted envelope delay follows 2·I over ten minutes of a satellite pass; fit budgets at L1 and 137.5 MHz with the Klobuchar split; a link below the shell is bit-identical; thread counts and replay; truth stays private; reflected pulses inside the windows; the relay uplink's own delay.
 - `iqsim-runtime/tests/behavior.rs`: listener delays and window selections with a troposphere. `atmosphere.rs`, `bundle.rs` and `pipeline/changes.rs` unit tests: coverage, carriers, advisories, changed IONEX bytes, relocation, live retunes.
+
+## 33. GPS L1 C/A constellation (prompt 30)
+
+`[gnss]` is optional. Omitting it renders the same bits as before prompt 30. Sections and tables below are those of **IS-GPS-200N** (1 August 2022). Code: `iqsim_geo::gnss`, `iqsim_waveform::gps_l1ca`, `iqsim_antenna::Isoflux`, `iqsim_runtime::gnss`, `geometry/visibility.rs`.
+
+### 33.1 Section and expansion
+
+- `navigation = { path }` (required), `satellites` (default all), `elevation_mask`, `received_power` (−158.5 dBW), `gps_utc_offset` (default 18 s, or the value in `[atmosphere]`), `random_clock_error`, `clock_errors`.
+- Each satellite becomes a platform and an emitter named `gps-gNN`, with mount `l1` and antenna `gnss.isoflux`, through the ordinary link chain. Relays cannot take these emitters as inputs.
+- An epoch before 1980-01-06 is an error, and one before 2017-01-01 needs an explicit offset.
+- Without `satellites`, those whose data sets do not cover the run are left out with a warning. A listed one that is not covered is an error.
+- **RINEX subset:** 2.10 and 2.11 GPS files, 3.02 to 3.05 GPS or mixed files (GPS LNAV records only). Values are rounded to message integers; one that does not fit its field is an error with its line.
+
+### 33.2 Orbit
+
+- Position, velocity and acceleration follow the user algorithm (20.3.3.4.3, Table 20-IV) on the **quantised** message values, with the ICD's π, μ and Ω̇e. Acceleration is the exact derivative of the velocity, which differs from sheet 4's gravity model by up to 1.4·10⁻⁵ m/s².
+- The result is Earth-fixed at the transmit instant and enters ECI through §12.1. ω_E and Ω̇e differ in the last digits, which moves a satellite by about 3.5 µm over a light time.
+- **Data set in use:** the latest whose start has passed. A set starts at the first 30 s frame boundary at or after t_oe minus half its fit interval. Each start is a trajectory knot and steps position and clock by a small amount, as the real broadcast does.
+- **Attitude (declared simplification):** +z to the Earth's centre, +x in the orbit plane, on the side of the inertial velocity. No Sun-tracking yaw. No antenna phase-centre offset: the ephemeris already refers to the phase centre.
+
+### 33.3 Clock
+
+Satellite time = t + Δt_SV − T_GD + extra, with Δt_SV = a_f0 + a_f1Δt + a_f2Δt² + F·e·√A·sin E (20.3.3.3.3.1, 20.3.3.3.3.2). It applies to code and carrier alike. `extra` is the sum of a fixed offset and drift (`clock_errors`) and a constant drawn from `StreamKind::SatelliteClockError` (code 8, `random_clock_error`). The message never contains it.
+
+### 33.4 Signal
+
+- Source sample n is chip n (±1) of C/A code (3.3.2.3, Table 3-Ia) ⊕ LNAV at 1.023 Mchip/s, evaluated at the retarded satellite time. Received code phase therefore follows the path's coordinate, with no second resampler.
+- **Chip kernel:** `ResampleKernel::build_chips` multiplies the integrand of §5.6 by the chip's transform sinc(ν)·e^{−jπν}. φ is the satellite band limit: flat to 10.23 MHz (3.3.1.1), 80 dB down at 15.345 MHz. U = 64 at 4 MS/s.
+- Points whose taps all read ±1 are summed eight taps at a time from a table. The choice depends only on the samples a point reads.
+- **Message** (Appendix II): subframes 1 to 3 from the same integers as the orbit, subframe 4 page 18 with the Klobuchar values (from `[atmosphere.broadcast]` or else the file) and the file's UTC values, page 25 health and configuration. Almanac pages carry the dummy satellite 0 (20.3.3.5.1.2). NMCT page 13 is marked unavailable. AODO is 31. TOW, WN mod 1024 and parity follow 20.3.3 and 20.3.5. WN is the week of the frame being sent, also when a set is held past a week change for want of a successor.
+
+### 33.5 Visibility
+
+Decided at each whole second of true receive time and held until the next. A satellite is received while the straight line misses the ellipsoid and, with a mask, while its elevation above the receiver's own horizontal plane is at least the mask (also for a receiver above the constellation). Terrain has no part in the decision, and a hidden satellite is never asked for a terrain profile. Its appearance is a hard edge (split reason `visibility`).
+
+### 33.6 Power
+
+The isoflux pattern (declared model, RHCP, 13 dBi peak at the angle of 5° elevation) cancels the change of range over the Earth's disc at the nominal orbit radius. Every visible satellite then arrives at about −158.5 dBW at a 0 dBic antenna (3.3.1.6). Beyond the disc the gain falls 18 dB in 9.16°, to a floor 40 dB below the peak.
+
+### 33.7 Fits that no block length changes
+
+Other paths are fitted block by block, so the block length is part of a run's identity. Satellite paths are fitted on cells of the **absolute sample index** (the largest power of two of samples within 1 ms; the run's end also ends a cell) and cut to the block. The delay, phase and coordinate polynomials are cut exactly (`BlockPoly::tail`). The amplitude is constant within a cell, which is halved until the usual budget holds. A recording of satellites alone is therefore bit-identical for every block length.
+
+### 33.8 Truth
+
+Schema 7, only with `[gnss]`. A satellite link's `delay_s` is the physical delay without the clock; `doppler_hz`, direct and reflected, includes the clock's rate. A satellite hidden at the first sample has no terrain or reflection fields, and `path_delays` has no rows for the time it is hidden. `satellite` adds `visible`, `elevation_deg`, `clock_offset_s` and `clock_rate`. `gnss.streams` lists the receive-time seconds `[from, to)` in which each satellite is received.
+
+### 33.9 Validation
+
+- `tests/reference/gnss_reference.py`: 648 orbit and clock evaluations and 102 subframes. Largest position difference 0.13 µm; all words equal.
+- `iqsim-runtime/tests/gnss.rs` with the independent receiver in `iqsim-testtools`: acquisition, message, mask, block lengths, threads, replay and bundle.
+- `cargo xtask validate gnss --smoke`: GNSS-SDR in a pinned container, never part of `ci`. GNSS-SDR is GPL-3.0 and only ever runs as a separate program.

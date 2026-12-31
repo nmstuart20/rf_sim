@@ -1,0 +1,2068 @@
+{
+ "conventions": {
+  "aodo_raw": 31,
+  "cycle_prn": 5,
+  "cycle_start_tow_s": 468000,
+  "cycle_week": 2320,
+  "dt_ls_s": 18,
+  "ephemeris_prns": [
+   5,
+   13,
+   17,
+   30
+  ],
+  "page18_raw": {
+   "a0_raw": -3,
+   "a1_raw": -2,
+   "alpha_raw": [
+    19,
+    3,
+    -2,
+    -2
+   ],
+   "beta_raw": [
+    61,
+    10,
+    -3,
+    -5
+   ],
+   "dn_raw": 1,
+   "dt_ls_raw": 18,
+   "dt_lsf_raw": 18,
+   "tot_raw": 15,
+   "wn_lsf_raw": 17,
+   "wnt_raw": 17
+  },
+  "sv_health_table": {
+   "1": 63,
+   "10": 0,
+   "11": 0,
+   "12": 0,
+   "13": 0,
+   "14": 0,
+   "15": 0,
+   "16": 0,
+   "17": 0,
+   "18": 0,
+   "19": 0,
+   "2": 0,
+   "20": 0,
+   "21": 0,
+   "22": 0,
+   "23": 0,
+   "24": 0,
+   "25": 0,
+   "26": 0,
+   "27": 0,
+   "28": 0,
+   "29": 0,
+   "3": 0,
+   "30": 0,
+   "31": 0,
+   "32": 0,
+   "4": 0,
+   "5": 0,
+   "6": 0,
+   "7": 0,
+   "8": 0,
+   "9": 0
+  },
+  "word_format": "8-digit lowercase hex of 30-bit transmitted word (MSB = D1, LSB = D30)"
+ },
+ "cycle_subframes": [
+  {
+   "page": 1,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468018,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26168480",
+    "1e6aaaa9",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555559c"
+   ]
+  },
+  {
+   "page": 1,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468024,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2616a508",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 2,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468048,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261724d4",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 2,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468054,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261745a4",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 3,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468078,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2617c4b0",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 3,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468084,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2617e538",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 4,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468108,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261864d0",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 4,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468114,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261885ec",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 5,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468138,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26190430",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 5,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468144,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261925b8",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 6,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468168,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2619a4ac",
+    "1e6aaaa9",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555559c"
+   ]
+  },
+  {
+   "page": 6,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468174,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2619c5dc",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 7,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468198,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261a4498",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 7,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468204,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261a6510",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 8,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468228,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261ae404",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 8,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468234,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261b05f0",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 9,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468258,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261b84e4",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 9,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468264,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261ba56c",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 10,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468288,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261c2410",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 10,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468294,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261c4560",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 11,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468318,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261cc474",
+    "1e6aaaa9",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555559c"
+   ]
+  },
+  {
+   "page": 11,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468324,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261ce5fc",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 12,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468348,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261d6420",
+    "1faaaa89",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555559c"
+   ]
+  },
+  {
+   "page": 12,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468354,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261d851c",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 13,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468378,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261e0458",
+    "1d282091",
+    "3df7df4b",
+    "3df7df62",
+    "020820b4",
+    "0208209d",
+    "3df7df4b",
+    "3df7df62",
+    "020820b4"
+   ]
+  },
+  {
+   "page": 13,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468384,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261e25d0",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 14,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468408,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261ea4c4",
+    "1d6aaab1",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555559c"
+   ]
+  },
+  {
+   "page": 14,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468414,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261ec5b4",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 15,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468438,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261f4468",
+    "1daaaaa6",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa30"
+   ]
+  },
+  {
+   "page": 15,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468444,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261f65e0",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 16,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468468,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261fe4f4",
+    "1e6aaaa9",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555559c"
+   ]
+  },
+  {
+   "page": 16,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468474,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26200510",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 17,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468498,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26208404",
+    "1dc8081b",
+    "37f7f7ec",
+    "08080813",
+    "37f7f7ec",
+    "08080813",
+    "37f7f7ec",
+    "08080813",
+    "37f7ff50"
+   ]
+  },
+  {
+   "page": 17,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468504,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2620a58c",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 18,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468528,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26212450",
+    "1e04c0e3",
+    "0040708e",
+    "02bf7efd",
+    "00000046",
+    "3fffffea",
+    "3f43c468",
+    "04844063",
+    "3b7fff5c"
+   ]
+  },
+  {
+   "page": 18,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468534,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26214520",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 19,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468558,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2621c434",
+    "1eaaaabe",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa30"
+   ]
+  },
+  {
+   "page": 19,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468564,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2621e5bc",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 20,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468588,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "262264f8",
+    "1eeaaab3",
+    "15555543",
+    "15555543",
+    "15555543",
+    "15555543",
+    "15555543",
+    "15555543",
+    "15555510"
+   ]
+  },
+  {
+   "page": 20,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468594,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "262285c4",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 21,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468618,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26230418",
+    "1e6aaaa9",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555559c"
+   ]
+  },
+  {
+   "page": 21,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468624,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26232590",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 22,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468648,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2623a484",
+    "1f2aaa93",
+    "15555543",
+    "15555543",
+    "15555543",
+    "15555543",
+    "15555543",
+    "15555543",
+    "15555510"
+   ]
+  },
+  {
+   "page": 22,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468654,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2623c5f4",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 23,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468678,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26244488",
+    "1f6aaa9e",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa30"
+   ]
+  },
+  {
+   "page": 23,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468684,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26246500",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 24,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468708,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2624e414",
+    "1faaaa89",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555559c"
+   ]
+  },
+  {
+   "page": 24,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468714,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "262505e0",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 25,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 468738,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "262584f4",
+    "1fc44455",
+    "3bbbbb8e",
+    "04444471",
+    "3bbbbb8e",
+    "04444471",
+    "3bbbbff1",
+    "3fffffd6",
+    "0000008c"
+   ]
+  },
+  {
+   "page": 25,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 468744,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2625a57c",
+    "1cc00428",
+    "3f000021",
+    "3fffffd6",
+    "00000029",
+    "3fffffd6",
+    "00000029",
+    "3fffffd6",
+    "0000008c"
+   ]
+  }
+ ],
+ "ephemeris_subframes": [
+  {
+   "iodc": 43,
+   "prn": 5,
+   "subframe_id": 1,
+   "toe_sow": 475200,
+   "tow_s": 468000,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26162168",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3fffc5b7",
+    "3522fee3",
+    "3fc002ea",
+    "3a2bbd70"
+   ]
+  },
+  {
+   "iodc": 43,
+   "prn": 5,
+   "subframe_id": 2,
+   "toe_sow": 475200,
+   "tow_s": 468006,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261642f8",
+    "0ac08856",
+    "0bd5dd80",
+    "1e54c3d0",
+    "007b40e3",
+    "3d68e3d5",
+    "3ca31794",
+    "034459f5",
+    "22fee020"
+   ]
+  },
+  {
+   "iodc": 43,
+   "prn": 5,
+   "subframe_id": 3,
+   "toe_sow": 475200,
+   "tow_s": 468012,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26166370",
+    "0009198a",
+    "25d384da",
+    "3ff749ea",
+    "266dfc3d",
+    "37d9333d",
+    "0382948e",
+    "3fea0abe",
+    "0ac28b0c"
+   ]
+  },
+  {
+   "iodc": 46,
+   "prn": 5,
+   "subframe_id": 1,
+   "toe_sow": 482400,
+   "tow_s": 475200,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26ac21ac",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3fffc5b7",
+    "34628e66",
+    "003ffd3c",
+    "3a2ba84c"
+   ]
+  },
+  {
+   "iodc": 46,
+   "prn": 5,
+   "subframe_id": 2,
+   "toe_sow": 482400,
+   "tow_s": 475206,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26ac423c",
+    "0b80a7c7",
+    "341997ab",
+    "2f4c2919",
+    "3f693f0d",
+    "3d67f74d",
+    "3ca5978e",
+    "03442a7e",
+    "1d719f4c"
+   ]
+  },
+  {
+   "iodc": 46,
+   "prn": 5,
+   "subframe_id": 3,
+   "toe_sow": 482400,
+   "tow_s": 475212,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26ac63b4",
+    "000cd99d",
+    "1a53376e",
+    "3ffcc9c7",
+    "1990cd12",
+    "08324cc6",
+    "3c9ffea0",
+    "3fea051a",
+    "0b82e778"
+   ]
+  },
+  {
+   "iodc": 15,
+   "prn": 5,
+   "subframe_id": 1,
+   "toe_sow": 489584,
+   "tow_s": 482400,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "274221ec",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3fffc5b7",
+    "3c221e2e",
+    "003ffd3c",
+    "3a2b90e4"
+   ]
+  },
+  {
+   "iodc": 15,
+   "prn": 5,
+   "subframe_id": 2,
+   "toe_sow": 489584,
+   "tow_s": 482406,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2742427c",
+    "03c0c95f",
+    "33cecd36",
+    "3cf44a1a",
+    "00b080fe",
+    "029a925b",
+    "3caf97ab",
+    "3cbc45ed",
+    "221e2084"
+   ]
+  },
+  {
+   "iodc": 15,
+   "prn": 5,
+   "subframe_id": 3,
+   "toe_sow": 489584,
+   "tow_s": 482412,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "274263f4",
+    "0006d991",
+    "1a79be9e",
+    "0013c9fc",
+    "266fec1b",
+    "37c4730e",
+    "3ccbf922",
+    "3fe99a35",
+    "3c3dc180"
+   ]
+  },
+  {
+   "iodc": 49,
+   "prn": 5,
+   "subframe_id": 1,
+   "toe_sow": 489600,
+   "tow_s": 482400,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "274221ec",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3fffc5b7",
+    "33a21de0",
+    "003ffd15",
+    "05d46be8"
+   ]
+  },
+  {
+   "iodc": 49,
+   "prn": 5,
+   "subframe_id": 2,
+   "toe_sow": 489600,
+   "tow_s": 482406,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2742427c",
+    "0c40c97a",
+    "0c31331d",
+    "3cf55025",
+    "3f4f7f01",
+    "3d6578b1",
+    "3caf9782",
+    "0343bb63",
+    "221de0ec"
+   ]
+  },
+  {
+   "iodc": 49,
+   "prn": 5,
+   "subframe_id": 3,
+   "toe_sow": 489600,
+   "tow_s": 482412,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "274263f4",
+    "0006d991",
+    "1a79d87a",
+    "0013c9fc",
+    "266feb2a",
+    "083b8cd8",
+    "3ccb77c1",
+    "001665ca",
+    "0c423eac"
+   ]
+  },
+  {
+   "iodc": 95,
+   "prn": 13,
+   "subframe_id": 1,
+   "toe_sow": 475200,
+   "tow_s": 468000,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26162168",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3fffc5e4",
+    "17dd0138",
+    "000005d1",
+    "2a571a50"
+   ]
+  },
+  {
+   "iodc": 95,
+   "prn": 13,
+   "subframe_id": 2,
+   "toe_sow": 475200,
+   "tow_s": 468006,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261642f8",
+    "17fdc8ca",
+    "0bb49710",
+    "3131c071",
+    "01efbee6",
+    "0d1284e2",
+    "03eee868",
+    "03507fa1",
+    "22fee020"
+   ]
+  },
+  {
+   "iodc": 95,
+   "prn": 13,
+   "subframe_id": 3,
+   "toe_sow": 475200,
+   "tow_s": 468012,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26166370",
+    "0003e60e",
+    "3d961cea",
+    "3fe989ec",
+    "26087c07",
+    "3876b6a1",
+    "0653f667",
+    "0015eb8f",
+    "28014bbc"
+   ]
+  },
+  {
+   "iodc": 96,
+   "prn": 13,
+   "subframe_id": 1,
+   "toe_sow": 482400,
+   "tow_s": 475200,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26ac21ac",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3fffc5e4",
+    "181d71af",
+    "3ffffa2e",
+    "15a90dec"
+   ]
+  },
+  {
+   "iodc": 96,
+   "prn": 13,
+   "subframe_id": 2,
+   "toe_sow": 482400,
+   "tow_s": 475206,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26ac423c",
+    "183db5c6",
+    "0b9461de",
+    "23d3aa49",
+    "01f53ed6",
+    "0d16a4fc",
+    "0411e87c",
+    "034fe3c3",
+    "228e606c"
+   ]
+  },
+  {
+   "iodc": 96,
+   "prn": 13,
+   "subframe_id": 3,
+   "toe_sow": 482400,
+   "tow_s": 475212,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26ac63b4",
+    "0006e608",
+    "3d7063b7",
+    "3ffdb628",
+    "26082844",
+    "0757c941",
+    "067def74",
+    "3fea818c",
+    "183df0bc"
+   ]
+  },
+  {
+   "iodc": 97,
+   "prn": 13,
+   "subframe_id": 1,
+   "toe_sow": 489600,
+   "tow_s": 482400,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "274221ec",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3fffc5e4",
+    "185de237",
+    "3ffffa2e",
+    "15a9341c"
+   ]
+  },
+  {
+   "iodc": 97,
+   "prn": 13,
+   "subframe_id": 2,
+   "toe_sow": 489600,
+   "tow_s": 482406,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2742427c",
+    "187de5a4",
+    "0ba8eca8",
+    "1616d525",
+    "01d07ed9",
+    "32e7b3ef",
+    "3c0397bf",
+    "3cb0a910",
+    "1de21f40"
+   ]
+  },
+  {
+   "iodc": 97,
+   "prn": 13,
+   "subframe_id": 3,
+   "toe_sow": 489600,
+   "tow_s": 482412,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "274263f4",
+    "000d6625",
+    "02b5212f",
+    "00097613",
+    "19f8ee12",
+    "0772c969",
+    "06494833",
+    "001588ba",
+    "187d11a4"
+   ]
+  },
+  {
+   "iodc": 10,
+   "prn": 17,
+   "subframe_id": 1,
+   "toe_sow": 475184,
+   "tow_s": 468000,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26162168",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3fffc5e4",
+    "029d00d7",
+    "3fc00e29",
+    "29799b3c"
+   ]
+  },
+  {
+   "iodc": 10,
+   "prn": 17,
+   "subframe_id": 2,
+   "toe_sow": 475184,
+   "tow_s": 468006,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261642f8",
+    "02bf6138",
+    "0ca5d9fb",
+    "366988b7",
+    "0075fe66",
+    "3751892e",
+    "0348a87e",
+    "0380648a",
+    "1d00dff0"
+   ]
+  },
+  {
+   "iodc": 10,
+   "prn": 17,
+   "subframe_id": 3,
+   "toe_sow": 475184,
+   "tow_s": 468012,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26166370",
+    "0021054d",
+    "15dff4eb",
+    "0006f606",
+    "1df6a576",
+    "080ef290",
+    "151e3301",
+    "0015f7f2",
+    "02ba83c0"
+   ]
+  },
+  {
+   "iodc": 21,
+   "prn": 17,
+   "subframe_id": 1,
+   "toe_sow": 475200,
+   "tow_s": 468000,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26162168",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3fffc5e4",
+    "055d0139",
+    "3fc00e00",
+    "16866544"
+   ]
+  },
+  {
+   "iodc": 21,
+   "prn": 17,
+   "subframe_id": 2,
+   "toe_sow": 475200,
+   "tow_s": 468006,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261642f8",
+    "057f612b",
+    "335a2604",
+    "0fac23b5",
+    "0075fe4f",
+    "08ae7975",
+    "3cb75781",
+    "3c7f9cb2",
+    "1d011f8c"
+   ]
+  },
+  {
+   "iodc": 21,
+   "prn": 17,
+   "subframe_id": 3,
+   "toe_sow": 475200,
+   "tow_s": 468012,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26166370",
+    "0021054d",
+    "15e00908",
+    "3ff909f9",
+    "22095ada",
+    "080ef290",
+    "151e5926",
+    "3fea080d",
+    "3a857c2c"
+   ]
+  },
+  {
+   "iodc": 83,
+   "prn": 17,
+   "subframe_id": 1,
+   "toe_sow": 482384,
+   "tow_s": 475200,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26ac21ac",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3fffc5e4",
+    "14dd7169",
+    "3fc00e00",
+    "1685ffc0"
+   ]
+  },
+  {
+   "iodc": 83,
+   "prn": 17,
+   "subframe_id": 2,
+   "toe_sow": 482384,
+   "tow_s": 475206,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26ac423c",
+    "14ff7e8d",
+    "33621bb7",
+    "04219067",
+    "005afe6b",
+    "08ad28b7",
+    "3caa57bc",
+    "03804342",
+    "1d715ff8"
+   ]
+  },
+  {
+   "iodc": 83,
+   "prn": 17,
+   "subframe_id": 3,
+   "toe_sow": 482384,
+   "tow_s": 475212,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26ac63b4",
+    "00094575",
+    "160772d3",
+    "3fde3633",
+    "220b01a5",
+    "37f34d5c",
+    "1529e6ec",
+    "3fea30df",
+    "2b027e94"
+   ]
+  },
+  {
+   "iodc": 11,
+   "prn": 17,
+   "subframe_id": 1,
+   "toe_sow": 489584,
+   "tow_s": 482400,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "274221ec",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3fffc5e4",
+    "02dde1e6",
+    "003ff1ff",
+    "297a63fc"
+   ]
+  },
+  {
+   "iodc": 11,
+   "prn": 17,
+   "subframe_id": 2,
+   "toe_sow": 489584,
+   "tow_s": 482406,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2742427c",
+    "02ff879d",
+    "3359d0e7",
+    "11af966c",
+    "3fc3019b",
+    "08ad83d9",
+    "3cab57ab",
+    "3c7f3eb4",
+    "1de1dfa4"
+   ]
+  },
+  {
+   "iodc": 11,
+   "prn": 17,
+   "subframe_id": 3,
+   "toe_sow": 489584,
+   "tow_s": 482412,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "274263f4",
+    "3fe4c56c",
+    "29d215cc",
+    "002b89ce",
+    "1df35668",
+    "083d328f",
+    "2af4c59a",
+    "3fe9a9ca",
+    "02fd6bd8"
+   ]
+  },
+  {
+   "iodc": 84,
+   "prn": 17,
+   "subframe_id": 1,
+   "toe_sow": 489600,
+   "tow_s": 482400,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "274221ec",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3fffc5e4",
+    "151de22a",
+    "003ff1ff",
+    "297a6530"
+   ]
+  },
+  {
+   "iodc": 84,
+   "prn": 17,
+   "subframe_id": 2,
+   "toe_sow": 489600,
+   "tow_s": 482406,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2742427c",
+    "153f87ba",
+    "0ca62f18",
+    "3466208e",
+    "3fc301b2",
+    "37528883",
+    "3cab5782",
+    "0380c3d1",
+    "221de060"
+   ]
+  },
+  {
+   "iodc": 84,
+   "prn": 17,
+   "subframe_id": 3,
+   "toe_sow": 489600,
+   "tow_s": 482412,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "274263f4",
+    "3fe4c56c",
+    "29d1fff7",
+    "3fd47631",
+    "220cab77",
+    "37c2cd70",
+    "150b4557",
+    "0016561c",
+    "153d6b20"
+   ]
+  },
+  {
+   "iodc": 4,
+   "prn": 30,
+   "subframe_id": 1,
+   "toe_sow": 475184,
+   "tow_s": 468000,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26162168",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3ffffdba",
+    "011d00fc",
+    "00000e23",
+    "0c0561c8"
+   ]
+  },
+  {
+   "iodc": 4,
+   "prn": 30,
+   "subframe_id": 2,
+   "toe_sow": 475184,
+   "tow_s": 468006,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261642f8",
+    "013fe55a",
+    "0da33b64",
+    "1918d4d3",
+    "00027f33",
+    "147c8f03",
+    "39cc5798",
+    "033fb70c",
+    "1d00df7c"
+   ]
+  },
+  {
+   "iodc": 4,
+   "prn": 30,
+   "subframe_id": 3,
+   "toe_sow": 475184,
+   "tow_s": 468012,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26166370",
+    "0009ef43",
+    "0774d630",
+    "000d498e",
+    "06596cd0",
+    "044d2731",
+    "39e33731",
+    "0016ca88",
+    "0101b760"
+   ]
+  },
+  {
+   "iodc": 105,
+   "prn": 30,
+   "subframe_id": 1,
+   "toe_sow": 475200,
+   "tow_s": 468000,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26162168",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3ffffdba",
+    "1a5d011b",
+    "3ffff1dc",
+    "33fa9f3c"
+   ]
+  },
+  {
+   "iodc": 105,
+   "prn": 30,
+   "subframe_id": 2,
+   "toe_sow": 475200,
+   "tow_s": 468006,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "261642f8",
+    "1a7fe540",
+    "0da37b43",
+    "20d150d6",
+    "3ffd80e5",
+    "147c8e72",
+    "0633a84e",
+    "033fb7d3",
+    "22fee0ac"
+   ]
+  },
+  {
+   "iodc": 105,
+   "prn": 30,
+   "subframe_id": 3,
+   "toe_sow": 475200,
+   "tow_s": 468012,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26166370",
+    "0009ef43",
+    "0774ecdd",
+    "3ff2b658",
+    "06596d04",
+    "044d2731",
+    "39e32a6e",
+    "3fe93577",
+    "25be4820"
+   ]
+  },
+  {
+   "iodc": 5,
+   "prn": 30,
+   "subframe_id": 1,
+   "toe_sow": 482384,
+   "tow_s": 475200,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26ac21ac",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3ffffdba",
+    "015d7145",
+    "3ffff1f5",
+    "0c04ff74"
+   ]
+  },
+  {
+   "iodc": 5,
+   "prn": 30,
+   "subframe_id": 2,
+   "toe_sow": 482384,
+   "tow_s": 475206,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26ac423c",
+    "0140121e",
+    "0d4c8618",
+    "0bc68837",
+    "3fe9bf21",
+    "1475495d",
+    "39f417aa",
+    "034087e4",
+    "1d715f74"
+   ]
+  },
+  {
+   "iodc": 5,
+   "prn": 30,
+   "subframe_id": 3,
+   "toe_sow": 482384,
+   "tow_s": 475212,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "26ac63b4",
+    "3fef6f68",
+    "3863db0b",
+    "3fe7b654",
+    "065a369a",
+    "0487670d",
+    "3a09b672",
+    "3fe98c6e",
+    "01405508"
+   ]
+  },
+  {
+   "iodc": 6,
+   "prn": 30,
+   "subframe_id": 1,
+   "toe_sow": 489600,
+   "tow_s": 482400,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "274221ec",
+    "1104003b",
+    "3fffffff",
+    "3fffffff",
+    "3fffffff",
+    "3ffffdba",
+    "019de231",
+    "3ffff1f5",
+    "0c049dbc"
+   ]
+  },
+  {
+   "iodc": 6,
+   "prn": 30,
+   "subframe_id": 2,
+   "toe_sow": 489600,
+   "tow_s": 482406,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "2742427c",
+    "01800330",
+    "0d72d0d1",
+    "3b4eff99",
+    "3ffd7f02",
+    "2b83646e",
+    "05cfa86c",
+    "033f71d1",
+    "221de060"
+   ]
+  },
+  {
+   "iodc": 6,
+   "prn": 30,
+   "subframe_id": 3,
+   "toe_sow": 489600,
+   "tow_s": 482412,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "274263f4",
+    "3ff0ef5e",
+    "383cad83",
+    "0000b65e",
+    "0659f03e",
+    "04d86729",
+    "3a5642da",
+    "3fe98b0c",
+    "01bf02b0"
+   ]
+  }
+ ],
+ "method": "Full 300-bit LNAV subframes (ten 30-bit transmitted words D1..D30, MSB = D1) per IS-GPS-200N Figure 20-1, Figure 20-2, Tables 20-I/III/V/IX/X/XIV. TLM preamble 10001011, message=0, ISF=0, reserved=0. HOW truncated TOW = ((tow_s // 6) + 1) % 100800, alert=0, A-S=0. SF1-3 encoded at frame start ceil((toe - 7200) / 30) * 30 with WN = frame_week % 1024 and AODO = 31. SF4/5 almanac pages use dummy SV (Data ID 01, SV ID 0) with alternating data bits starting with 1 and valid parity; reserved SF4 pages use Table 20-V Page ID with alternating data bits starting with 1 and valid parity; SF4 P13 uses AI=10 and 30 ERDs=100000; SF4 P17 uses 22 ASCII spaces; SF4 P18 uses RINEX 2 header iono/UTC with dt_LS=dt_LSF=18, WN_LSF=WN_t%256, DN=1; SF4/5 P25 use smallest-toe health per PRN (or 63 if absent), A-S=0, config=001, toa=0, WNa=week%256. Words 2 and 10 solve t bits (23, 24) for D29=D30=0.",
+ "rinex2_file": "brdc1800_24n_subset.24n",
+ "schema_version": 1,
+ "source": "IS-GPS-200N Sections 20.3.2-20.3.5, Figures 20-1, 20-2, 20-5, 3-16, Tables 20-I through 20-XIV",
+ "week_boundary_subframes": [
+  {
+   "page": 10,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 604788,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "3137e404",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 10,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 604794,
+   "week": 2320,
+   "words": [
+    "22c00012",
+    "000005f8",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  },
+  {
+   "page": 1,
+   "prn": 5,
+   "subframe_id": 4,
+   "tow_s": 18,
+   "week": 2321,
+   "words": [
+    "22c00012",
+    "000084ec",
+    "1e6aaaa9",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555556a",
+    "2aaaaa95",
+    "1555559c"
+   ]
+  },
+  {
+   "page": 1,
+   "prn": 5,
+   "subframe_id": 5,
+   "tow_s": 24,
+   "week": 2321,
+   "words": [
+    "22c00012",
+    "0000a564",
+    "102aaaac",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc",
+    "2aaaaabc"
+   ]
+  }
+ ]
+}

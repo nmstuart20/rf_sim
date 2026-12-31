@@ -297,6 +297,7 @@ impl PathModel<'_> {
     ) -> Result<super::Eval, FitError> {
         let mut e = self.eval_ray(
             t,
+            s.tx.instant,
             s.tau_s,
             s.tau_rate,
             s.range_m,

@@ -50,6 +50,9 @@ pub struct Scenario {
     /// Physical delays and independent broadcast corrections. Omit for vacuum.
     #[schemars(with = "Option<AtmosphereSpec>")]
     pub atmosphere: Option<Spanned<AtmosphereSpec>>,
+    /// GPS L1 C/A satellites from a RINEX navigation file (contracts §33).
+    #[schemars(with = "Option<GnssSpec>")]
+    pub gnss: Option<Spanned<GnssSpec>>,
     /// Where library items are looked up.
     #[serde(default)]
     pub library: Library,
@@ -287,6 +290,77 @@ pub struct KlobucharSpec {
     /// Period polynomial.
     #[schemars(with = "[f64;4]")]
     pub beta: Spanned<[f64; 4]>,
+}
+
+/// The GPS constellation: one platform and one L1 C/A emitter per satellite, named
+/// `gps-g01` to `gps-g32` (contracts §33).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GnssSpec {
+    /// Broadcast ephemerides.
+    pub navigation: NavigationSpec,
+    /// Satellites to transmit, for example `["G05", "G13"]`. Default: every satellite
+    /// of the file whose ephemerides cover the run.
+    #[schemars(with = "Option<Vec<String>>")]
+    pub satellites: Option<Spanned<Vec<Spanned<String>>>>,
+    /// Lowest elevation above a receiver's horizontal plane at which it receives a
+    /// satellite, 0 to 90 degrees. Default: every satellite that the Earth does not
+    /// hide, which includes low ones below the plane of a high receiver.
+    #[schemars(with = "Option<Angle>")]
+    pub elevation_mask: Option<Spanned<Angle>>,
+    /// Power at a 0 dBic antenna from a satellite at 5 degrees elevation, about the
+    /// same at any higher elevation (default -158.5 dBW, the IS-GPS-200 minimum).
+    #[schemars(with = "Option<Power>")]
+    pub received_power: Option<Spanned<Power>>,
+    /// GPST minus UTC in seconds, also sent in the message. Default: the value of
+    /// `atmosphere.gps_utc_offset`, or 18.
+    #[schemars(with = "Option<i64>", range(min = 0, max = 60))]
+    pub gps_utc_offset: Option<Spanned<i64>>,
+    /// Standard deviation of a constant random clock error drawn for each satellite,
+    /// up to 1 ms (default none). The message does not contain it.
+    #[schemars(with = "Option<Duration>")]
+    pub random_clock_error: Option<Spanned<Duration>>,
+    /// Clock errors of chosen satellites that the message does not contain.
+    #[serde(default)]
+    pub clock_errors: Vec<SatelliteClockErrorSpec>,
+}
+
+/// A RINEX navigation file.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationSpec {
+    /// RINEX 2.10, 2.11 or 3.02 to 3.05 navigation file, relative to the scenario or
+    /// template directory.
+    #[schemars(with = "String", extend("pattern" = r"\S"))]
+    pub path: Spanned<String>,
+}
+
+/// An extra clock error of one satellite.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SatelliteClockErrorSpec {
+    /// The satellite, for example `G05`.
+    #[schemars(with = "String")]
+    pub satellite: Spanned<String>,
+    /// How far the clock is ahead at the epoch, up to 1 ms either way (default 0).
+    #[schemars(with = "Option<Duration>")]
+    pub offset: Option<Spanned<Duration>>,
+    /// How fast it gains, parts per billion, up to 1000 either way (default 0).
+    #[schemars(with = "Option<f64>", range(min = -1000, max = 1000))]
+    pub drift_ppb: Option<Spanned<f64>>,
+}
+
+/// The PRN (1 to 32) of a satellite written `G05` or `G5`.
+pub fn gps_prn(text: &str) -> Option<u8> {
+    let digits = text.strip_prefix('G')?;
+    let valid = (1..=2).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit());
+    let prn = valid.then(|| digits.parse().ok()).flatten()?;
+    (1..=32).contains(&prn).then_some(prn)
+}
+
+/// Platform and emitter name of a satellite.
+pub fn gps_name(prn: u8) -> String {
+    format!("gps-g{prn:02}")
 }
 
 /// Propagation over terrain or the smooth ellipsoid (contracts §26.5).

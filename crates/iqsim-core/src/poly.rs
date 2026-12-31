@@ -187,6 +187,16 @@ impl<T: PolyOutput> BlockPoly<T> {
         self.jump(k).map(T::from_register)
     }
 
+    /// The same polynomial over `[from, from + len)`, with its index restarted at 0.
+    /// Exact: `tail(from, len).jump(j) = jump(from + j)` bit for bit.
+    pub fn tail(&self, from: u64, len: u64) -> Result<Self, NumericError> {
+        if len > 0 {
+            self.check_index(from.saturating_add(len - 1))?;
+        }
+        let c = self.cursor(from)?;
+        Self::from_registers([c.p, c.d1, c.d2, c.d3], len)
+    }
+
     /// A cursor positioned at local index `k`, for stepping through the block.
     ///
     /// Its difference registers are Δ1(k) = D1 + C(k,1)·D2 + C(k,2)·D3 and
@@ -252,6 +262,20 @@ mod tests {
             3 => k * k.saturating_sub(1) * k.saturating_sub(2) / 6,
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn a_tail_repeats_the_polynomial_bit_for_bit() {
+        let p = PhasePoly::from_f64_differences([0.3, 1e-3, -2.7e-7, 3.1e-11], 5000).unwrap();
+        for (from, len) in [(0, 5000), (1, 4999), (1234, 77), (4999, 1)] {
+            let t = p.tail(from, len).unwrap();
+            assert_eq!(t.block_len(), len);
+            for j in [0, 1, len / 2, len - 1].into_iter().filter(|&j| j < len) {
+                assert_eq!(t.jump(j).unwrap(), p.jump(from + j).unwrap());
+            }
+        }
+        assert!(p.tail(1, 5000).is_err());
+        assert!(p.tail(3, 0).is_err());
     }
 
     #[test]

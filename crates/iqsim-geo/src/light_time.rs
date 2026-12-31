@@ -167,6 +167,7 @@ fn solve(
     let mut rx_end = PathEnd::at(rx, rx_at)?;
     let mut tx_end = PathEnd::at(tx, tx_at)?;
     let mut tau = distance(&rx_end, &tx_end)? / SPEED_OF_LIGHT_M_S;
+    let mut previous = f64::INFINITY;
     for iterations in 1..=LIGHT_TIME_MAX_ITERATIONS {
         if receive {
             tx_end = PathEnd::at(tx, instant_offset(instant, -tau)?)?;
@@ -182,6 +183,21 @@ fn solve(
             }
             return finish(rx_end, tx_end, iterations);
         }
+        // A trajectory can step at a knot (a new broadcast ephemeris). For the few
+        // nanoseconds of reception between the two states' arrivals there is no solution,
+        // and the iteration alternates between them. The moving end is then taken after
+        // the step, in the state it enters.
+        if iterations == LIGHT_TIME_MAX_ITERATIONS
+            && (next - previous).abs() <= 1.0e-16_f64.max(4.0 * ulp(next))
+        {
+            if receive {
+                tx_end = PathEnd::at(tx, instant_offset(instant, -tau.min(next))?)?;
+            } else {
+                rx_end = PathEnd::at(rx, instant_offset(instant, tau.max(next))?)?;
+            }
+            return finish(rx_end, tx_end, iterations);
+        }
+        previous = tau;
         tau = next;
     }
     Err(GeoError::NoConvergence {

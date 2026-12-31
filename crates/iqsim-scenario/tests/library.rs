@@ -767,6 +767,11 @@ profile = "dual_1030_1090"
 name = "rx2"
 platform = "site"
 profile = "wideband"
+
+[[receivers]]
+name = "rx3"
+platform = "site"
+profile = "gnss_l1"
 "#;
     let dir = scratch("starter");
     let loaded = ok(run(&dir, &scenario(&[&root], body)));

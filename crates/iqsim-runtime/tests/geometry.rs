@@ -62,6 +62,7 @@ fn receiver() -> Arc<dyn Trajectory> {
 
 fn emitter(t: Arc<dyn Trajectory>, carrier_uhz: i64, waveform: StaticWaveform) -> SceneEmitter {
     SceneEmitter {
+        satellite: None,
         mount: MountPlan::origin(),
         trajectory: t,
         carrier_uhz,

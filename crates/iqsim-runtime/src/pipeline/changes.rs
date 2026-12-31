@@ -54,6 +54,7 @@ fn waveform(
         StreamId::new(StreamKind::InjectedNoise, 0),
     );
     Ok(StaticWaveform::Continuous(ContinuousSpec {
+        chips: None,
         source: SharedSource::new(Gaussian(stream)),
         timeline: SourceTimeline {
             len: u64::MAX,
@@ -247,6 +248,7 @@ impl<'p> Changes<'p> {
                         _ => None,
                     };
                     let path = SceneEmitter {
+                        satellite: None,
                         trajectory: trajectories
                             .0
                             .get(&source.platform)

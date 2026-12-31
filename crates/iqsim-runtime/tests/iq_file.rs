@@ -136,6 +136,7 @@ fn continuous(x: Vec<[f64; 2]>, policy: EndPolicy, start_ps: i64) -> StaticWavef
         .map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt())
         .fold(0.0, f64::max);
     StaticWaveform::Continuous(ContinuousSpec {
+        chips: None,
         timeline: SourceTimeline {
             len: x.len() as u64,
             policy,

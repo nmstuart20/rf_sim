@@ -97,6 +97,7 @@ fn stationary(p: Ecef) -> Arc<dyn Trajectory> {
 
 fn model(geometry: &PathGeometry) -> PathModel<'_> {
     PathModel {
+        satellite: None,
         geometry,
         carrier_uhz: CARRIER,
         offset: OffsetFrequency::from_uhz(OFFSET).unwrap(),

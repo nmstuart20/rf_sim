@@ -1,0 +1,17 @@
+schema_version = 1
+description = """GPS L1 receiver: one channel `l1` at 1575.42 MHz, 4 MS/s with a 3 MHz \
+passband, 2 dB noise figure, thermal noise, and a 16-bit ADC with full scale about 12 dB \
+above the noise. A TCXO: 0.5 ppm fast, ageing 10 ppb a day, with a random walk of \
+1e-10 per root second; the LO follows it. Name the channel's sinks in the scenario."""
+
+[receiver]
+clock = { frequency_error_ppm = 0.5, aging_ppb_per_day = 10.0, random_walk_per_sqrt_s = 1e-10 }
+
+[[receiver.channels]]
+name = "l1"
+center_frequency = "1575.42 MHz"
+sample_rate = "4 MS/s"
+bandwidth = "3 MHz"
+front_end = { gain = "60 dB", noise_figure = "2 dB" }
+thermal_noise = true
+adc = { full_scale = "-35 dBm", bits = 16 }

@@ -113,6 +113,7 @@ fn uniform(p0: [f64; 3], u: [f64; 3]) -> Arc<dyn Trajectory> {
 fn model<'a>(geometry: &'a PathGeometry, rate_hz: u64) -> PathModel<'a> {
     let rate = SampleRate::from_hz(rate_hz).unwrap();
     PathModel {
+        satellite: None,
         geometry,
         carrier_uhz: CARRIER,
         offset: OffsetFrequency::from_uhz(OFFSET).unwrap(),

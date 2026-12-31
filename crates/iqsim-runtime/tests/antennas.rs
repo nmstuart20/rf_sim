@@ -88,6 +88,7 @@ fn scene(
         receiver: rx,
         receiver_mount: rx_mount,
         emitters: vec![SceneEmitter {
+            satellite: None,
             trajectory: tx,
             mount: tx_mount,
             carrier_uhz: CARRIER_UHZ,

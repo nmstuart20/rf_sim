@@ -729,11 +729,27 @@ pub(crate) fn render_bytes(w: &iqsim_worklist::BlockWorkList) -> u64 {
     .fold(w.len.saturating_mul(24), u64::saturating_add)
 }
 
+/// Largest oversampling exponent a source can need, whatever the target: 5 (32 points
+/// per native sample, twice what any sampled source uses) or, for a source of chips
+/// whose band is wider than its rate, what that band needs.
+fn window_log2_up(src: &crate::plan::ResolvedIqSource) -> u32 {
+    use crate::plan::Generator;
+    match (
+        &src.generator,
+        iqsim_core::SampleRate::from_ratio(src.rate_num, src.rate_den),
+    ) {
+        (Some(Generator::GpsL1Ca { .. }), Ok(rate)) => {
+            iqsim_waveform::continuous::max_log2_up(rate, &src.response.spec())
+        }
+        _ => 5,
+    }
+}
+
 /// Reserve one maximum-upsampling window per source, with Farrow padding.
 /// Motion, segment splits and edge tables depend on the actual work list, so
 /// the pipeline also checks the complete allocation before any part uploads.
 fn upload_reservation(plan: &RunPlan) -> u64 {
-    use iqsim_worklist::{MAX_WINDOW_LEN, MAX_WINDOW_LOG2_UP, PathSegment, SourceWindowHeader};
+    use iqsim_worklist::{MAX_WINDOW_LEN, PathSegment, SourceWindowHeader};
     let rays = paths_per_channel(plan);
     let mut bytes = (4_u64 << 20).saturating_add(
         (plan.channels.len() as u64)
@@ -747,8 +763,8 @@ fn upload_reservation(plan: &RunPlan) -> u64 {
         .filter_map(|e| e.source.as_ref())
     {
         let points = ((plan.resolved.block_ps as u128 * u128::from(src.rate_num))
-            << MAX_WINDOW_LOG2_UP)
-            .div_ceil(1_000_000_000_000 * u128::from(src.rate_den))
+            << window_log2_up(src))
+        .div_ceil(1_000_000_000_000 * u128::from(src.rate_den))
             + 8;
         let n = points.min(u128::from(MAX_WINDOW_LEN)) as u64;
         bytes = bytes

@@ -44,6 +44,10 @@
       "description": "UTC instant of truth time zero.",
       "$ref": "#/$defs/Epoch"
     },
+    "gnss": {
+      "description": "GPS L1 C/A satellites from a RINEX navigation file (contracts §33).",
+      "$ref": "#/$defs/GnssSpec"
+    },
     "hil": {
       "description": "Hardware in the loop: radios and which antenna ports they transmit\n(contracts §27). Excluded from nothing: the mapping and calibration identity\nare part of the resolved scenario, but never change IQ bits.",
       "$ref": "#/$defs/HilSpec"
@@ -1704,6 +1708,53 @@
         "path"
       ]
     },
+    "GnssSpec": {
+      "description": "The GPS constellation: one platform and one L1 C/A emitter per satellite, named\n`gps-g01` to `gps-g32` (contracts §33).",
+      "type": "object",
+      "properties": {
+        "clock_errors": {
+          "description": "Clock errors of chosen satellites that the message does not contain.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SatelliteClockErrorSpec"
+          }
+        },
+        "elevation_mask": {
+          "description": "Lowest elevation above a receiver's horizontal plane at which it receives a\nsatellite, 0 to 90 degrees. Default: every satellite that the Earth does not\nhide, which includes low ones below the plane of a high receiver.",
+          "$ref": "#/$defs/Angle"
+        },
+        "gps_utc_offset": {
+          "description": "GPST minus UTC in seconds, also sent in the message. Default: the value of\n`atmosphere.gps_utc_offset`, or 18.",
+          "type": "integer",
+          "format": "int64",
+          "maximum": 60,
+          "minimum": 0
+        },
+        "navigation": {
+          "description": "Broadcast ephemerides.",
+          "$ref": "#/$defs/NavigationSpec"
+        },
+        "random_clock_error": {
+          "description": "Standard deviation of a constant random clock error drawn for each satellite,\nup to 1 ms (default none). The message does not contain it.",
+          "$ref": "#/$defs/Duration"
+        },
+        "received_power": {
+          "description": "Power at a 0 dBic antenna from a satellite at 5 degrees elevation, about the\nsame at any higher elevation (default -158.5 dBW, the IS-GPS-200 minimum).",
+          "$ref": "#/$defs/Power"
+        },
+        "satellites": {
+          "description": "Satellites to transmit, for example `[\"G05\", \"G13\"]`. Default: every satellite\nof the file whose ephemerides cover the run.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "navigation"
+      ]
+    },
     "GpsdoSpec": {
       "description": "A GPSDO discipline of a receiver oscillator.",
       "type": "object",
@@ -2484,6 +2535,21 @@
         "sample_rate",
         "period_samples",
         "bins"
+      ]
+    },
+    "NavigationSpec": {
+      "description": "A RINEX navigation file.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "RINEX 2.10, 2.11 or 3.02 to 3.05 navigation file, relative to the scenario or\ntemplate directory.",
+          "type": "string",
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
       ]
     },
     "NormalizationSpec": {
@@ -4700,6 +4766,31 @@
         "61.44 MS/s"
       ],
       "pattern": "^\\s*[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?\\s*(?:S/s|kS/s|MS/s|GS/s)\\s*$"
+    },
+    "SatelliteClockErrorSpec": {
+      "description": "An extra clock error of one satellite.",
+      "type": "object",
+      "properties": {
+        "drift_ppb": {
+          "description": "How fast it gains, parts per billion, up to 1000 either way (default 0).",
+          "type": "number",
+          "format": "double",
+          "maximum": 1000,
+          "minimum": -1000
+        },
+        "offset": {
+          "description": "How far the clock is ahead at the epoch, up to 1 ms either way (default 0).",
+          "$ref": "#/$defs/Duration"
+        },
+        "satellite": {
+          "description": "The satellite, for example `G05`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "satellite"
+      ]
     },
     "SdrRxSpec": {
       "description": "A timed finite sc16 capture on a single UHD channel.",

@@ -1079,6 +1079,12 @@ pub fn lint_advisories(
         return Ok(diagnostics);
     }
     diagnostics.extend(atmosphere);
+    let gnss = crate::gnss::lint_gnss(scenario, base);
+    let failed = gnss.iter().any(Diagnostic::is_error);
+    diagnostics.extend(gnss);
+    if failed {
+        return Ok(diagnostics);
+    }
     if scenario.devices.is_empty() && !scenario.emitters.iter().any(|e| e.sdr_rx.is_some()) {
         diagnostics.extend(crate::propagation::lint_material(scenario, base));
         diagnostics.extend(iqsim_scenario::advise(scenario, len, realtime));

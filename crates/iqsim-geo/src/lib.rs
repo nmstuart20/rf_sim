@@ -27,6 +27,9 @@
 //! Since prompt 10: [`Mounted`], the trajectory of an antenna phase centre at a
 //! lever arm on a platform body (contracts §15.4).
 //!
+//! Since prompt 30 (contracts §33): [`gnss`], GPS broadcast orbits and clocks from RINEX
+//! navigation files.
+//!
 //! All arithmetic is f64 with transcendentals from `libm`, so results are the same
 //! bits on every machine.
 //!
@@ -41,6 +44,7 @@ pub mod frames;
 pub mod geodetic;
 pub mod geoid;
 pub mod gillham;
+pub mod gnss;
 pub mod light_time;
 pub mod ned;
 pub mod orbit;

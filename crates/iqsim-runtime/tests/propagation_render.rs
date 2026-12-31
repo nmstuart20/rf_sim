@@ -100,6 +100,7 @@ fn echo_scene(waveform: StaticWaveform, power_w: f64) -> Scene {
         receiver: site(0.036, 2_000.0),
         receiver_mount: MountPlan::origin(),
         emitters: vec![SceneEmitter {
+            satellite: None,
             trajectory: site(0.0, 10_000.0),
             mount: MountPlan::origin(),
             carrier_uhz: CARRIER_UHZ,
@@ -451,6 +452,7 @@ fn continuous_iq_uses_separate_windows_per_ray_and_delays_echo() {
         freq_cyc_per_sample: 0.1,
     });
     let spec = ContinuousSpec {
+        chips: None,
         source: source.clone(),
         timeline: SourceTimeline {
             len: 100,
@@ -516,6 +518,7 @@ fn continuous_iq_uses_separate_windows_per_ray_and_delays_echo() {
 
     // EndPolicy::Stop fails once the direct ray passes the end of the recording.
     let stop_spec = ContinuousSpec {
+        chips: None,
         timeline: SourceTimeline {
             len: 100,
             policy: EndPolicy::Stop,
@@ -603,6 +606,7 @@ fn split_work_matches_unsplit_sums_and_keeps_cw_emission_together() {
         receiver_mount: MountPlan::origin(),
         emitters: vec![
             SceneEmitter {
+                satellite: None,
                 trajectory: site(0.0, 10_000.0),
                 mount: MountPlan::origin(),
                 carrier_uhz: CARRIER_UHZ,
@@ -610,6 +614,7 @@ fn split_work_matches_unsplit_sums_and_keeps_cw_emission_together() {
                 waveform: StaticWaveform::Cw,
             },
             SceneEmitter {
+                satellite: None,
                 trajectory: site(-0.01, 10_000.0),
                 mount: MountPlan::origin(),
                 carrier_uhz: CARRIER_UHZ + 1_000_000_000_000,
@@ -788,6 +793,7 @@ fn moving_receiver_starting_after_epoch_clamps_left_terrain_survey() {
         receiver: Arc::clone(&rx),
         receiver_mount: MountPlan::origin(),
         emitters: vec![SceneEmitter {
+            satellite: None,
             trajectory: Arc::clone(&tx),
             mount: MountPlan::origin(),
             carrier_uhz: CARRIER_UHZ,

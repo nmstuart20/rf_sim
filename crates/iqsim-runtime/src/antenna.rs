@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use iqsim_antenna::link::{Installation, Scan};
 use iqsim_antenna::{
-    Airframe, Array, C64, Cylinder, Dipole, Dish, Isotropic, Monopole, Patch, Pattern, PatternGrid,
-    Plate, Polarization, SsrAntenna, SsrChannel, SsrParams,
+    Airframe, Array, C64, Cylinder, Dipole, Dish, Isoflux, Isotropic, Monopole, Patch, Pattern,
+    PatternGrid, Plate, Polarization, SsrAntenna, SsrChannel, SsrParams,
 };
 use iqsim_geo::{Quat, SPEED_OF_LIGHT_M_S, Vec3};
 use iqsim_scenario::{
@@ -128,6 +128,13 @@ pub enum ResolvedAntennaModel {
     Patch {
         /// Exponent q.
         exponent: f64,
+        /// `vertical`, `horizontal`, `rhcp` or `lhcp`.
+        polarization: String,
+    },
+    /// Navigation satellite: equal received power over the Earth's disc (contracts §33.6).
+    Isoflux {
+        /// Gain at the edge of the disc, dBi.
+        peak_gain_dbi: f64,
         /// `vertical`, `horizontal`, `rhcp` or `lhcp`.
         polarization: String,
     },
@@ -523,6 +530,10 @@ pub fn build_pattern(
             exponent,
             polarization: p,
         } => Arc::new(Patch::new(*exponent, polarization(p)).map_err(e)?),
+        ResolvedAntennaModel::Isoflux {
+            peak_gain_dbi,
+            polarization: p,
+        } => Arc::new(Isoflux::new(libm::exp10(peak_gain_dbi / 10.0), polarization(p)).map_err(e)?),
         ResolvedAntennaModel::Array { element, elements } => {
             let el = build_pattern(element, name, grids, carrier_hz)?;
             let positions = elements

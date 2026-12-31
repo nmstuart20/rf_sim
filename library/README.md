@@ -8,7 +8,7 @@ its `[library] paths`, for example `paths = ["../library"]` from `examples/`.
 | `platforms/` | platform templates (airframe, mounts, default emitters) | `template = "<name>"` on a platform | `generic_transport`, `generic_business_jet`, `ssr_site` |
 | `antennas/` | antennas | a mount's `antenna`, a control antenna, an array element, or `preset` on `[[antennas]]` | `l_band_blade`, `lva_sum`, `lva_control` |
 | `emitters/` | emitter presets (interrogators, transponders) | `preset = "<name>"` on an emitter | `ssr_terminal`, `ssr_enroute`, `mode_ac_transponder` |
-| `receivers/` | receiver profiles | `profile = "<name>"` on a receiver | `dual_1030_1090`, `wideband` |
+| `receivers/` | receiver profiles | `profile = "<name>"` on a receiver | `dual_1030_1090`, `wideband`, `gnss_l1` |
 | `waveforms/` | waveform presets | an emitter's `waveform = "<name>"` | `pulse_1us` |
 | `scenarios/` | scenario templates for `sim new --template <name> <dir>` | | `terminal_area` |
 

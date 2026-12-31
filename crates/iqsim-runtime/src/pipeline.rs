@@ -323,8 +323,9 @@ impl<'p> Pipeline<'p> {
                 .is_some_and(|s| s.rx.is_some() || s.generator.is_some())
                 && let crate::scene::StaticWaveform::Continuous(c) = &e.waveform
             {
-                let phi = iqsim_waveform::continuous::source_response(c.rate, c.response)
-                    .map_err(|e| behavior(e.to_string()))?;
+                let phi =
+                    iqsim_waveform::continuous::source_response(c.response_rate(), c.response)
+                        .map_err(|e| behavior(e.to_string()))?;
                 source_lead_ps = source_lead_ps.max(
                     ceil_ps(phi.half_width_s() + 8.0 * c.rate.den() as f64 / c.rate.num() as f64)
                         .as_ps(),

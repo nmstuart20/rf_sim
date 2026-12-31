@@ -13,9 +13,11 @@ use crate::{
 use iqsim_geo::Vec3;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 mod array;
+mod isoflux;
 mod numeric;
 mod ssr;
 pub use array::Array;
+pub use isoflux::Isoflux;
 use numeric::{gauss, sinc, square, unimodal_peak};
 pub use ssr::{SsrAntenna, SsrChannel, SsrParams};
 

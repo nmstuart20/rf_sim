@@ -58,7 +58,7 @@ const DOCS: &[(&str, &str)] = &[
     ("docs/contracts.md", "contracts.md"),
 ];
 
-fn err(message: impl Into<String>) -> Box<dyn Error> {
+pub(crate) fn err(message: impl Into<String>) -> Box<dyn Error> {
     io::Error::other(message.into()).into()
 }
 
@@ -1064,7 +1064,7 @@ pub fn vendor(args: &[std::ffi::OsString]) -> TaskResult {
     Ok(())
 }
 
-fn podman_ok() -> bool {
+pub(crate) fn podman_ok() -> bool {
     Command::new("podman")
         .args(["info", "--format", "{{.Host.Arch}}"])
         .stdout(Stdio::null())
@@ -1073,7 +1073,7 @@ fn podman_ok() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn podman_has_image(image: &str) -> bool {
+pub(crate) fn podman_has_image(image: &str) -> bool {
     Command::new("podman")
         .args(["image", "exists", image])
         .status()

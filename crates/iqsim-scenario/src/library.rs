@@ -1069,7 +1069,7 @@ pub fn load(source: &str, name: &str, base: &Path, search: &LibrarySearch) -> Lo
                 }
                 if let Err(errors) = &mut result {
                     for d in errors {
-                        atmosphere_help(d, root.get_ref());
+                        section_help(d, root.get_ref());
                     }
                 }
                 return Load { sources, result };
@@ -1092,7 +1092,7 @@ pub fn load(source: &str, name: &str, base: &Path, search: &LibrarySearch) -> Lo
 
 // Type errors occur before semantic validation. Locate the innermost key
 // in the authored tree, including implicit parent tables and inline arrays.
-pub(crate) fn atmosphere_help(d: &mut Diagnostic, root: &DeTable<'_>) {
+pub(crate) fn section_help(d: &mut Diagnostic, root: &DeTable<'_>) {
     fn field<'a>(key: &'a str, v: &'a Value<'_>, pos: usize) -> Option<&'a str> {
         if let Some(t) = v.get_ref().as_table() {
             for (k, child) in t {
@@ -1109,10 +1109,29 @@ pub(crate) fn atmosphere_help(d: &mut Diagnostic, root: &DeTable<'_>) {
     if d.help.is_some() {
         return;
     }
-    let (Some(span), Some(a)) = (&d.span, root.get("atmosphere")) else {
+    let Some(span) = &d.span else {
         return;
     };
-    let Some(key) = field("atmosphere", a, span.start) else {
+    let key = |section| field(section, root.get(section)?, span.start);
+    if let Some(key) = key("gnss") {
+        d.help = Some(
+            match key {
+                "navigation" | "path" => {
+                    "use navigation = { path = 'brdc1800.24n' } with a RINEX navigation file"
+                }
+                "satellites" | "satellite" => "name GPS satellites G01 to G32",
+                "elevation_mask" => "give an angle from 0 to 90 deg, for example '5 deg'",
+                "received_power" => "give a power, for example '-158.5 dBW'",
+                "gps_utc_offset" => "set GPST minus UTC to an integer from 0 to 60 seconds",
+                "random_clock_error" | "offset" => "give a time up to 1 ms, for example '10 ns'",
+                "drift_ppb" => "give a number of parts per billion from -1000 to 1000",
+                _ => "check the key and value against the gnss section in schema/scenario.schema.json",
+            }
+            .to_owned(),
+        );
+        return;
+    }
+    let Some(key) = key("atmosphere") else {
         return;
     };
     d.help = Some(match key {
@@ -1274,6 +1293,9 @@ pub fn instantiate_template(
         .and_then(|i| i.get_ref().as_table())
     {
         files.extend(sub_path(iono, "ionex"));
+    }
+    if let Some(gnss) = root.get("gnss").and_then(|g| g.get_ref().as_table()) {
+        files.extend(sub_path(gnss, "navigation"));
     }
     if let Some(reflection) = root
         .get("propagation")

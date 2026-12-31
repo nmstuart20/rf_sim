@@ -344,6 +344,7 @@ fn energy(
     let clock = render_clock();
     let rate = SampleRate::from_hz(RATE_HZ).unwrap();
     let m = PathModel {
+        satellite: None,
         geometry,
         carrier_uhz: CARRIER,
         offset: OffsetFrequency::from_uhz(0).unwrap(),

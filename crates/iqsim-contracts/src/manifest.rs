@@ -162,6 +162,8 @@ pub enum AssetKind {
     OrbitElements,
     /// Single-shell vertical TEC maps.
     IonexMap,
+    /// Broadcast satellite ephemerides (RINEX navigation file).
+    GnssNavigation,
 }
 
 /// One external input and its content identity.

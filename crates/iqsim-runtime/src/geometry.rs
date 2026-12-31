@@ -125,14 +125,18 @@ use iqsim_worklist::AmplitudePoly;
 mod excess;
 mod paths;
 mod track;
+mod visibility;
 use excess::emission_cuts;
 pub use excess::{EXCESS_SPREAD_PS, direct_excess, reflected_excess};
-pub(crate) use excess::{direct_elevation, excess_spread_ps, reflected_elevation};
+pub(crate) use excess::{
+    direct_elevation, excess_spread_ps, receiver_elevation, reflected_elevation,
+};
 pub use paths::{
     ExactPath, FULL_QUERY_ROUNDS, HELD_EXCESS_SLACK_PS, Held, Interaction, LinkPaths,
     MAX_REFLECTED_EXCESS_PS, PathSolution, Propagation,
 };
 pub use track::{Piece, Surveys, TERRAIN_UPDATE_PS, Track};
+pub(crate) use visibility::{VISIBILITY_STEP_PS, visible, visible_at};
 
 /// Delay budget, target samples (contracts §10).
 pub const DELAY_BUDGET_SAMPLES: f64 = 1e-3;
@@ -239,6 +243,9 @@ pub struct PathModel<'a> {
     pub filtered: Option<(&'a TapResponse, f64)>,
     /// The atmosphere that delays this path (contracts §32), or `None` for vacuum.
     pub atmosphere: Option<&'a AtmosphereModel>,
+    /// A navigation satellite's clock and visibility (contracts §33), or `None` for a
+    /// transmitter on true time that is always received.
+    pub satellite: Option<&'a crate::gnss::Satellite>,
     /// Amplitude × range: `√(P·R₀)·λ/(4π)`, V·m.
     pub volts_m: f64,
     /// The path's antennas, with `geometry` on their phase centres. `None`: isotropic
@@ -334,7 +341,8 @@ impl fmt::Display for Residuals {
 pub struct Coord {
     /// Exact coordinate at j = 0, Q32.32 bits in the coordinate's units.
     pub start: i128,
-    /// `w(j) − w(0)`, Q32.96 registers with D0 = 0.
+    /// `w(j) − w(0)`, Q32.96 registers. D0 is 0, or the fraction of a coordinate bit
+    /// that `start` leaves out when the segment is a part of a longer fit.
     pub variation: DelayPoly,
 }
 
@@ -368,6 +376,39 @@ pub struct Segment {
     pub residuals: Residuals,
 }
 
+impl Segment {
+    /// The samples `[from, to)` of this segment, counted from its first, as a segment
+    /// that starts at `first`. Every value keeps its bits, for an amplitude that is
+    /// constant.
+    fn part(&self, from: u64, to: u64, first: u64) -> Result<Self, NumericError> {
+        let len = to - from;
+        let coord = match &self.coord {
+            Some(c) => {
+                let variation = c.variation.tail(from, len)?;
+                let mut regs = variation.registers();
+                let whole = regs[0].hi as i64;
+                regs[0].hi = 0;
+                Some(Coord {
+                    start: c.start + i128::from(whole),
+                    variation: DelayPoly::from_registers(regs, len)?,
+                })
+            }
+            None => None,
+        };
+        debug_assert_eq!(self.amplitude.c[1..], [0.0; 3]);
+        Ok(Self {
+            first,
+            len,
+            delay: self.delay.tail(from, len)?,
+            phase: self.phase.tail(from, len)?,
+            coord,
+            amplitude: AmplitudePoly::constant(self.amplitude.c[0], len),
+            offset_uhz: self.offset_uhz,
+            residuals: self.residuals,
+        })
+    }
+}
+
 /// Why a block's path was split.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplitReason {
@@ -398,6 +439,8 @@ pub enum SplitReason {
     /// An atmospheric model's formula or slope changes, for example a Klobuchar day or
     /// night boundary or an IONEX grid cell (contracts §32.1).
     Atmosphere,
+    /// The receiver starts or stops seeing a navigation satellite (contracts §33.5).
+    Visibility,
 }
 
 impl SplitReason {
@@ -416,6 +459,7 @@ impl SplitReason {
             Self::ReflectionSwitch => "reflection_switch",
             Self::TerrainUpdate => "terrain_update",
             Self::Atmosphere => "atmosphere",
+            Self::Visibility => "visibility",
         }
     }
 }
@@ -590,6 +634,8 @@ struct Eval {
     tau_phase: f64,
     /// Which formulas the atmosphere used ([`Excess::branch`]).
     branch: [u64; 2],
+    /// Which broadcast ephemeris the transmitter used (0 without a transmit clock).
+    set: usize,
     /// Instantaneous offset f_off − f_e·dτ_phase/dt, Hz.
     f_inst: f64,
     /// Exact phase, including the CW fold.
@@ -710,6 +756,7 @@ impl PathModel<'_> {
         let lt = self.geometry.at(t)?;
         self.eval_ray(
             t,
+            lt.tx.instant,
             lt.tau_s,
             lt.tau_rate,
             lt.range_m,
@@ -718,9 +765,11 @@ impl PathModel<'_> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn eval_ray(
         &self,
         t: AcqInstant,
+        emitted: AcqInstant,
         tau: f64,
         tau_rate: f64,
         range_m: f64,
@@ -731,7 +780,22 @@ impl PathModel<'_> {
         // A zero excess leaves every bit unchanged.
         let tau_phase = tau + excess.phase_s();
         let tau = tau + excess.group_s();
-        let f_inst = self.offset_hz - self.carrier_hz() * (tau_rate + excess.phase_rate());
+        let rate = tau_rate + excess.phase_rate();
+        // A transmitter clock ahead of true time sends every chip and every cycle early
+        // (contracts §33.3).
+        let (tau, tau_phase, rate, set) = match self.satellite {
+            None => (tau, tau_phase, rate, 0),
+            Some(satellite) => {
+                let (c, set) = satellite.clock.at(emitted);
+                (
+                    tau - c.offset_s,
+                    tau_phase - c.offset_s,
+                    rate - c.rate * (1.0 - tau_rate),
+                    set,
+                )
+            }
+        };
+        let f_inst = self.offset_hz - self.carrier_hz() * rate;
         let gain = self.fold.map_or(1.0, |h| h.magnitude(f_inst));
         let mut phase = self
             .offset
@@ -762,6 +826,7 @@ impl PathModel<'_> {
             tau,
             tau_phase,
             branch: excess.branch,
+            set,
             f_inst,
             phase,
             coord,
@@ -939,19 +1004,21 @@ fn fit_interval(
     // new state and split there (module docs).
     for w in checks.windows(2) {
         let ((mut lo, a), (mut hi, b)) = (w[0], w[1]);
-        if (a.state, a.branch) != (b.state, b.branch) {
+        if (a.state, a.branch, a.set) != (b.state, b.branch, b.set) {
             let mut right = b;
             while hi - lo > 1 {
                 let mid = lo + (hi - lo) / 2;
                 let s = at(mid)?;
-                if (s.state, s.branch) == (a.state, a.branch) {
+                if (s.state, s.branch, s.set) == (a.state, a.branch, a.set) {
                     lo = mid;
                 } else {
                     hi = mid;
                     right = s;
                 }
             }
-            let reason = if a.state == right.state {
+            let reason = if a.set != right.set {
+                SplitReason::TransmitterKnot
+            } else if a.state == right.state {
                 SplitReason::Atmosphere
             } else {
                 state_reason(a.state, right.state)
@@ -1047,7 +1114,12 @@ fn fit_interval(
         })
         .collect();
     let inv_len = (1.0 / n as f64) as f32;
-    let amplitude = if signed.iter().all(|&v| v == signed[0]) {
+    let amplitude = if model.satellite.is_some() {
+        // Constant, so that a fit can be cut anywhere ([`fit_on_grid`]). It moves by far
+        // less than the budget within a cell, or the cell is halved.
+        let last = signed[signed.len() - 1];
+        AmplitudePoly::constant((0.5 * (signed[0] + last)) as f32, n)
+    } else if signed.iter().all(|&v| v == signed[0]) {
         AmplitudePoly::constant(signed[0] as f32, n)
     } else {
         let xa: Vec<f64> = nodes
@@ -1236,8 +1308,8 @@ fn fit_refined(
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathFit {
     /// Segments in sample order, tiling the samples where the path is present:
-    /// all of `[0, len)` for a free-space or direct path, possibly none for a
-    /// reflection ([`fit_paths`]).
+    /// all of `[0, len)` for a free-space or direct path, except where a navigation
+    /// satellite is not visible, and possibly none for a reflection ([`fit_paths`]).
     pub segments: Vec<Segment>,
     /// Every split: knots and boundaries first, then state splits and refinements in
     /// the order they happened.
@@ -1277,10 +1349,13 @@ pub fn fit_path(
     let waveform = (model.emitted(&ends.0)?, model.emitted(&ends.1)?);
     let emit_cut = |e| emission_cuts((0, len), waveform, e, model.branch_step_ps(), &emitted);
     let index = |t| track::first_at_or_after(model, clock, t);
-    let cuts = knot_cuts(model, n0, len, span, emit, &map, &emit_cut, &index)?;
+    let mut cuts = knot_cuts(model, n0, len, span, emit, &map, &emit_cut, &index)?;
+    let mut ranges = vec![(0, len)];
+    let seen = visibility::visible_ranges(model, clock, n0, len, span)?;
+    visibility::limit(&mut ranges, seen.as_deref(), &mut cuts);
     let v_ref = model.eval(clock, n0)?.v_ref;
     let eval = |n: SampleIndex| model.eval(clock, n);
-    let (segments, splits) = fit_ranges(model, &eval, v_ref, n0, &[(0, len)], cuts)?;
+    let (segments, splits) = fit_ranges(model, &eval, v_ref, n0, &ranges, cuts)?;
     Ok(PathFit {
         segments,
         splits,
@@ -1409,6 +1484,69 @@ fn fit_ranges(
     Ok((segments, splits))
 }
 
+/// Cells of the grid on which a navigation satellite's path is fitted: the largest power
+/// of two of samples that lasts at most a millisecond.
+fn grid_cell(rate: SampleRate) -> u64 {
+    let per_ms = (rate.num() as u128 / (rate.den() as u128 * 1000)).clamp(1, 1 << 20) as u64;
+    1 << per_ms.ilog2()
+}
+
+/// Fits `[n0, n0 + len)` cell by cell on a grid of the absolute sample index, with
+/// `fit(first, len)`, and cuts the result to the block. No block length then changes a
+/// bit of the path (contracts §33.7). The run's last sample, before `limit`, ends a cell
+/// too, so that no fit depends on what lies beyond it.
+pub(crate) fn fit_on_grid(
+    model: &PathModel<'_>,
+    n0: SampleIndex,
+    len: u64,
+    limit: Option<u64>,
+    mut fit: impl FnMut(SampleIndex, u64) -> Result<[Option<PathFit>; 2], FitError>,
+) -> Result<[Option<PathFit>; 2], FitError> {
+    let cell = grid_cell(model.target_rate);
+    let (n0, end) = (n0.get(), n0.checked_add(len)?.get());
+    let mut out: [Option<PathFit>; 2] = [None, None];
+    let mut at = n0;
+    while at < end {
+        let mut a = at - at % cell;
+        let mut b = a.saturating_add(cell);
+        match limit {
+            Some(limit) if at < limit => b = b.min(limit),
+            Some(limit) => a = a.max(limit),
+            None => {}
+        }
+        for (all, part) in out.iter_mut().zip(fit(SampleIndex::new(a), b - a)?) {
+            let Some(part) = part else { continue };
+            let all = all.get_or_insert_with(|| PathFit {
+                segments: Vec::new(),
+                splits: Vec::new(),
+                v_ref: part.v_ref,
+            });
+            for s in &part.segments {
+                let (lo, hi) = ((a + s.first).max(at), (a + s.first + s.len).min(end));
+                if lo < hi {
+                    let from = a + s.first;
+                    all.segments.push(s.part(lo - from, hi - from, lo - n0)?);
+                }
+            }
+            all.splits.extend(
+                part.splits
+                    .into_iter()
+                    .filter(|s| (at.max(n0 + 1)..end).contains(&(a + s.at)))
+                    .map(|s| Split {
+                        at: a + s.at - n0,
+                        // Intervals are given in the block, where they lie inside it.
+                        interval: s
+                            .interval
+                            .and_then(|(first, n)| Some(((a + first).checked_sub(n0)?, n))),
+                        ..s
+                    }),
+            );
+        }
+        at = b;
+    }
+    Ok(out)
+}
+
 /// Behavior's arrival windows assume a reflection's excess stays near the direct
 /// ray's (contracts §32.5). A path outside that is an error, never a lost pulse.
 fn check_spread(
@@ -1514,6 +1652,24 @@ pub fn fit_paths(
     n0: SampleIndex,
     len: u64,
 ) -> Result<LinkFit, FitError> {
+    let span = (
+        model.receive_instant(clock, n0)?,
+        model.receive_instant(clock, n0.checked_add(len - 1)?)?,
+    );
+    let seen = visibility::visible_ranges(model, clock, n0, len, span)?;
+    if seen.as_ref().is_some_and(Vec::is_empty) {
+        // Behind the Earth there is no terrain profile to ask for.
+        let empty = || PathFit {
+            segments: Vec::new(),
+            splits: Vec::new(),
+            v_ref: 0.0,
+        };
+        return Ok(LinkFit {
+            observations: Vec::new(),
+            direct: empty(),
+            reflected: propagation.settings.reflection.is_some().then(empty),
+        });
+    }
     let pieces = track.pieces(surveys, model, propagation, clock, n0, len)?;
     let geo = model.geometry;
     let v_ref = model.eval(clock, n0)?.v_ref;
@@ -1533,7 +1689,6 @@ pub fn fit_paths(
     // Direct ray: knots as in free space, plus its topology and slope changes.
     let receive = |j| model.receive_instant(clock, n0.checked_add(j)?);
     let index = |t| track::first_at_or_after(model, clock, t);
-    let span = (receive(0)?, receive(len - 1)?);
     let ends = (geo.at(span.0)?, geo.at(span.1)?);
     let emit = (ends.0.tx.instant, ends.1.tx.instant);
     let map = |e: AcqInstant| -> Result<Option<AcqInstant>, FitError> {
@@ -1557,13 +1712,15 @@ pub fn fit_paths(
             cuts.push((c, r));
         }
     }
+    let mut ranges = vec![(0, len)];
+    visibility::limit(&mut ranges, seen.as_deref(), &mut cuts);
     let direct_eval = |n: SampleIndex| -> Result<Eval, FitError> {
         let t = model.receive_instant(clock, n)?;
         let held = &piece_at(n.get())?.held;
         let s = propagation.held_direct(geo, model.antennas, BoundarySide::Receive, t, held)?;
         model.eval_solution(t, &s)
     };
-    let (segments, splits) = fit_ranges(model, &direct_eval, v_ref, n0, &[(0, len)], cuts)?;
+    let (segments, splits) = fit_ranges(model, &direct_eval, v_ref, n0, &ranges, cuts)?;
     let direct = PathFit {
         segments,
         splits,
@@ -1661,6 +1818,7 @@ pub fn fit_paths(
         })?;
         model.eval_solution(t, &s)
     };
+    visibility::limit(&mut ranges, seen.as_deref(), &mut cuts);
     let (segments, splits) = fit_ranges(model, &reflected_eval, v_ref, n0, &ranges, cuts)?;
     Ok(LinkFit {
         observations,

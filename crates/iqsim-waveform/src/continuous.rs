@@ -33,14 +33,29 @@
 //! [`ResampleKernel::filter_window`] evaluates z on a grid of U = 2^log2_up points per
 //! native sample, `z[m] = Σ_i x[⌊m/U⌋ − i]·K((m mod U)/U + i)`, in f64 with a fixed
 //! order (increasing i), and rounds each point once to f32. Each point is a pure
-//! function of m and the source, so windows of different block splits agree bit for bit
+//! function of m and the source (chips of ±1 are summed eight taps at a time, from a
+//! table), so windows of different block splits agree bit for bit
 //! where they overlap; the filter "history" is recomputed from the immutable source
 //! instead of being carried.
 //!
-//! U is the smallest power of two (≤ 32) for which the 6-tap Lagrange Farrow kernel
+//! U is the smallest power of two (≤ 256) for which the 6-tap Lagrange Farrow kernel
 //! that reads the window (stage 2, in the renderer) errs by at most
 //! [`FARROW_ERROR_BOUND`] at the highest frequency z can contain,
 //! `ν_max = min(f_s,φ, |Δf| + f_s,H)/(U·F_n)` ([`lagrange6_error`]).
+//!
+//! # Rectangular chips
+//!
+//! A source built with [`ResampleKernel::build_chips`] is `x(t) = Σ_n x[n]·rect(t − n)`:
+//! chip n holds its value over [n, n + 1) (GPS L1 C/A, contracts §33). φ is then the
+//! transmitter's band limit instead of a reconstruction filter, with its own rate, and
+//! may be much wider than F_n. The kernel gains the chip's transform:
+//!
+//! ```text
+//! K(t) = ∫ sinc(ν)·e^{−jπν}·Φ(ν·F_n)·H(ν·F_n + Δf)·e^{j2πνt} dν
+//! ```
+//!
+//! so one sample per chip is exact, with every transition band-limited by φ and H. Only
+//! these sources reach U > 16, because only they have a band wider than F_n.
 //!
 //! # Boundaries ([`EndPolicy`])
 //!
@@ -57,8 +72,8 @@ use iqsim_core::{ResponseError, ResponseSpec, SampleRate, TapKind, TapResponse, 
 
 use crate::edge::{GL_NODES, GL_WEIGHTS};
 
-/// Largest stage-1 oversampling exponent (U = 32), as in the work list.
-pub const MAX_LOG2_UP: u32 = 5;
+/// Largest stage-1 oversampling exponent (U = 256), as in the work list.
+pub const MAX_LOG2_UP: u32 = 8;
 
 /// Bound on the stage-2 (Farrow) interpolation error relative to a spectral component's
 /// amplitude.
@@ -254,6 +269,9 @@ pub struct ResampleKey {
     pub target: TapResponseId,
     /// Emitter carrier minus target centre, µHz.
     pub offset_uhz: i64,
+    /// The native rate of a source of rectangular chips ([`ResampleKernel::build_chips`]).
+    /// `None`: ordinary samples at the source response's rate.
+    pub chips: Option<SampleRate>,
 }
 
 /// The source reconstruction response for native rate `rate`: passband edge
@@ -304,8 +322,13 @@ pub struct ResampleKernel {
     i_lo: i64,
     /// Taps per branch.
     taps_per_branch: usize,
-    /// `taps[j·taps_per_branch + (i − i_lo)] = K(j/U + i)`.
-    taps: Vec<[f64; 2]>,
+    /// `taps_re[(i − i_lo)·U + j] + j·taps_im[…] = K(j/U + i)`.
+    taps_re: Vec<f64>,
+    taps_im: Vec<f64>,
+    /// For a source of chips: the sums of eight consecutive taps for every pattern of ±1
+    /// chips, `[group][pattern][re, im][branch]`. Bit b of the pattern is the chip of the
+    /// group's tap b. Empty for sampled sources.
+    chip_sums: Vec<f64>,
     l1_max: f64,
     farrow_error: f64,
     nu_max: f64,
@@ -316,6 +339,20 @@ struct Node {
     nu: f64,
     re: f64,
     im: f64,
+}
+
+impl Node {
+    /// Multiplies by the transform of a chip that lasts one native sample,
+    /// ∫₀¹ e^{−j2πνt} dt = sinc(ν)·e^{−jπν}.
+    fn times_chip(&mut self) {
+        let x = core::f64::consts::PI * self.nu;
+        let (s, c) = libm::sincos(x);
+        let sinc = if x == 0.0 { 1.0 } else { s / x };
+        (self.re, self.im) = (
+            sinc * (self.re * c + self.im * s),
+            sinc * (self.im * c - self.re * s),
+        );
+    }
 }
 
 /// Gauss–Legendre nodes over [lo, hi] (cycles per native sample) with `panels` panels,
@@ -363,9 +400,64 @@ fn kernel_at(nodes: &[Node], t: f64) -> [f64; 2] {
     [re, im]
 }
 
+/// K(j/U + i) for `up` branches j and the native taps from `i_lo` on, branch by branch,
+/// from band nodes in node order. The rotation e^{j2πν(j/U + i)} is the product of one
+/// factor per branch and one per tap, which spares nearly all the sines.
+fn kernel_grid(nodes: &[Node], up: i64, i_lo: i64, taps_per_branch: i64) -> Vec<[f64; 2]> {
+    let turn = |nu: f64, t: f64| libm::sincos(2.0 * core::f64::consts::PI * nu * t);
+    let by_tap: Vec<Vec<[f64; 2]>> = (i_lo..i_lo + taps_per_branch)
+        .map(|i| {
+            nodes
+                .iter()
+                .map(|n| {
+                    let (s, c) = turn(n.nu, i as f64);
+                    [n.re * c - n.im * s, n.re * s + n.im * c]
+                })
+                .collect()
+        })
+        .collect();
+    let mut out = Vec::with_capacity((up * taps_per_branch) as usize);
+    for j in 0..up {
+        let by_branch: Vec<(f64, f64)> = nodes
+            .iter()
+            .map(|n| turn(n.nu, j as f64 / up as f64))
+            .collect();
+        for tap in &by_tap {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (a, (s, c)) in tap.iter().zip(&by_branch) {
+                re += a[0] * c - a[1] * s;
+                im += a[0] * s + a[1] * c;
+            }
+            out.push([re, im]);
+        }
+    }
+    out
+}
+
 /// Frequency (Hz) beyond which a response is below erfc(8)/2 ≈ 10⁻²⁹.
 fn band_edge(r: &TapResponse) -> f64 {
     r.cutoff_hz() + 8.0 * core::f64::consts::SQRT_2 * r.sigma_hz()
+}
+
+/// The oversampling exponent for a filtered envelope that reaches `f_max` Hz at native
+/// rate `rate_hz`, with ν_max and the Farrow error there.
+fn oversampling(f_max: f64, rate_hz: f64) -> (u32, f64, f64) {
+    let mut log2_up = 0;
+    loop {
+        let nu = f_max / rate_hz / f64::from(1u32 << log2_up);
+        let e = lagrange6_error(nu);
+        if e <= FARROW_ERROR_BOUND || log2_up == MAX_LOG2_UP {
+            return (log2_up, nu, e);
+        }
+        log2_up += 1;
+    }
+}
+
+/// An upper bound on [`ResampleKernel::log2_up`] for a source of native rate `rate` and
+/// band limit `phi`, whatever the target.
+pub fn max_log2_up(rate: SampleRate, phi: &ResponseSpec) -> u32 {
+    let rate_hz = rate.num() as f64 / rate.den() as f64;
+    oversampling(phi.stopband_edge_uhz as f64 * 1e-6, rate_hz).0
 }
 
 impl ResampleKernel {
@@ -376,35 +468,60 @@ impl ResampleKernel {
         h: &TapResponse,
         offset_uhz: i64,
     ) -> Result<Self, ContinuousError> {
-        let rate = phi.rate();
+        Self::build_keyed(
+            phi,
+            h,
+            ResampleKey {
+                source: phi.id(),
+                target: h.id(),
+                offset_uhz,
+                chips: None,
+            },
+        )
+    }
+
+    /// Builds K for a source of rectangular chips at `chip_rate` whose transmitter limits
+    /// the band to `phi` (module docs).
+    pub fn build_chips(
+        chip_rate: SampleRate,
+        phi: &TapResponse,
+        h: &TapResponse,
+        offset_uhz: i64,
+    ) -> Result<Self, ContinuousError> {
+        Self::build_keyed(
+            phi,
+            h,
+            ResampleKey {
+                source: phi.id(),
+                target: h.id(),
+                offset_uhz,
+                chips: Some(chip_rate),
+            },
+        )
+    }
+
+    fn build_keyed(
+        phi: &TapResponse,
+        h: &TapResponse,
+        key: ResampleKey,
+    ) -> Result<Self, ContinuousError> {
+        let offset_uhz = key.offset_uhz;
+        let rate = key.chips.unwrap_or(phi.rate());
         let rate_hz = rate.num() as f64 / rate.den() as f64;
         let offset_hz = offset_uhz as f64 * 1e-6;
-        let key = ResampleKey {
-            source: phi.id(),
-            target: h.id(),
-            offset_uhz,
-        };
         // Oversampling: the highest |frequency| z can carry above the responses'
         // stopbands, as cycles per native sample.
         let f_stop_phi = phi.spec().stopband_edge_uhz as f64 * 1e-6;
         let f_stop_h = h.spec().stopband_edge_uhz as f64 * 1e-6;
         let f_max = f_stop_phi.min(offset_hz.abs() + f_stop_h);
-        let mut log2_up = 0;
-        let (nu_max, farrow_error) = loop {
-            let nu = f_max / rate_hz / f64::from(1u32 << log2_up);
-            let e = lagrange6_error(nu);
-            if e <= FARROW_ERROR_BOUND || log2_up == MAX_LOG2_UP {
-                break (nu, e);
-            }
-            log2_up += 1;
-        };
+        let (log2_up, nu_max, farrow_error) = oversampling(f_max, rate_hz);
         let up = 1i64 << log2_up;
 
-        // Time support of K, native samples: supp φ + supp h.
+        // Time support of K, native samples: supp φ + supp h, plus the chip's [0, 1).
         let (h_lo, h_hi) = h.support_s();
         let t_phi = phi.half_width_s();
         let t_lo = (h_lo - t_phi) * rate_hz;
-        let t_hi = (h_hi + t_phi) * rate_hz;
+        let t_hi = (h_hi + t_phi) * rate_hz + if key.chips.is_some() { 1.0 } else { 0.0 };
         let i_lo = libm::floor(t_lo) as i64 - 1;
         let i_hi = libm::ceil(t_hi) as i64;
         let taps_per_branch = i_hi - i_lo + 1;
@@ -423,16 +540,33 @@ impl ResampleKernel {
             let base = libm::ceil((hi - lo) * t_abs * 2.0).max(libm::ceil(8.0 * (hi - lo) / sigma));
             let mut panels = (base as u32).max(16);
             let eval = |panels: u32| -> Vec<[f64; 2]> {
-                let nodes = band_nodes(phi, h, rate_hz, offset_hz, lo, hi, panels);
-                let mut v = Vec::with_capacity(taps.len());
-                for j in 0..up {
-                    for i in i_lo..=i_hi {
-                        let t = j as f64 / up as f64 + i as f64;
-                        v.push(if t < t_lo || t > t_hi {
-                            [0.0, 0.0]
-                        } else {
-                            kernel_at(&nodes, t)
-                        });
+                let mut nodes = band_nodes(phi, h, rate_hz, offset_hz, lo, hi, panels);
+                if key.chips.is_some() {
+                    nodes.iter_mut().for_each(Node::times_chip);
+                }
+                let time = |j: i64, i: i64| j as f64 / up as f64 + i as f64;
+                let outside = |t: f64| t < t_lo || t > t_hi;
+                // Two ways to the same integral. Sampled sources keep the first, so that
+                // their rounding, and with it every existing output, stays as it was.
+                if key.chips.is_none() {
+                    let mut v = Vec::with_capacity(taps.len());
+                    for j in 0..up {
+                        for i in i_lo..=i_hi {
+                            let t = time(j, i);
+                            v.push(if outside(t) {
+                                [0.0, 0.0]
+                            } else {
+                                kernel_at(&nodes, t)
+                            });
+                        }
+                    }
+                    return v;
+                }
+                let mut v = kernel_grid(&nodes, up, i_lo, taps_per_branch);
+                for (k, v) in v.iter_mut().enumerate() {
+                    let k = k as i64;
+                    if outside(time(k / taps_per_branch, i_lo + k % taps_per_branch)) {
+                        *v = [0.0, 0.0];
                     }
                 }
                 v
@@ -473,12 +607,43 @@ impl ResampleKernel {
                     .sum::<f64>()
             })
             .fold(0.0, f64::max);
+        let by_tap = |part: usize| -> Vec<f64> {
+            (0..taps_per_branch as usize)
+                .flat_map(|k| (0..up as usize).map(move |j| (j, k)))
+                .map(|(j, k)| taps[j * taps_per_branch as usize + k][part])
+                .collect()
+        };
+        let (taps_re, taps_im) = (by_tap(0), by_tap(1));
+        let mut chip_sums = Vec::new();
+        if key.chips.is_some() {
+            let up = up as usize;
+            for (g_re, g_im) in taps_re.chunks(8 * up).zip(taps_im.chunks(8 * up)) {
+                for pattern in 0..256_u32 {
+                    for part in [g_re, g_im] {
+                        chip_sums.extend((0..up).map(|j| {
+                            part.iter().skip(j).step_by(up).enumerate().fold(
+                                0.0,
+                                |sum, (b, tap)| {
+                                    if (pattern >> b) & 1 == 1 {
+                                        sum + tap
+                                    } else {
+                                        sum - tap
+                                    }
+                                },
+                            )
+                        }));
+                    }
+                }
+            }
+        }
         Ok(Self {
             key,
             log2_up,
             i_lo,
             taps_per_branch: taps_per_branch as usize,
-            taps,
+            taps_re,
+            taps_im,
+            chip_sums,
             l1_max,
             farrow_error,
             nu_max,
@@ -522,7 +687,8 @@ impl ResampleKernel {
         if (j as usize) >= (1usize << self.log2_up) || k < 0 || k >= self.taps_per_branch as i64 {
             return [0.0, 0.0];
         }
-        self.taps[j as usize * self.taps_per_branch + k as usize]
+        let at = ((k as usize) << self.log2_up) + j as usize;
+        [self.taps_re[at], self.taps_im[at]]
     }
 
     /// Native sample range `[first, last]` that z points `[m_lo, m_lo + len)` read.
@@ -557,30 +723,85 @@ impl ResampleKernel {
         if !timeline.all_zero(first, last) {
             timeline.read(src, first, &mut x)?;
         }
-        let up = 1i64 << self.log2_up;
-        let (i_lo, _) = self.tap_range();
+        let up = 1usize << self.log2_up;
         let mut out = Vec::with_capacity(len);
-        for d in 0..len as i64 {
-            let m = m_lo + d;
-            let n = m.div_euclid(up);
-            let j = m.rem_euclid(up) as usize;
-            let row = &self.taps[j * self.taps_per_branch..(j + 1) * self.taps_per_branch];
-            let (mut re, mut im) = (0.0_f64, 0.0_f64);
-            for (k, t) in row.iter().enumerate() {
+        // Every point sums its taps in increasing i. The branches of one native sample
+        // read the same source samples, so they are summed side by side.
+        let mut z = [vec![0.0_f64; up], vec![0.0_f64; up]];
+        // For chips: the signs of the eight samples up to and including each one, and how
+        // many samples up to it are ±1 without a break.
+        let mut chips: Vec<(u8, u32)> = Vec::new();
+        if !self.chip_sums.is_empty() {
+            let (mut signs, mut run) = (0_u8, 0_u32);
+            chips.extend(x.iter().map(|v| {
+                signs = (signs << 1) | u8::from(v[0] > 0.0);
+                run = if v[0].abs() == 1.0 && v[1] == 0.0 {
+                    run + 1
+                } else {
+                    0
+                };
+                (signs, run)
+            }));
+        }
+        let mut m = m_lo;
+        while out.len() < len {
+            let n = m.div_euclid(up as i64);
+            let j0 = m.rem_euclid(up as i64) as usize;
+            let j1 = up.min(j0 + len - out.len());
+            let [re, im] = &mut z;
+            let (re, im) = (&mut re[j0..j1], &mut im[j0..j1]);
+            re.fill(0.0);
+            im.fill(0.0);
+            // The sample of tap 0, and those of the later taps before it.
+            let newest = (n - self.i_lo - first) as usize;
+            let by_eights = chips
+                .get(newest)
+                .is_some_and(|c| c.1 as usize >= self.taps_per_branch);
+            if by_eights {
+                // All ±1, so sum eight taps at a time. The choice depends only on the
+                // samples this point reads, never on where the window starts.
+                for (g, table) in self.chip_sums.chunks_exact(512 * up).enumerate() {
+                    let at = 2 * up * usize::from(chips[newest - 8 * g].0);
+                    let (t_re, t_im) = table[at..at + 2 * up].split_at(up);
+                    for (z, t) in re.iter_mut().zip(&t_re[j0..j1]) {
+                        *z += t;
+                    }
+                    for (z, t) in im.iter_mut().zip(&t_im[j0..j1]) {
+                        *z += t;
+                    }
+                }
+            }
+            let single = if by_eights { 0 } else { self.taps_per_branch };
+            for k in 0..single {
                 // x index n − i with i = i_lo + k, as an offset into the buffer.
-                let xi = (n - (i_lo + k as i64) - first) as usize;
-                let v = x[xi];
-                re += v[0] * t[0] - v[1] * t[1];
-                im += v[0] * t[1] + v[1] * t[0];
+                let v = x[(n - (self.i_lo + k as i64) - first) as usize];
+                let row = k * up + j0..k * up + j1;
+                let (t_re, t_im) = (&self.taps_re[row.clone()], &self.taps_im[row]);
+                let sums = re.iter_mut().zip(im.iter_mut()).zip(t_re.iter().zip(t_im));
+                if v[1] == 0.0 {
+                    // The products with zero would change no bit of the sums.
+                    for ((re, im), (a, b)) in sums {
+                        *re += v[0] * a;
+                        *im += v[0] * b;
+                    }
+                } else {
+                    for ((re, im), (a, b)) in sums {
+                        *re += v[0] * a - v[1] * b;
+                        *im += v[0] * b + v[1] * a;
+                    }
+                }
             }
-            let (re, im) = (re * scale, im * scale);
-            if !(re.is_finite() && im.is_finite())
-                || re.abs() > f64::from(f32::MAX)
-                || im.abs() > f64::from(f32::MAX)
-            {
-                return Err(ContinuousError::Range);
+            for (re, im) in re.iter().zip(im.iter()) {
+                let (re, im) = (re * scale, im * scale);
+                if !(re.is_finite() && im.is_finite())
+                    || re.abs() > f64::from(f32::MAX)
+                    || im.abs() > f64::from(f32::MAX)
+                {
+                    return Err(ContinuousError::Range);
+                }
+                out.push([re as f32, im as f32]);
             }
-            out.push([re as f32, im as f32]);
+            m += (j1 - j0) as i64;
         }
         Ok(out)
     }
@@ -753,5 +974,85 @@ mod tests {
             .filter_window(&tl, &mut src, 1111 + p as i64, 777, 1.0)
             .unwrap();
         assert_eq!(b, c);
+    }
+
+    /// Chips through the resampling kernel equal the same chips drawn with the pulse
+    /// renderer's step responses, which come from a separate integral.
+    #[test]
+    fn chips_match_the_edge_tables() {
+        use crate::edge::{EdgeShape, build_edge_table};
+        let chip_rate = rate(1_023_000);
+        // The satellite's band limit is flat over the whole receiver band.
+        let phi = source_response(rate(40_920_000), spec(20_460_000, 30_690_000)).unwrap();
+        let (h_rate, offset_uhz) = (4_000_000, -3_500_000_000);
+        let h = TapResponse::new(
+            TapKind::VirtualReceiver,
+            spec(3_000_000, 4_000_000),
+            rate(h_rate),
+            1_575_420_000_000_000,
+        )
+        .unwrap();
+        let k = ResampleKernel::build_chips(chip_rate, &phi, &h, offset_uhz).unwrap();
+        assert_eq!(k.log2_up(), 6);
+        assert!(k.farrow_error() <= FARROW_ERROR_BOUND);
+        assert_ne!(
+            k.key(),
+            ResampleKernel::build(&phi, &h, offset_uhz).unwrap().key()
+        );
+
+        let edge = build_edge_table(&h, EdgeShape::Linear { rise_ps: 0 }, offset_uhz).unwrap();
+        let step = |chips: f64| -> [f64; 2] {
+            let u = chips / 1.023e6 * h_rate as f64 - edge.u_lo as f64 / 4_294_967_296.0;
+            let x = u * f64::from(1u32 << edge.log2_res);
+            let last = edge.points.len() - 1;
+            if x <= 0.0 {
+                return [0.0; 2];
+            }
+            let i = (x as usize).min(last);
+            let (a, b) = (edge.points[i], edge.points[(i + 1).min(last)]);
+            let f = (x - i as f64).min(1.0);
+            [0, 1].map(|c| f64::from(a[c]) * (1.0 - f) + f64::from(b[c]) * f)
+        };
+        let chips: Vec<[f64; 2]> = (0..200_u32)
+            .map(|n| [if n * n % 7 < 3 { 1.0 } else { -1.0 }, 0.0])
+            .collect();
+        let timeline = SourceTimeline {
+            len: 200,
+            policy: EndPolicy::ZeroPad,
+        };
+        let z = k
+            .filter_window(
+                &timeline,
+                &mut MemorySource(chips.clone()),
+                64 * 90,
+                640,
+                1.0,
+            )
+            .unwrap();
+        let mut worst = 0.0_f64;
+        for (m, z) in z.iter().enumerate().step_by(5) {
+            let w = 90.0 + m as f64 / 64.0;
+            let mut want = [0.0; 2];
+            for (n, x) in chips.iter().enumerate() {
+                let (on, off) = (step(w - n as f64), step(w - n as f64 - 1.0));
+                for c in 0..2 {
+                    want[c] += x[0] * (on[c] - off[c]);
+                }
+            }
+            for c in 0..2 {
+                worst = worst.max((f64::from(z[c]) - want[c]).abs());
+            }
+        }
+        assert!(worst < 2e-5, "{worst}");
+    }
+
+    /// Only chip sources can need more than 16 points per native sample, so raising the
+    /// limit left every other kernel as it was.
+    #[test]
+    fn sampled_sources_never_exceed_sixteen_points() {
+        let r = rate(2_000_000);
+        assert_eq!(max_log2_up(r, &spec(1_600_000, 2_000_000)), 4);
+        let l1 = spec(20_460_000, 30_690_000);
+        assert_eq!(max_log2_up(rate(1_023_000), &l1), MAX_LOG2_UP);
     }
 }

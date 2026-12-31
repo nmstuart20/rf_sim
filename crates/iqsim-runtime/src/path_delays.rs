@@ -159,7 +159,12 @@ fn link_delays(
                 delays,
             });
         };
+        let satellite = s.scene.emitters[i].satellite.as_ref();
         match geometry.at(at) {
+            // A satellite behind the Earth has no ray to delay.
+            Ok(_)
+                if !crate::geometry::visible_at(satellite, geometry, at)
+                    .map_err(|e| RunError::Io(e.to_string()))? => {}
             Ok(lt) => {
                 push(
                     "direct",

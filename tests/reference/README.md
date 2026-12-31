@@ -183,3 +183,10 @@ diff -r /tmp/p526-a /tmp/p526-b
 python3 -I tests/reference/atmosphere_reference.py check
 python3 -I -m unittest discover -s tests/reference -p 'test_atmosphere_reference.py'
 ```
+
+# Independent GPS broadcast reference
+
+`gnss_reference.py` computes satellite orbits, clocks and whole LNAV subframes from the RINEX files in `examples/gnss/`, written from the text of IS-GPS-200N (1 August 2022) without sight of the simulator's code. Arithmetic is 50-digit decimal, standard library only. Fixtures, conventions and commands are in [`gnss/README.md`](gnss/README.md).
+
+- `crates/iqsim-geo/tests/gnss_reference.rs` compares every raw parameter, orbit and clock (the "GPS orbit and clock" row of the validation table, limit 1 mm).
+- `iqsim_runtime::gnss::tests` compares all 102 subframes word for word.

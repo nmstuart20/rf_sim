@@ -1,0 +1,34 @@
+{
+ "files": [
+  {
+   "cycle_subframes": 50,
+   "ephemeris_subframes": 48,
+   "file": "lnav.json",
+   "sha256": "6ae825497e2422730c0369ceda0c44684a26cffe38e9caf38690fe33dec97e9a",
+   "total_subframes": 102,
+   "week_boundary_subframes": 4
+  },
+  {
+   "file": "orbit.json",
+   "orbit_evaluations": 648,
+   "rinex2_records": 108,
+   "rinex3_records": 11,
+   "sha256": "26a3fd7f76f86c73ce8566390f1aa54f739d0a44997a1f1c0759494e60cd5a14"
+  }
+ ],
+ "generator": "tests/reference/gnss_reference.py",
+ "inputs": [
+  {
+   "file": "BRDC00IGS_R_20241800000_01D_MN_subset.rnx",
+   "records": 11,
+   "sha256": "615d5a1447d392dbd8c358773b7c2c4f7287ca4d289af101aed90693de648c15"
+  },
+  {
+   "file": "brdc1800_24n_subset.24n",
+   "records": 108,
+   "sha256": "b007207155630c289860049a710cb58979e93ab325bac0d48d4b18d0706bd973"
+  }
+ ],
+ "regenerate": "python3 -I tests/reference/gnss_reference.py generate --rinex2 examples/gnss/brdc1800_24n_subset.24n --rinex3 examples/gnss/BRDC00IGS_R_20241800000_01D_MN_subset.rnx --out tests/reference/gnss",
+ "schema_version": 1
+}

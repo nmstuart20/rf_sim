@@ -37,7 +37,7 @@ pub use airframe::{Airframe, AirframeError, Cylinder, Plate, RAY_EPSILON_M};
 pub use complex::C64;
 pub use jones::{CVec3, FieldGain, SphericalDir, coupling, spherical};
 pub use parametric::{
-    Array, Dipole, Dish, Isotropic, Monopole, Patch, Polarization, SsrAntenna, SsrChannel,
+    Array, Dipole, Dish, Isoflux, Isotropic, Monopole, Patch, Polarization, SsrAntenna, SsrChannel,
     SsrParams,
 };
 pub use pattern::{Pattern, PatternError, PatternGrid};

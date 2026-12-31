@@ -50,7 +50,7 @@
 //! Library references beyond the built-in antennas, waveforms and behaviors are not
 //! resolved yet.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use iqsim_units::{Frequency, SampleRate};
@@ -1662,6 +1662,7 @@ impl Validator {
 
     fn run(&mut self, s: &Scenario) {
         self.diagnostics.extend(s.validate_atmosphere());
+        self.diagnostics.extend(s.validate_gnss());
         if let Some(p) = &s.propagation {
             self.diagnostics.extend(p.get_ref().validate());
         }
@@ -2774,6 +2775,173 @@ impl crate::PropagationSpec {
 }
 
 impl Scenario {
+    /// Validate GNSS settings without opening the navigation file.
+    pub fn validate_gnss(&self) -> Vec<Diagnostic> {
+        let Some(settings) = &self.gnss else {
+            return Vec::new();
+        };
+        let g = settings.get_ref();
+        let mut out = Vec::new();
+        let mut error = |span, message: String, help: &str| {
+            out.push(Diagnostic::new(span, message).with_help(help))
+        };
+        const NAME: &str = "name GPS satellites G01 to G32";
+        let offset_given = g.gps_utc_offset.is_some()
+            || self
+                .atmosphere
+                .as_ref()
+                .is_some_and(|a| a.get_ref().gps_utc_offset.is_some());
+        if self.epoch.unix_seconds() < 315_964_800 {
+            error(
+                g.navigation.path.span(),
+                "the scenario epoch is before the start of GPS time".into(),
+                "use an epoch on or after 1980-01-06 or omit [gnss]",
+            );
+        } else if self.epoch.unix_seconds() < 1_483_228_800 && !offset_given {
+            error(
+                g.navigation.path.span(),
+                "a GPS constellation before 2017-01-01 needs an explicit gps_utc_offset".into(),
+                "set gnss.gps_utc_offset to GPST minus UTC in seconds at the scenario epoch",
+            );
+        }
+        if g.navigation.path.get_ref().trim().is_empty() {
+            error(
+                g.navigation.path.span(),
+                "gnss.navigation.path is empty".into(),
+                "give the path of a RINEX navigation file, relative to this file",
+            );
+        }
+        if let Some(list) = &g.satellites {
+            if list.get_ref().is_empty() {
+                error(
+                    list.span(),
+                    "gnss.satellites is empty".into(),
+                    "list at least one satellite, or omit satellites to use all of them",
+                );
+            }
+            let mut seen = BTreeSet::new();
+            for s in list.get_ref() {
+                match crate::gps_prn(s.get_ref()) {
+                    None => error(
+                        s.span(),
+                        format!("\"{}\" is not a GPS satellite", s.get_ref()),
+                        NAME,
+                    ),
+                    Some(prn) if !seen.insert(prn) => error(
+                        s.span(),
+                        format!("satellite G{prn:02} is listed twice"),
+                        "remove the repeated satellite",
+                    ),
+                    Some(_) => {}
+                }
+            }
+        }
+        if let Some(m) = &g.elevation_mask
+            && !(0.0..=90.0).contains(&m.get_ref().degrees())
+        {
+            error(
+                m.span(),
+                "gnss.elevation_mask is out of range".into(),
+                "use 0 to 90 deg, or omit it to receive every satellite the Earth does not hide",
+            );
+        }
+        if let Some(p) = &g.received_power
+            && !(-190.0..=-100.0).contains(&p.get_ref().dbw())
+        {
+            error(
+                p.span(),
+                "gnss.received_power is out of range".into(),
+                "use -190 to -100 dBW; the specified minimum is -158.5 dBW",
+            );
+        }
+        if let Some(offset) = &g.gps_utc_offset {
+            if !(0..=60).contains(offset.get_ref()) {
+                error(
+                    offset.span(),
+                    "gnss.gps_utc_offset is out of range".into(),
+                    "set GPST minus UTC to an integer from 0 to 60 seconds",
+                );
+            }
+            if self
+                .atmosphere
+                .as_ref()
+                .and_then(|a| a.get_ref().gps_utc_offset.as_ref())
+                .is_some_and(|a| a.get_ref() != offset.get_ref())
+            {
+                error(
+                    offset.span(),
+                    "gnss.gps_utc_offset differs from atmosphere.gps_utc_offset".into(),
+                    "give the offset once, or the same value in both sections",
+                );
+            }
+        }
+        const MILLISECOND_PS: u64 = 1_000_000_000;
+        if let Some(d) = &g.random_clock_error {
+            let ps = d.get_ref().get().as_ps();
+            if ps < 0 || ps.unsigned_abs() > MILLISECOND_PS {
+                error(
+                    d.span(),
+                    "gnss.random_clock_error is out of range".into(),
+                    "use a standard deviation from 0 to 1 ms",
+                );
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for c in &g.clock_errors {
+            match crate::gps_prn(c.satellite.get_ref()) {
+                None => error(
+                    c.satellite.span(),
+                    format!("\"{}\" is not a GPS satellite", c.satellite.get_ref()),
+                    NAME,
+                ),
+                Some(prn) if !seen.insert(prn) => error(
+                    c.satellite.span(),
+                    format!("satellite G{prn:02} has two clock errors"),
+                    "combine them into one entry",
+                ),
+                Some(_) => {}
+            }
+            if let Some(d) = &c.offset
+                && d.get_ref().get().as_ps().unsigned_abs() > MILLISECOND_PS
+            {
+                error(
+                    d.span(),
+                    "the clock offset is out of range".into(),
+                    "use an offset from -1 to 1 ms",
+                );
+            }
+            if let Some(d) = &c.drift_ppb
+                && !(-1000.0..=1000.0).contains(d.get_ref())
+            {
+                error(
+                    d.span(),
+                    "the clock drift is out of range".into(),
+                    "use a drift from -1000 to 1000 ppb",
+                );
+            }
+        }
+        // The satellites' names must be free.
+        let taken = self
+            .platforms
+            .iter()
+            .map(|p| &p.name)
+            .chain(self.emitters.iter().map(|e| &e.name))
+            .chain(self.antennas.iter().map(|a| &a.name));
+        for name in taken {
+            if (1..=32).any(|prn| crate::gps_name(prn) == name.as_str()) {
+                error(
+                    name.span(),
+                    format!(
+                        "the name \"{}\" belongs to a satellite of [gnss]",
+                        name.as_str()
+                    ),
+                    "choose another name",
+                );
+            }
+        }
+        out
+    }
+
     /// Validate atmosphere settings without opening any input files.
     pub fn validate_atmosphere(&self) -> Vec<Diagnostic> {
         let Some(settings) = &self.atmosphere else {

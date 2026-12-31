@@ -1,0 +1,43 @@
+schema_version = 1
+epoch = 2024-06-28T12:25:37Z
+seed = 30
+run_mode = "offline"
+
+[metadata]
+name = "gnss-static"
+description = """GPS L1 C/A constellation over a static receiver in Boulder, Colorado. \
+Every satellite of a broadcast navigation file is transmitted; the receiver hears those \
+the Earth does not hide. Extend render.duration to 60 s for a GNSS receiver such as \
+GNSS-SDR to decode the ephemerides."""
+
+[render]
+duration = "100 ms"
+block = "1 ms"
+
+[library]
+paths = ["../library"]
+
+[gnss]
+navigation = { path = "gnss/brdc1800_24n_subset.24n" }
+
+[[antennas]]
+name = "hemispherical"
+kind = "patch"
+exponent = 0.5
+polarization = "rhcp"
+
+[[platforms]]
+name = "site"
+position = { lat = "40.0° N", lon = "105.25° W", alt = "1650 m HAE" }
+mounts = [{ name = "roof", antenna = "hemispherical", orientation = { roll = "180 deg" } }]
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "roof"
+profile = "gnss_l1"
+channels = [{ name = "l1", sinks = ["recording"] }]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"

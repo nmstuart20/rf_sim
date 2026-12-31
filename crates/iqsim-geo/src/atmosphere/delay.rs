@@ -94,6 +94,11 @@ fn azimuth_elevation(at: Geodetic, direction: Vec3) -> (f64, f64) {
     )
 }
 
+/// Elevation (rad) of `to` above the horizontal plane at `at`.
+pub fn elevation_from(at: Ecef, to: Ecef) -> Result<f64, GeoError> {
+    Ok(azimuth_elevation(at.to_geodetic()?, to.vec() - at.vec()).1)
+}
+
 /// Elevation (rad) of the ray `a`–`b` at its lower end, by ellipsoid height.
 pub fn elevation_rad(a: Ecef, b: Ecef) -> Result<f64, GeoError> {
     let (ga, gb) = (a.to_geodetic()?, b.to_geodetic()?);

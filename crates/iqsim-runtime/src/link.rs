@@ -265,6 +265,7 @@ impl LinkModel {
         // Only the direct ray's terrain state is used; it is independent of the
         // antennas and of the waveform, so the model is isotropic and bare.
         let model = PathModel {
+            satellite: None,
             geometry,
             carrier_uhz: r.carrier_uhz,
             offset: OffsetFrequency::from_hz(0).map_err(|e| fail(&e))?,
