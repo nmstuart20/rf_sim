@@ -228,7 +228,8 @@ pub struct SourceWindowHeader {
     pub log2_up: u32,
     /// Explicit padding (zero).
     pub _pad: u32,
-    /// max |point|, the envelope bound before the Farrow kernel's Lebesgue constant.
+    /// max |point| over the points that paths read, the envelope bound before the Farrow
+    /// kernel's Lebesgue constant.
     pub peak: f32,
     /// Explicit padding (zero).
     pub _pad2: u32,
@@ -246,23 +247,36 @@ pub struct SourceWindowArena {
 impl SourceWindowArena {
     /// Appends a window and returns its index.
     pub fn push(&mut self, log2_up: u32, samples: &[[f32; 2]]) -> Result<u32, WorkListError> {
-        let len = u32::try_from(samples.len()).map_err(|_| WorkListError::Window)?;
+        if !samples.iter().all(|p| p[0].is_finite() && p[1].is_finite()) {
+            return Err(WorkListError::Window);
+        }
+        let part = WindowPart {
+            len: samples.len(),
+            points: samples,
+            runs: None,
+        };
+        self.push_parts(log2_up, &[part], peak_abs(samples))
+    }
+
+    /// Appends one window made of consecutive `parts` and returns its index. The points
+    /// must be finite, `peak` must be the largest [`peak_abs`] over them, and a point that
+    /// no part gives (it is stored as zero) must not be read by any path.
+    pub fn push_parts(
+        &mut self,
+        log2_up: u32,
+        parts: &[WindowPart<'_>],
+        peak: f64,
+    ) -> Result<u32, WorkListError> {
+        let len: usize = parts.iter().map(|p| p.len).sum();
+        let len = u32::try_from(len).map_err(|_| WorkListError::Window)?;
         if log2_up > MAX_WINDOW_LOG2_UP
             || u64::from(len) < FARROW_BEFORE + FARROW_AFTER
             || len > MAX_WINDOW_LEN
-            || !samples.iter().all(|p| p[0].is_finite() && p[1].is_finite())
         {
             return Err(WorkListError::Window);
         }
-        // In f64, so neither tiny nor huge components underflow or overflow, then
-        // rounded up to the next f32 so the stored peak is a bound (review fix).
-        let peak64 = samples
-            .iter()
-            .map(|p| {
-                let (r, i) = (f64::from(p[0]), f64::from(p[1]));
-                (r * r + i * i).sqrt()
-            })
-            .fold(0.0_f64, f64::max);
+        // Rounded up to the next f32, so the stored peak is a bound (review fix).
+        let peak64 = peak;
         let mut peak = peak64 as f32;
         if f64::from(peak) < peak64 {
             peak = f32::from_bits(peak.to_bits() + 1);
@@ -272,7 +286,20 @@ impl SourceWindowArena {
         }
         let first = u32::try_from(self.samples.len()).map_err(|_| WorkListError::Window)?;
         let index = u32::try_from(self.headers.len()).map_err(|_| WorkListError::Window)?;
-        self.samples.extend_from_slice(samples);
+        for part in parts {
+            let Some(runs) = part.runs else {
+                self.samples.extend_from_slice(part.points);
+                continue;
+            };
+            let base = self.samples.len();
+            self.samples.resize(base + part.len, [0.0; 2]);
+            let mut points = part.points;
+            for &(a, b) in runs {
+                let (run, rest) = points.split_at(b - a);
+                self.samples[base + a..base + b].copy_from_slice(run);
+                points = rest;
+            }
+        }
         self.headers.push(SourceWindowHeader {
             first,
             len,
@@ -283,6 +310,29 @@ impl SourceWindowArena {
         });
         Ok(index)
     }
+}
+
+/// Consecutive points of a window under construction
+/// ([`SourceWindowArena::push_parts`]).
+#[derive(Clone, Copy, Debug)]
+pub struct WindowPart<'a> {
+    /// Points this part covers.
+    pub len: usize,
+    /// All of them, or those of `runs`, one run after the other.
+    pub points: &'a [[f32; 2]],
+    /// The sorted, disjoint `(first, end)` ranges given, relative to the part.
+    pub runs: Option<&'a [(usize, usize)]>,
+}
+
+/// The largest |point|, computed in f64 so that neither tiny nor huge components
+/// underflow or overflow.
+pub fn peak_abs(samples: &[[f32; 2]]) -> f64 {
+    let square = |p: &[f32; 2]| {
+        let (r, i) = (f64::from(p[0]), f64::from(p[1]));
+        r * r + i * i
+    };
+    // The square root is monotone, so one root of the largest square is the same value.
+    samples.iter().map(square).fold(0.0_f64, f64::max).sqrt()
 }
 
 /// A run of pulses sharing one emission reference time.

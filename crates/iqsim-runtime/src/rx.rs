@@ -138,6 +138,21 @@ struct Live {
     written: u64,
     len: u64,
     progress: Receiver<Result<u64, String>>,
+    /// Why the capture ended. It is sent once, but the streams of a block read in any
+    /// order (contracts §19.2) and each must report it.
+    failed: Option<String>,
+}
+impl Live {
+    fn wait(&mut self) -> Result<u64, String> {
+        if self.failed.is_none() {
+            match self.progress.recv() {
+                Ok(Ok(written)) => return Ok(written),
+                Ok(Err(e)) => self.failed = Some(e),
+                Err(_) => self.failed = Some("RX capture stopped".into()),
+            }
+        }
+        Err(self.failed.clone().unwrap_or_default())
+    }
 }
 impl ContinuousSource for Live {
     fn len(&self) -> u64 {
@@ -145,7 +160,7 @@ impl ContinuousSource for Live {
     }
     fn fill(&mut self, first: u64, out: &mut [[f64; 2]]) -> Result<(), String> {
         while self.written < first + out.len() as u64 {
-            self.written = self.progress.recv().map_err(|_| "RX capture stopped")??;
+            self.written = self.wait()?;
         }
         let mut bytes = vec![0; out.len() * 4];
         self.file
@@ -282,6 +297,7 @@ impl Capture {
                 written: 0,
                 len: c.samples,
                 progress,
+                failed: None,
             },
         );
         let (start, command) = device.start(&c).map_err(RunError::Io)?;
@@ -445,6 +461,26 @@ pub(crate) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_reader_gets_the_capture_fault() {
+        let file = std::env::temp_dir().join(format!("iqsim-rx-fault-{}", std::process::id()));
+        let (tx, progress) = mpsc::channel();
+        let mut live = Live {
+            file: File::create(&file).unwrap(),
+            written: 0,
+            len: 10,
+            progress,
+            failed: None,
+        };
+        tx.send(Err("RX overrun".into())).unwrap();
+        drop(tx);
+        for _ in 0..3 {
+            let read = live.fill(0, &mut [[0.0; 2]; 4]);
+            assert_eq!(read, Err("RX overrun".into()));
+        }
+        std::fs::remove_file(file).unwrap();
+    }
 
     #[test]
     fn nonintegral_period_uses_absolute_device_time() {

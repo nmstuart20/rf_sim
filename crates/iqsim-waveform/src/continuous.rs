@@ -83,6 +83,14 @@ pub const FARROW_ERROR_BOUND: f64 = 2e-6;
 /// the largest tap.
 pub const KERNEL_QUADRATURE_BOUND: f64 = 1e-9;
 
+/// Patterns of eight chips of which a kernel stores the sums.
+const CHIP_PATTERNS: usize = 128;
+
+/// Taps at the start of a group of eight whose sums have a table of their own, and the
+/// patterns stored of them.
+const HEAD_TAPS: usize = 6;
+const HEAD_PATTERNS: usize = 1 << (HEAD_TAPS - 1);
+
 /// Largest number of native taps per polyphase branch.
 pub const MAX_KERNEL_TAPS: i64 = 1 << 16;
 
@@ -326,9 +334,16 @@ pub struct ResampleKernel {
     taps_re: Vec<f64>,
     taps_im: Vec<f64>,
     /// For a source of chips: the sums of eight consecutive taps for every pattern of ±1
-    /// chips, `[group][pattern][re, im][branch]`. Bit b of the pattern is the chip of the
-    /// group's tap b. Empty for sampled sources.
-    chip_sums: Vec<f64>,
+    /// chips whose last chip is −1, `[group][pattern][branch]`. Bit b of the pattern is
+    /// the chip of the group's tap b. The other patterns are complements, with exactly
+    /// negated sums. Empty for sampled sources.
+    chip_sums: Vec<[f64; 2]>,
+    /// The same sums over the first six taps of each group only, for the patterns whose
+    /// sixth chip is −1.
+    chip_heads: Vec<[f64; 2]>,
+    /// The taps with both parts together, `[(i − i_lo)·U + j]`, with zero taps after them
+    /// up to a whole group. Empty for sampled sources.
+    chip_taps: Vec<[f64; 2]>,
     l1_max: f64,
     farrow_error: f64,
     nu_max: f64,
@@ -615,24 +630,32 @@ impl ResampleKernel {
         };
         let (taps_re, taps_im) = (by_tap(0), by_tap(1));
         let mut chip_sums = Vec::new();
+        let mut chip_taps: Vec<[f64; 2]> = Vec::new();
+        let mut chip_heads = Vec::new();
         if key.chips.is_some() {
             let up = up as usize;
-            for (g_re, g_im) in taps_re.chunks(8 * up).zip(taps_im.chunks(8 * up)) {
-                for pattern in 0..256_u32 {
-                    for part in [g_re, g_im] {
-                        chip_sums.extend((0..up).map(|j| {
-                            part.iter().skip(j).step_by(up).enumerate().fold(
-                                0.0,
-                                |sum, (b, tap)| {
-                                    if (pattern >> b) & 1 == 1 {
-                                        sum + tap
-                                    } else {
-                                        sum - tap
-                                    }
-                                },
-                            )
-                        }));
+            chip_taps.extend(taps_re.iter().zip(&taps_im).map(|(re, im)| [*re, *im]));
+            chip_taps.resize(chip_taps.len().next_multiple_of(8 * up), [0.0, 0.0]);
+            // The sum of `taps` leading taps of a group for one pattern and branch.
+            let sum = |group: &[[f64; 2]], taps: usize, pattern: usize, j: usize| {
+                let mut sum = [0.0, 0.0];
+                for (b, tap) in group.iter().skip(j).step_by(up).take(taps).enumerate() {
+                    for (sum, tap) in sum.iter_mut().zip(tap) {
+                        if (pattern >> b) & 1 == 1 {
+                            *sum += tap;
+                        } else {
+                            *sum -= tap;
+                        }
                     }
+                }
+                sum
+            };
+            for group in chip_taps.chunks(8 * up) {
+                for p in 0..CHIP_PATTERNS {
+                    chip_sums.extend((0..up).map(|j| sum(group, 8, p, j)));
+                }
+                for p in 0..HEAD_PATTERNS {
+                    chip_heads.extend((0..up).map(|j| sum(group, HEAD_TAPS, p, j)));
                 }
             }
         }
@@ -644,6 +667,8 @@ impl ResampleKernel {
             taps_re,
             taps_im,
             chip_sums,
+            chip_heads,
+            chip_taps,
             l1_max,
             farrow_error,
             nu_max,
@@ -712,6 +737,21 @@ impl ResampleKernel {
         len: usize,
         scale: f64,
     ) -> Result<Vec<[f32; 2]>, ContinuousError> {
+        let samples = self.read_window(timeline, src, m_lo, len)?;
+        let mut out = vec![[0.0; 2]; len];
+        self.filter_points(&samples, m_lo, scale, &mut out)?;
+        Ok(out)
+    }
+
+    /// Reads the native samples that z points `[m_lo, m_lo + len)` need, halo included.
+    /// It is the only part of stage 1 that needs the source.
+    pub fn read_window(
+        &self,
+        timeline: &SourceTimeline,
+        src: &mut dyn ContinuousSource,
+        m_lo: i64,
+        len: usize,
+    ) -> Result<WindowSamples, ContinuousError> {
         if len == 0 {
             return Err(ContinuousError::Range);
         }
@@ -723,13 +763,6 @@ impl ResampleKernel {
         if !timeline.all_zero(first, last) {
             timeline.read(src, first, &mut x)?;
         }
-        let up = 1usize << self.log2_up;
-        let mut out = Vec::with_capacity(len);
-        // Every point sums its taps in increasing i. The branches of one native sample
-        // read the same source samples, so they are summed side by side.
-        let mut z = [vec![0.0_f64; up], vec![0.0_f64; up]];
-        // For chips: the signs of the eight samples up to and including each one, and how
-        // many samples up to it are ±1 without a break.
         let mut chips: Vec<(u8, u32)> = Vec::new();
         if !self.chip_sums.is_empty() {
             let (mut signs, mut run) = (0_u8, 0_u32);
@@ -743,68 +776,257 @@ impl ResampleKernel {
                 (signs, run)
             }));
         }
-        let mut m = m_lo;
-        while out.len() < len {
-            let n = m.div_euclid(up as i64);
-            let j0 = m.rem_euclid(up as i64) as usize;
-            let j1 = up.min(j0 + len - out.len());
-            let [re, im] = &mut z;
-            let (re, im) = (&mut re[j0..j1], &mut im[j0..j1]);
-            re.fill(0.0);
-            im.fill(0.0);
+        Ok(WindowSamples { first, x, chips })
+    }
+
+    /// Computes z points `[m, m + out.len())` from `samples`, which must cover them
+    /// ([`Self::read_window`]). Each point depends only on its index and the source, so a
+    /// window computed in pieces, in any order, has the same bits.
+    pub fn filter_points(
+        &self,
+        samples: &WindowSamples,
+        mut m: i64,
+        scale: f64,
+        mut out: &mut [[f32; 2]],
+    ) -> Result<(), ContinuousError> {
+        if out.is_empty() {
+            return Ok(());
+        }
+        let WindowSamples { first, x, chips } = samples;
+        let (lo, hi) = self.source_span(m, out.len());
+        if lo < *first || hi >= *first + x.len() as i64 {
+            return Err(ContinuousError::Range);
+        }
+        let up = 1usize << self.log2_up;
+        // The branches of one native sample read the same source samples, so they are
+        // summed side by side.
+        let mut z = [[0.0_f64; 2]; 1 << MAX_LOG2_UP];
+        let mut parts = [[0.0_f64; 1 << MAX_LOG2_UP]; 2];
+        while !out.is_empty() {
+            // U is a power of two: a shift and a mask, not two slow divisions per run.
+            let n = m >> self.log2_up;
+            let j0 = (m & (up as i64 - 1)) as usize;
+            let len = out.len().min(up - j0);
+            let z = &mut z[..len];
             // The sample of tap 0, and those of the later taps before it.
             let newest = (n - self.i_lo - first) as usize;
-            let by_eights = chips
-                .get(newest)
-                .is_some_and(|c| c.1 as usize >= self.taps_per_branch);
-            if by_eights {
-                // All ±1, so sum eight taps at a time. The choice depends only on the
-                // samples this point reads, never on where the window starts.
-                for (g, table) in self.chip_sums.chunks_exact(512 * up).enumerate() {
-                    let at = 2 * up * usize::from(chips[newest - 8 * g].0);
-                    let (t_re, t_im) = table[at..at + 2 * up].split_at(up);
-                    for (z, t) in re.iter_mut().zip(&t_re[j0..j1]) {
-                        *z += t;
-                    }
-                    for (z, t) in im.iter_mut().zip(&t_im[j0..j1]) {
-                        *z += t;
+            // All ±1: sum eight taps at a time. The choice depends only on the samples a
+            // point reads, never on where the window starts.
+            if self.all_chips(chips, newest) {
+                z.fill([0.0; 2]);
+                for g in 0..self.chip_groups() {
+                    let (row, sign) = self.chip_row(chips, newest, g);
+                    let row = &self.chip_sums[row + j0..row + j0 + len];
+                    for (z, t) in z.iter_mut().zip(row) {
+                        z[0] += sign * t[0];
+                        z[1] += sign * t[1];
                     }
                 }
-            }
-            let single = if by_eights { 0 } else { self.taps_per_branch };
-            for k in 0..single {
-                // x index n − i with i = i_lo + k, as an offset into the buffer.
-                let v = x[(n - (self.i_lo + k as i64) - first) as usize];
-                let row = k * up + j0..k * up + j1;
-                let (t_re, t_im) = (&self.taps_re[row.clone()], &self.taps_im[row]);
-                let sums = re.iter_mut().zip(im.iter_mut()).zip(t_re.iter().zip(t_im));
-                if v[1] == 0.0 {
-                    // The products with zero would change no bit of the sums.
-                    for ((re, im), (a, b)) in sums {
-                        *re += v[0] * a;
-                        *im += v[0] * b;
-                    }
-                } else {
-                    for ((re, im), (a, b)) in sums {
-                        *re += v[0] * a - v[1] * b;
-                        *im += v[0] * b + v[1] * a;
-                    }
+            } else {
+                let [re, im] = &mut parts;
+                let (re, im) = (&mut re[..len], &mut im[..len]);
+                self.sum_taps(&x[..=newest], j0, re, im);
+                for (z, (re, im)) in z.iter_mut().zip(re.iter().zip(im.iter())) {
+                    *z = [*re, *im];
                 }
             }
-            for (re, im) in re.iter().zip(im.iter()) {
-                let (re, im) = (re * scale, im * scale);
-                if !(re.is_finite() && im.is_finite())
-                    || re.abs() > f64::from(f32::MAX)
-                    || im.abs() > f64::from(f32::MAX)
-                {
-                    return Err(ContinuousError::Range);
-                }
-                out.push([re as f32, im as f32]);
-            }
-            m += (j1 - j0) as i64;
+            let (now, rest) = out.split_at_mut(len);
+            round_points(z, scale, now)?;
+            out = rest;
+            m += len as i64;
         }
-        Ok(out)
+        Ok(())
     }
+
+    /// Computes the z points of `runs`, each `(first, end)` relative to grid index `m_lo`,
+    /// and returns them one run after the other, with the largest square of a point's
+    /// magnitude. The same bits as [`filter_points`](Self::filter_points), without its
+    /// cost per call, for runs of a few points.
+    pub fn filter_runs(
+        &self,
+        samples: &WindowSamples,
+        m_lo: i64,
+        scale: f64,
+        runs: &[(usize, usize)],
+    ) -> Result<(Vec<[f32; 2]>, f64), ContinuousError> {
+        const TAPS: usize = 6;
+        let WindowSamples { first, x, chips } = samples;
+        let up = 1usize << self.log2_up;
+        let mut out = vec![[0.0_f32; 2]; runs.iter().map(|&(a, b)| b - a).sum()];
+        let mut left = &mut out[..];
+        // About four runs in a row read the same chips.
+        let (mut terms, mut terms_of) = (Vec::new(), None);
+        let mut peak = 0.0_f64;
+        for &(a, b) in runs {
+            let (points, later) = left.split_at_mut(b - a);
+            left = later;
+            let mut m = m_lo + a as i64;
+            let mut rest = &mut *points;
+            while !rest.is_empty() {
+                let j0 = (m & (up as i64 - 1)) as usize;
+                let len = rest.len().min(up - j0);
+                let (now, later) = rest.split_at_mut(len);
+                let newest = usize::try_from((m >> self.log2_up) - self.i_lo - first)
+                    .ok()
+                    .filter(|&n| n < x.len() && self.all_chips(chips, n));
+                if let Some(newest) = newest
+                    && len <= TAPS
+                {
+                    if terms_of != Some(newest) {
+                        self.chip_terms(chips, newest, &mut terms);
+                        terms_of = Some(newest);
+                    }
+                    let mut z = [[0.0_f64; 2]; TAPS];
+                    if len == TAPS {
+                        // Nearly every run. A fixed length lets the compiler unroll it.
+                        self.sum_chips::<TAPS>(&terms, j0, &mut z);
+                    } else {
+                        for (j, z) in z.iter_mut().enumerate().take(len) {
+                            self.sum_chips::<1>(&terms, j0 + j, core::array::from_mut(z));
+                        }
+                    }
+                    round_points(&z[..len], scale, now)?;
+                } else {
+                    self.filter_points(samples, m, scale, now)?;
+                }
+                rest = later;
+                m += len as i64;
+            }
+            for p in points {
+                let (r, i) = (f64::from(p[0]), f64::from(p[1]));
+                peak = peak.max(r * r + i * i);
+            }
+        }
+        Ok((out, peak))
+    }
+
+    /// Whether the taps that end at `newest` read only ±1.
+    #[inline]
+    fn all_chips(&self, chips: &[(u8, u32)], newest: usize) -> bool {
+        chips
+            .get(newest)
+            .is_some_and(|c| c.1 as usize >= self.taps_per_branch)
+    }
+
+    /// Groups of eight taps.
+    #[inline]
+    fn chip_groups(&self) -> usize {
+        (self.chip_sums.len() / CHIP_PATTERNS) >> self.log2_up
+    }
+
+    /// Where the sums of tap group `g` start for the chips that end at `newest`, and the
+    /// sign to give them: a pattern's complement has exactly the negated sum.
+    #[inline]
+    fn chip_row(&self, chips: &[(u8, u32)], newest: usize, g: usize) -> (usize, f64) {
+        let signs = usize::from(chips[newest - 8 * g].0);
+        let negate = signs >= CHIP_PATTERNS;
+        let pattern = if negate { 255 - signs } else { signs };
+        let row = (g * CHIP_PATTERNS + pattern) << self.log2_up;
+        (row, if negate { -1.0 } else { 1.0 })
+    }
+
+    /// The table rows that make up the sums of the ±1 samples that end at `newest`.
+    fn chip_terms(&self, chips: &[(u8, u32)], newest: usize, terms: &mut Vec<ChipTerms>) {
+        terms.clear();
+        terms.extend((0..self.taps_per_branch.div_ceil(8)).map(|g| {
+            let signs = usize::from(chips[newest - 8 * g].0);
+            let head = signs % (2 * HEAD_PATTERNS);
+            // The complement of a pattern has exactly the negated sum.
+            let negate = head / HEAD_PATTERNS;
+            let pattern = head ^ (negate * (2 * HEAD_PATTERNS - 1));
+            let tap = |b: usize| ((8 * g + b) << self.log2_up, [-1.0, 1.0][(signs >> b) & 1]);
+            ChipTerms {
+                head: (
+                    (g * HEAD_PATTERNS + pattern) << self.log2_up,
+                    [1.0, -1.0][negate],
+                ),
+                taps: [tap(HEAD_TAPS), tap(HEAD_TAPS + 1)],
+            }
+        }));
+    }
+
+    /// Sums `N` branches from `j0`. It adds the same taps in the same order as
+    /// [`chip_sums`](Self::chip_sums), and so has its bits, but starts from the smaller
+    /// tables of [`chip_heads`](Self::chip_heads): few branches use little of a table
+    /// row, and these tables fit a core's own cache.
+    #[inline]
+    fn sum_chips<const N: usize>(&self, terms: &[ChipTerms], j0: usize, z: &mut [[f64; 2]; N]) {
+        for t in terms {
+            let row = |table: &[[f64; 2]], (at, sign): (usize, f64)| -> [[f64; 2]; N] {
+                let row = &table[at + j0..at + j0 + N];
+                core::array::from_fn(|j| [sign * row[j][0], sign * row[j][1]])
+            };
+            let mut sum = row(&self.chip_heads, t.head);
+            for tap in t.taps {
+                for (sum, t) in sum.iter_mut().zip(row(&self.chip_taps, tap)) {
+                    sum[0] += t[0];
+                    sum[1] += t[1];
+                }
+            }
+            for (z, sum) in z.iter_mut().zip(&sum) {
+                z[0] += sum[0];
+                z[1] += sum[1];
+            }
+        }
+    }
+
+    /// Sums every tap of branches `j0..`, in increasing i. The last of `x` is the sample
+    /// of tap 0.
+    fn sum_taps(&self, x: &[[f64; 2]], j0: usize, re: &mut [f64], im: &mut [f64]) {
+        let up = 1usize << self.log2_up;
+        re.fill(0.0);
+        im.fill(0.0);
+        for (k, v) in x.iter().rev().take(self.taps_per_branch).enumerate() {
+            let row = k * up + j0..k * up + j0 + re.len();
+            let (t_re, t_im) = (&self.taps_re[row.clone()], &self.taps_im[row]);
+            let sums = re.iter_mut().zip(im.iter_mut()).zip(t_re.iter().zip(t_im));
+            if v[1] == 0.0 {
+                // The products with zero would change no bit of the sums.
+                for ((re, im), (a, b)) in sums {
+                    *re += v[0] * a;
+                    *im += v[0] * b;
+                }
+            } else {
+                for ((re, im), (a, b)) in sums {
+                    *re += v[0] * a - v[1] * b;
+                    *im += v[0] * b + v[1] * a;
+                }
+            }
+        }
+    }
+}
+
+/// Applies the level factor and rounds each point once to f32.
+#[inline]
+fn round_points(z: &[[f64; 2]], scale: f64, out: &mut [[f32; 2]]) -> Result<(), ContinuousError> {
+    let limit = f64::from(f32::MAX);
+    for (point, z) in out.iter_mut().zip(z) {
+        let (re, im) = (z[0] * scale, z[1] * scale);
+        // Written so that a NaN fails too.
+        if !(re.abs() <= limit && im.abs() <= limit) {
+            return Err(ContinuousError::Range);
+        }
+        *point = [re as f32, im as f32];
+    }
+    Ok(())
+}
+
+/// One group of eight taps for given chips: the row in the head table and the rows of the
+/// other two taps, each with its sign.
+struct ChipTerms {
+    head: (usize, f64),
+    taps: [(usize, f64); 8 - HEAD_TAPS],
+}
+
+/// The native samples one stage-1 window reads ([`ResampleKernel::read_window`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowSamples {
+    /// Index of the first sample.
+    first: i64,
+    x: Vec<[f64; 2]>,
+    /// For chips: the signs of the eight samples up to and including each one, and how
+    /// many samples up to it are ±1 without a break.
+    chips: Vec<(u8, u32)>,
 }
 
 #[cfg(test)]
@@ -978,6 +1200,68 @@ mod tests {
 
     /// Chips through the resampling kernel equal the same chips drawn with the pulse
     /// renderer's step responses, which come from a separate integral.
+    #[test]
+    fn a_window_filtered_in_pieces_has_the_same_bits() {
+        let sampled = ResampleKernel::build(&phi_2m(), &rx_16m(0), 1_234_000_000).unwrap();
+        let chip_phi = source_response(rate(20_460_000), spec(15_000_000, 20_000_000)).unwrap();
+        let chips =
+            ResampleKernel::build_chips(rate(1_023_000), &chip_phi, &rx_16m(0), 1_234_000_000)
+                .unwrap();
+        for (k, imag) in [(&sampled, 0.5), (&chips, 0.0)] {
+            let x = (0..400_u64).map(|n| {
+                let sign = |v: u64| {
+                    if v.count_ones().is_multiple_of(2) {
+                        1.0
+                    } else {
+                        -1.0
+                    }
+                };
+                [sign(n), imag * sign(n / 3)]
+            });
+            let mut src = MemorySource(x.collect());
+            let timeline = SourceTimeline {
+                len: 400,
+                policy: EndPolicy::ZeroPad,
+            };
+            // Across the onset, where the chip sums fall back to single taps.
+            let (m_lo, len) = (-300_i64, 9001_usize);
+            let whole = k
+                .filter_window(&timeline, &mut src, m_lo, len, 0.7)
+                .unwrap();
+            let samples = k.read_window(&timeline, &mut src, m_lo, len).unwrap();
+            for piece in [1, 6, 64, 777] {
+                let mut out = vec![[0.0; 2]; len];
+                // Last piece first: the order does not matter.
+                for (i, part) in out.chunks_mut(piece).enumerate().rev() {
+                    k.filter_points(&samples, m_lo + (i * piece) as i64, 0.7, part)
+                        .unwrap();
+                }
+                assert!(out == whole, "pieces of {piece}");
+            }
+            // Short, long and branch-crossing runs hold the same points.
+            let runs = [(0, 6), (9, 15), (60, 70), (400, 1300), (8995, 9001)];
+            let (out, peak) = k.filter_runs(&samples, m_lo, 0.7, &runs).unwrap();
+            let expect: Vec<_> = runs.iter().flat_map(|&(a, b)| &whole[a..b]).collect();
+            assert!(out.iter().eq(expect.iter().copied()));
+            let square = |p: &[f32; 2]| {
+                let (re, im) = (f64::from(p[0]), f64::from(p[1]));
+                re * re + im * im
+            };
+            assert_eq!(peak, out.iter().map(square).fold(0.0, f64::max));
+            // Points outside the read range are an error, not a wrong value.
+            let mut out = [[0.0; 2]; 1];
+            for m in [
+                m_lo - (1 << k.log2_up()),
+                m_lo + len as i64 + (1 << k.log2_up()),
+            ] {
+                assert_eq!(
+                    k.filter_points(&samples, m, 0.7, &mut out),
+                    Err(ContinuousError::Range)
+                );
+            }
+        }
+    }
+
     #[test]
     fn chips_match_the_edge_tables() {
         use crate::edge::{EdgeShape, build_edge_table};

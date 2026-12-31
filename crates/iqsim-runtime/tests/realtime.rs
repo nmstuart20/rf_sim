@@ -62,6 +62,13 @@ fn paced_and_offline_recordings_match_including_a_partial_final_block() {
         assert_eq!(b["block"], i);
         assert!(b["render_margin_ns"].as_u64().unwrap() > 0);
         assert!(b["delivery_margin_ns"].as_u64().unwrap() <= 250_000_000);
+        // The parts of block building are measured inside the whole.
+        let stages = ["fits_ns", "stage1_ns", "arena_ns", "other_ns"];
+        let sum: u64 = stages
+            .iter()
+            .map(|k| b["geometry_stages"][k].as_u64().unwrap())
+            .sum();
+        assert!(sum > 0 && sum <= b["geometry_ns"].as_u64().unwrap());
     }
     assert!(!out.join("consumer/telemetry.json").exists());
     fs::remove_file(path).unwrap();

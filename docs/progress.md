@@ -2,7 +2,7 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 30, 2026-12-30)
+## Current state (after prompt 30a, 2026-12-30)
 
 - **End to end:** `sim serve` (including CUDA builds), `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
 - **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 19, manifest schema 3, truth schema 5 (6 with `[atmosphere]`, 7 with `[gnss]`), work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source, 6 relay noise, 7 DVB payload, 8 satellite clock error.
@@ -105,7 +105,10 @@ Each item says what exists and where, then the deviations or decisions that stil
 - **30, GPS L1 C/A constellation** ([history](history/prompt-30.md)). Optional `[gnss]` (§33, resolver 19, truth schema 7, [example](../examples/gnss_static.toml)) turns a hashed RINEX navigation file into one platform and emitter per satellite: IS-GPS-200N orbits and clocks, C/A code and LNAV from the same quantised integers, isoflux power, horizon or elevation mask.
   Satellite paths are fitted on an absolute sample grid, so block length changes no bit (§33.7). All other moving paths still depend on block length by 1 LSB roundings. Oversampling limit 256 (§5.6).
   `cargo xtask validate gnss --smoke`: GNSS-SDR (pinned container, never in `ci`) decoded all 13 visible satellites and fixed the true position. `iqsim-testtools::gnss` is an independent receiver.
-  **Render cost: 1.0 s of CPU per satellite and second of signal**, on one thread whatever the backend. One new golden, no dependencies or graph edges.
+  Render cost was 1.0 s of CPU per satellite and second of signal, on one thread (see 30a). One new golden, no dependencies or graph edges.
+- **30a, parallel block building** ([history](history/prompt-30a.md)). One pool of `--threads` workers (`pipeline/pool.rs`) does block building, CPU rendering, receiver and ordered stages (§19.2). `scene/build.rs` holds the build stages. `--threads 1` is now strictly one worker, so light scenarios take longer there (reference 3.5 → 4.4 s).
+  **13 satellites, 8 threads: 1.93 s per second of signal, from 13.8** (5.8 times faster than 1 thread). Worker ms per 1 ms block, before → after at 8 threads: fits 6.15 → 4.44, stage 1 5.60 → 4.97, arena 1.90 → 0.61, other 0.12 → 0.14, stage 2 1.89 → 2.09. IQ file: stage 1 6.88 → 6.75, wall 8.08 → 2.07 s. Reference: fits 0.43 → 0.44, wall 1.76 → 1.67 s.
+  Chip windows compute only the points stage 2 reads (§5.6), so their work-list hashes changed. Sample hashes, goldens, versions, dependencies and kernels did not. `geometry_stages` in the telemetry splits the build time.
 
 ## Decisions in force
 
@@ -116,6 +119,7 @@ Cross-cutting choices that later work could easily break. The contracts hold the
 - **Truth stays out of consumer files:** SigMF `core:description` is the stream id only, and scenario names never reach consumer files (prompt 13).
 - **Determinism exceptions are declared**, never implicit: CPU and GPU assignments never change output (prompt 21), and telemetry and wall-clock data stay out of canonical hashes (prompt 14).
 - **Strict delivery:** every ZMQ connection must announce itself with READY. A silent reconnect fails the run (prompt 15).
+- **Threads:** `--threads` is the whole budget for building, rendering and receivers. Results go to slots, never in completion order, and link caches and sources see blocks in order (30a).
 - **Look-back:** transmitters extrapolate 1 s before their span. Receivers do not (prompt 9).
 - **Packaging:** one `iqsim` RPM and tarball carries `sim` (no CUDA) and, with `--cuda`, `sim-cuda` (prompt 20). `--uhd` adds `sim-uhd` to the same RPM with separately installed EPEL UHD 4.6.0.0 and matching images (24).
 - **Licenses:** libzmq 4.3.4 LGPL-3.0 with the static-linking exception is accepted (user, after prompt 19).
@@ -160,7 +164,8 @@ Questions that need a decision from the user or a later prompt. Each item names 
 
 **Models**
 
-- Should path fits and stage 1 of the resampler run in parallel per emitter, and stage 1 later on the GPU, so that a GPS constellation renders in real time? Stage 1 alone is only half the cost. (30)
+- ~~Should path fits and stage 1 of the resampler run in parallel per emitter?~~ Yes, on the shared workers (30a, 2026-12-30).
+- Move stage 1 of the resampler to the GPU? Estimated 0.8 s per second of signal for 13 satellites (real time, little margin) and 1.75 for 32, where path fits dominate. A probe took 0.17 ms per block on the RTX 3060 with the CPU's bits. Drafted as prompt 30b, with an estimate of whether a scenario can run in real time (today `sim dry-run --realtime` passes scenarios that cannot). It first settles the window peak that the headroom proof reads before rendering. (30, [30a](history/prompt-30a.md#should-stage-1-move-to-the-gpu-next))
 - SLS between 0 and 9 dB is a linear-in-dB reply probability (my choice). Keep it or use a hard threshold? Pulse-level decoding and garbling? Control antenna on a separate mount? Measured LVA grids instead of the analytic SSR beam? (10, 12)
 - Should a receiver's pattern use the channel centre instead of the emitter carrier? (10)
 - Should operator switching get filtered transients for spectral measurements? (16)
@@ -171,7 +176,7 @@ Questions that need a decision from the user or a later prompt. Each item names 
 Declared approximations and gaps that are not bugs. Fix one only when a prompt asks for it.
 
 - **Atmosphere (§32):** no bending (metres near the horizon), tropospheric loss, higher-order ionosphere or scintillation. One delay across the band (lint warns). The refractivity integral costs up to 0.15 ms CPU per ms of signal and satellite link.
-- **GNSS (§33):** no yaw steering, phase-centre offset or real almanac. A new ephemeris steps position and phase. Satellites appear at whole seconds with a hard edge. Relays cannot take these emitters. Constellations render about 13 times slower than real time (path fits and stage 1 of the resampler, about half each, share one control thread).
+- **GNSS (§33):** no yaw steering, phase-centre offset or real almanac. A new ephemeris steps position and phase. Satellites appear at whole seconds with a hard edge. Relays cannot take these emitters. 13 satellites render 1.93 times slower than real time on 8 cores, and slower still on a GPU, which must be sent every stage-1 window (30a).
 - **Editor (§31)** uses trusted IPv4 loopback, one active run at a time and SigMF recording. Keep each saved revision and its inputs for replay. The current draft lives in browser storage. The editor does not import arbitrary TOML.
 - **Satellite (§30):** fixed TEME alignment with UTC approximating UT1. Relay inputs are explicitly named immutable continuous sources. CPU uplink rendering and nonlinear processing require separate capacity measurements. Strong compression can alias. DVB-S2 uses periodic short QPSK frames with random payload and no FEC.
 - **HIL TX:** X410 host limits are planning estimates. Physical multi-radio timing, X410 throughput, DUT power and second-SDR reply capture remain unverified. The example calibration is synthetic (24).

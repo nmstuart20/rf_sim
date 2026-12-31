@@ -3,7 +3,6 @@
 //! buffer, until required delivery. Dropping the credit sender cancels the
 //! producer. Each stage owns its input receiver so failure propagates upstream.
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard,
@@ -19,9 +18,10 @@ use iqsim_render::{Backend, CpuBackend};
 use serde::Serialize;
 
 use super::{
-    DeviceSet, Pipeline, PipelineResult, PipelineStatus, Renderer, RunError, RunPlan, compute,
-    finalize,
+    DeviceSet, Pipeline, PipelineResult, PipelineStatus, Renderer, RunError, RunPlan,
+    pool::{CloseOnDrop, Pool, StopOnDrop},
 };
+use crate::scene::BuildTimes;
 
 /// A consumer block. Only stream indices and IQ leave the render pipeline.
 #[derive(Debug)]
@@ -180,11 +180,13 @@ pub struct BlockMetrics {
     pub commit_boundary_ps: i64,
     /// Behavior and reservation.
     pub behavior_ns: u64,
-    /// Geometry fitting and work-list construction.
+    /// Geometry fitting and work-list construction, summed over the workers.
     pub geometry_ns: u64,
-    /// CPU rendering including global checked i64 reduction.
+    /// The parts of `geometry_ns`.
+    pub geometry_stages: BuildTimes,
+    /// Rendering including the global checked i64 reduction, summed over the streams.
     pub render_ns: u64,
-    /// Stateless receiver processing or antenna-port conversion.
+    /// Stateless receiver processing or antenna-port conversion, summed over the streams.
     pub receiver_ns: u64,
     /// Ordered history handoff and finalization.
     pub ordered_ns: u64,
@@ -194,7 +196,7 @@ pub struct BlockMetrics {
     pub render_margin_ns: Option<u64>,
     /// Time left until the required delivery deadline, absent offline.
     pub delivery_margin_ns: Option<u64>,
-    /// Snapshots of jobs waiting for geometry, work lists waiting to render,
+    /// Snapshots of blocks waiting for a worker, blocks being built or rendered,
     /// completions awaiting ordered processing, and blocks awaiting release.
     pub queue_depths: [usize; 4],
 }
@@ -242,7 +244,7 @@ pub(super) struct Trace {
     deadline: Option<Instant>,
     last: Instant,
     late: Option<&'static str>,
-    metrics: BlockMetrics,
+    pub(super) metrics: BlockMetrics,
 }
 
 impl Trace {
@@ -255,24 +257,41 @@ impl Trace {
         }
     }
 
-    fn end(&mut self, stage: &'static str) -> u64 {
+    /// Marks `stage` late if the block's deadline has passed.
+    fn check(&mut self, stage: &'static str) -> Instant {
         let now = Instant::now();
         if self.deadline.is_some_and(|d| now >= d) {
             self.late.get_or_insert(stage);
         }
+        now
+    }
+
+    /// Ends a stage that ran on its own since the last mark, and returns its length.
+    pub(super) fn end(&mut self, stage: &'static str) -> u64 {
+        let now = self.check(stage);
         let elapsed = now - self.last;
         self.last = now;
         ns(elapsed)
     }
 
-    fn geometry(&mut self) {
-        self.metrics.geometry_ns += self.end("geometry/work list");
+    /// Starts the next stage now.
+    pub(super) fn restart(&mut self) {
+        self.last = Instant::now();
     }
-    pub(super) fn render(&mut self) {
-        self.metrics.render_ns += self.end("render/reduction");
+
+    // The stages below can run on several workers at once, so each adds its own time.
+    pub(super) fn built(&mut self, times: &BuildTimes) {
+        self.metrics.geometry_stages.add(times);
+        self.metrics.geometry_ns = self.metrics.geometry_stages.total();
+        self.check("geometry/work list");
     }
-    pub(super) fn receiver(&mut self) {
-        self.metrics.receiver_ns += self.end("receiver/port");
+    pub(super) fn rendered(&mut self, time: Duration) {
+        self.metrics.render_ns += ns(time);
+        self.check("render/reduction");
+    }
+    pub(super) fn received(&mut self, time: Duration) {
+        self.metrics.receiver_ns += ns(time);
+        self.check("receiver/port");
     }
 }
 
@@ -430,7 +449,7 @@ impl<'p> Scheduler<'p> {
         first.metrics.commit_boundary_ps = actor.boundary.c().as_ps();
         first.metrics.behavior_ns = first.end("behavior");
         let renderers = std::mem::take(&mut actor.renderers);
-        let mut owners = std::mem::take(&mut actor.owners);
+        let owners = std::mem::take(&mut actor.owners);
         let progress = Arc::clone(&actor.progress);
         drop(actor);
 
@@ -441,61 +460,36 @@ impl<'p> Scheduler<'p> {
         let delivery = Delivery::start(sink)?;
 
         let (credits, returned) = sync_channel(depth);
-        let (jobs, requests) =
-            sync_channel::<(u64, Trace, Result<super::Job<'_>, RunError>)>(depth);
-
-        let (done, completions) = sync_channel(depth);
         let (ready, output) = sync_channel(depth);
         let queues = [const { AtomicUsize::new(0) }; 4];
         pacer.arm()?;
         let epoch = pacer.start(wall(buffer_ps as u128));
         let release = |b: u64| epoch.map(|t| t + wall(u128::from(b) * block_ps as u128));
         let queues = &queues;
-        let renderers = &renderers;
+        // The number of blocks in progress bounds the memory of their source windows.
+        let pool = Pool::new(
+            plan,
+            &renderers,
+            renderer,
+            owners,
+            Arc::clone(&progress),
+            self.threads.min(depth),
+            queues,
+        );
+        let shared = &pool;
         let result = thread::scope(|scope| -> Result<_, RunError> {
-            // Keep large IQ-file windows bounded by the number of workers too.
-            let (work, lists) = sync_channel(self.threads.min(depth));
-            scope.spawn(move || {
-                for (b, mut trace, job) in requests {
-                    queues[0].fetch_sub(1, Ordering::Relaxed);
-                    trace.end("geometry queue");
-                    let built = job.and_then(|j| super::build(renderers, b, j));
-                    trace.geometry();
-                    let failed = built.is_err();
-                    queues[1].fetch_add(1, Ordering::Relaxed);
-                    if work.send((b, trace, built)).is_err() || failed {
-                        break;
-                    }
-                }
-            });
-            let lists = Arc::new(Mutex::new(lists));
-            for _ in 0..self.threads.min(depth) {
-                let done = done.clone();
-                let lists = Arc::clone(&lists);
-                scope.spawn(move || {
-                    loop {
-                        let next = lists.lock().unwrap().recv();
-                        let Ok((b, mut trace, job)) = next else { break };
-                        queues[1].fetch_sub(1, Ordering::Relaxed);
-                        trace.end("render queue");
-                        let computed = job
-                            .and_then(|job| compute(plan, renderers, renderer, b, job, &mut trace));
-                        queues[2].fetch_add(1, Ordering::Relaxed);
-                        if done.send((b, trace, computed)).is_err() {
-                            break;
-                        }
-                    }
-                });
+            // However the run ends, no worker may wait for more work.
+            let _stop = StopOnDrop(shared);
+            for _ in 0..self.threads {
+                let ready = ready.clone();
+                scope.spawn(move || shared.work(ready));
             }
-            drop(lists);
-            drop(done);
+            drop(ready);
             scope.spawn(move || {
                 first.deadline = release(0);
                 first.last = Instant::now();
-                queues[0].fetch_add(1, Ordering::Relaxed);
-                if jobs.send((0, first, Ok(first_job))).is_err() {
-                    return;
-                }
+                let _close = CloseOnDrop(shared);
+                shared.submit(0, first, Ok(first_job));
                 for b in 1..total {
                     if b >= depth as u64 && returned.recv().is_err() {
                         break;
@@ -513,42 +507,11 @@ impl<'p> Scheduler<'p> {
                     };
                     trace.metrics.behavior_ns = trace.end("behavior");
                     let failed = job.is_err();
-                    queues[0].fetch_add(1, Ordering::Relaxed);
-                    if jobs.send((b, trace, job)).is_err() || failed {
+                    if !shared.submit(b, trace, job) || failed {
                         break;
                     }
                 }
             });
-            let owners = &mut owners;
-            let progress = &progress;
-            scope.spawn(move || {
-                let mut waiting = BTreeMap::new();
-                let mut next = 0;
-                for (b, trace, result) in completions {
-                    waiting.insert(b, (trace, result));
-                    while let Some((mut trace, result)) = waiting.remove(&next) {
-                        queues[2].fetch_sub(1, Ordering::Relaxed);
-                        trace.end("ordered queue");
-                        let devices = match renderer {
-                            Renderer::Devices(set) => Some((set, plan)),
-                            Renderer::Backend(_) => None,
-                        };
-                        let samples =
-                            result.and_then(|computed| finalize(owners, next, computed, devices));
-                        let failed = samples.is_err();
-                        if !failed {
-                            progress.lock().unwrap().rendered = next + 1;
-                        }
-                        trace.metrics.ordered_ns = trace.end("ordered receiver");
-                        queues[3].fetch_add(1, Ordering::Relaxed);
-                        if ready.send((trace, samples)).is_err() || failed {
-                            return;
-                        }
-                        next += 1;
-                    }
-                }
-            });
-
             // Drop both ends on early return, before the scope joins workers.
             let (credits, output) = (credits, output);
             for b in 0..total {
@@ -601,7 +564,7 @@ impl<'p> Scheduler<'p> {
             Ok(result.expect("final acknowledgement"))
         })?;
         let mut actor = self.actor.lock().unwrap();
-        actor.owners = owners;
+        actor.owners = pool.into_owners();
         telemetry.command_delay_ps = actor
             .engine
             .truth()

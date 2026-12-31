@@ -1,6 +1,6 @@
 # Claude Code prompts
 
-Thirty prompts, run in order (0–6, 6a, then 7–28), take the design from an empty repository to phase 12. Prompts 0–25 and 6a contain concrete implementation steps; 26–28 plan first and get refined once earlier phases land. Phase 13 (prompts 29–32) adds external physics validation with GNSS-SDR and KrakenSDR DoA; each of those prompts lists its prerequisites and runs once they have landed. Prompt 30a makes GNSS constellations render faster and is best run before 31. Phase 14 (prompt 33) adds a multi-scan, multi-SSR aircraft tracker to the independent test tools; it also runs once its prerequisites have landed.
+Thirty prompts, run in order (0–6, 6a, then 7–28), take the design from an empty repository to phase 12. Prompts 0–25 and 6a contain concrete implementation steps; 26–28 plan first and get refined once earlier phases land. Phase 13 (prompts 29–32) adds external physics validation with GNSS-SDR and KrakenSDR DoA; each of those prompts lists its prerequisites and runs once they have landed. Prompts 30a and 30b make GNSS constellations render faster and are best run before 31. Phase 14 (prompt 33) adds a multi-scan, multi-SSR aircraft tracker to the independent test tools; it also runs once its prerequisites have landed.
 
 ## How to run these
 
@@ -569,6 +569,67 @@ Tests:
 Targets on the 8-core development machine with 13 satellites: at least 5 times faster at 8 threads than at 1, and at most 2.5 times slower than real time. These come from estimates. If one is missed, report the measured figure and the reason; do not relax determinism to reach it.
 
 Record before and after figures per stage in docs/progress.md, and settle its open question on parallel stage 1. Update docs/contracts.md if threading rules or §5.6 change. Follow the Definition of Done in AGENTS.md.
+```
+
+**Prompt 30b: Stage 1 of the resampler on the GPU, and a real-time estimate**
+
+```text
+Read AGENTS.md, docs/progress.md, docs/history/prompt-30a.md, docs/contracts.md §1.4, §2, §5.2, §5.6, §8, §19, §21, §23, §24, §33.4 and §33.7, and project_plan.md "Compute backends and scaling" and "Time, numerics and determinism". Prerequisite: prompt 30a, committed. Needs both development GPUs.
+
+Problem: with 13 satellites at 4 MS/s, 1 s of signal takes 1.93 s on 8 CPU threads, 2.56 s with the RTX 3060 and 3.74 s with the GTX 1660 SUPER. Stage 1 runs on the CPU (5.0 of 13.3 ms of worker time per 1 ms block), and its windows (6.8 MB per block) are uploaded every block. With the receiver chain on the GPU, the serial ordered stage takes 2.55 ms per block, which alone rules out real time. Prompt 31 needs a constellation in real time for one hour.
+Nothing warns the user either: `sim dry-run --realtime examples/gnss_static.toml` reports no errors for a scenario that renders 1.93 times too slowly, because the plan counts only stage 2 path-samples against each device's rate.
+
+Goal: render chip sources (§33.4) with stage 1 on the GPU, so that 13 satellites run in real time with either development GPU and 8 threads. No sample bit of any scenario changes. The CPU backend keeps its own stage 1 and stays the golden reference.
+Second goal: tell the user before a run whether this machine can render the scenario in real time, and if not, what limits it and what would fix it.
+
+1. Measure first, on both GPUs: where a block's time goes today (upload, launch, kernel, download, waiting for the device), and why the ordered stage takes 2.55 ms for 4000 samples. Then propose the design for steps 2 to 5 and 7 and wait for approval.
+2. Settle the window peak. The headroom proof (§2) and the cull after stage 1 need max|z| before anything renders, and with stage 1 on the GPU the host does not have it. Choose one:
+   - Use the bound Σ|K|·factor·max|x| that the cull before stage 1 already uses (recommended). It needs no round trip. Culling is lossless, so a larger bound changes no sample, but a scene near the 2⁶² limit could be refused where it renders today. Use the same bound on every backend, so that they refuse the same scenes, and measure how much headroom it costs.
+   - Read the peak back from the GPU before rendering.
+   Record the choice in §2 and §5.6.
+3. Work list: let a window carry its inputs in place of its points: chips (packed), first grid index, length, level factor and the identity of its kernel. Propose where kernel tables live, following the edge-table arena and its GPU cache (§24.3).
+   - `validate()`, `content_hash()`, `split_work` and the memory check before upload must cover the new form.
+   - Decide whether the CPU backend gets the same form and filters it itself, or whether the builder chooses the form by device. A stream split over CPU and GPU must work either way.
+4. Kernel: compute only the points stage 2 reads. Compare filtering inside the stage 2 loop with a separate pass into device memory, and choose by measurement.
+   - Rounding is that of §5.6: f64 sums in tap order in groups of eight, the level factor, one rounding to f32, --fmad=false.
+   - Windows whose taps do not all read ±1 (before the signal starts, zero padding) use single taps, as on the CPU, or stay on the host. Say which.
+   - A value outside the f32 range is an error on the CPU. Report the same error for the same block.
+5. Fix the ordered stage for low sample rates. Compare finalizing on the host (`--finalize host`: 2.45 and 3.14 s per second of signal today) with cheaper GPU finalization. The finalizer never changes output, so a default that depends on the planned load is allowed. It must follow from the scenario and the declared devices, never from a live measurement (§24.2), and the manifest records it.
+6. Update the memory plan (§24.3), the transfer table and budget (§24.4), `sim dry-run` and `sim bench` (a chip workload) for windows that no longer cross PCIe and for resident kernel tables. A satellite's Doppler selects a new kernel during a long run, so bound the tables on the GPU and test eviction.
+7. Real-time estimate. Do this last, so that it describes the new pipeline.
+   - Model: from the dry run's work lists, estimate the load of every resource that can limit a run, as a share of real time: the `--threads` workers together (path fits, terrain queries, stage 1 on the CPU, CPU rendering, receivers); each stage that handles one block at a time (the ordered stage, fits and source reads, behavior); each GPU (stage 1, stage 2, finalization); PCIe; GPU memory; and the sinks (§8). Judge the busiest stretch that the latency budget cannot absorb, not only the average.
+   - Rates: `sim bench` measures every rate the model needs and writes a machine profile, which the user passes on the command line. Keep it out of the scenario, which is hashed into the manifest. `[[devices]] path_rate` keeps feeding device placement as today; propose which one the estimate uses when both exist. Without a profile, use documented defaults and label the result as an estimate for an unmeasured machine.
+   - Result: yes, marginal or no, with the load of each resource and the one that limits. Propose the thresholds.
+   - When the answer is no, say why and what would fix it, in the user's terms, for example: "No: 1.75 times too slow. Path fits need 175 % of 8 threads. A second GPU would not help. Reduce the satellites from 32 to 15, or use 15 threads." (Invented numbers.) Consider fewer satellites or emitters, more threads, a faster or second GPU, a lower sample rate, fewer channels, reflection off, and the receiver chain on the host.
+   - Suggest a change only if the model says it is enough. Compute its size by evaluating the model again, not by scaling one number. If no single change is enough, give a combination or say that none was found. Say so when an obvious change would not help, such as a GPU when the CPU limits.
+   - Show it in `sim dry-run` (text and `--json`), in the map editor before a run, and at the start of `sim run --realtime`. Propose whether a clear no refuses the run or only warns (recommended: warn, because it is an estimate; the known overloads of §8 and §24.4 still refuse).
+   - The estimate and the profile never change a sample, a device assignment, a manifest hash or a canonical log.
+8. Report, without implementing:
+   - Sampled sources (IQ files, generated waveforms): operation counts, transfer sizes and an estimate for moving their stage 1 as well.
+   - Path fits, which will then dominate (0.34 ms per satellite and block): what would halve them, and what 32 satellites would then need.
+   - An estimate for the 4× T1000 host, marked as unmeasured.
+
+Known from 30a (a throwaway kernel, not a run): sparse stage 1 took 0.17 ms per block on the RTX 3060 and 0.33 ms on the GTX 1660 SUPER for 13 satellites, with the CPU's bits on random tables and chips. Chips are about 14 kB per block, tables 0.65 MB per satellite. Measured f64 adds: 92.7 and 73.8 G/s, against 3.1 G/s needed. Estimated total: about 0.8 s per second of signal.
+
+Constraints:
+- No golden of samples, truth or manifests changes. Only the text goldens of `sim dry-run` may be blessed, for step 7, and their text must not depend on the machine. Nothing without chip sources changes its work lists or kernels' results, or gets slower beyond the measured noise.
+- `--threads` stays the whole CPU budget, and the block order, slot and error rules of §19.2 hold.
+- A build without the cuda feature behaves as today.
+- No new dependency without the justification AGENTS.md asks for. No unsafe code outside iqsim-render-cuda.
+
+Tests:
+- CPU and both GPUs give the same sample hashes for: the constellation; a turning receiver across an ephemeris change; terrain propagation with reflection; satellites together with an IQ file and CW in one channel; a run that starts before a signal arrives; a channel split over both GPUs; and one split over CPU and GPU.
+- The same hashes at 1, 2, 7 and 16 threads and for several GPU chunk lengths.
+- Random chip windows in `cargo xtask gpu-test`, CPU against GPU: U from 16 to 256, all branches, runs across native-sample boundaries, all-±1 and mixed taps.
+- The same error on the CPU and the GPUs for a malformed window, a missing kernel and a scene over the headroom limit.
+- The estimate: unit tests of the model with fixed rates, one per limiting resource, each checking the verdict, the named limit and that the suggested change turns the answer to yes when it is applied. Bad profiles are rejected with a clear message.
+- The estimate against measured runs (outside `ci`): 4, 8, 13 and 32 satellites, the reference scenario and the IQ-file example, on the CPU and on each GPU, at 1, 4 and 8 threads. Record predicted and measured times.
+- A run recorded on a GPU replays on the CPU, and the reverse. `cargo xtask ci` and `cargo xtask gpu-test` pass.
+
+Targets, 13 satellites, 8 threads, each GPU alone: at most 0.85 s per second of signal, measured without startup, and a paced `sim run --realtime` of 60 s without an underrun. These come from estimates. If one is missed, report the measured figure and the reason, and do not relax determinism to reach it. Also report 32 satellites (a receiver above the constellation); they have no target.
+Target for the estimate, with a measured profile: within 25 % of the measured time in every case above, and never yes for a run that is slower than real time.
+
+Record before and after figures per stage in docs/progress.md, and settle its open question on stage 1 on the GPU. Update the contracts sections that change, and describe the estimate and the machine profile in docs/performance.md and docs/quickstart.md. Follow the Definition of Done in AGENTS.md.
 ```
 
 **Prompt 31: GNSS-SDR physics validation campaign**

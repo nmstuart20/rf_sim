@@ -38,8 +38,14 @@
 //! [`StaticScene`] is a convenience for fixed ECEF positions; it converts into a
 //! [`Scene`] of [`Static`] trajectories.
 
+mod build;
+
+pub use build::BuildTimes;
+pub(crate) use build::{BlockInputs, FilteredChunk, LinkBuild, WindowPlan};
+
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use iqsim_antenna::link::LinkAntennas;
@@ -428,6 +434,34 @@ struct LinkPropagationState {
     track: Mutex<Track>,
 }
 
+/// Both rays of one grid cell (contracts §33.7).
+type CellRays = [Option<PathFit>; 2];
+
+/// The latest grid cell a satellite link was fitted on. A cell that straddles two blocks
+/// is needed by both. A fit depends only on the link and the cell, so the memo changes no
+/// value, only what the next block recomputes.
+#[derive(Default)]
+struct CellMemo(Mutex<Option<(u64, u64, CellRays)>>);
+
+impl CellMemo {
+    fn get(
+        &self,
+        first: SampleIndex,
+        len: u64,
+        fit: impl FnOnce() -> Result<CellRays, FitError>,
+    ) -> Result<CellRays, FitError> {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((a, n, rays)) = &*last
+            && (*a, *n) == (first.get(), len)
+        {
+            return Ok(rays.clone());
+        }
+        let rays = fit()?;
+        *last = Some((first.get(), len, rays.clone()));
+        Ok(rays)
+    }
+}
+
 struct ScenePropagation {
     settings: ResolvedPropagation,
     terrain: Option<Arc<Terrain>>,
@@ -454,6 +488,10 @@ struct Link {
     boundaries: Vec<Boundary>,
     /// A navigation satellite's clock and visibility.
     satellite: Option<crate::gnss::Satellite>,
+    /// The last grid cell fitted for a navigation satellite.
+    cells: CellMemo,
+    /// What the link's latest fit cost, for grouping fits into tasks.
+    cost_ns: AtomicU64,
     /// Per-link terrain memos when propagation is enabled.
     prop: Option<LinkPropagationState>,
     carrier_uhz: i64,
@@ -767,6 +805,9 @@ impl<'c> SceneBuilder<'c> {
                 boundaries: Vec::new(),
                 satellite: e.satellite.clone(),
                 prop: None,
+                cells: CellMemo::default(),
+                // Unknown yet, and the first fit may build a kernel.
+                cost_ns: AtomicU64::new(u64::from(u32::MAX)),
                 carrier_uhz: e.carrier_uhz,
                 volts_m,
                 offset_uhz,
@@ -1209,272 +1250,276 @@ impl<'c> SceneBuilder<'c> {
         Ok(out)
     }
 
-    /// [`build_block_logged`](Self::build_block_logged) with the behavior engine's
-    /// emissions for this block (contracts §16.2): every scheduled link renders the
-    /// emissions of its entity. A scheduled link with no emission in the block is not
-    /// fitted (its log entry has no segments).
-    pub fn build_block_with(
+    /// Fits link `i` over the block: segments of each ray, cut to the link's epoch. A
+    /// scheduled link without pulses in the block is not fitted.
+    fn fit_link(
         &self,
         b: u64,
-        emissions: &[Arc<Emission>],
-    ) -> Result<(BlockWorkList, BlockLog), SceneError> {
-        let block = self.blocks.block(b)?;
-        let n0 = block.start();
-        let len = block.len();
-        let waves = self.scheduled_pulses(b, emissions)?;
-        let mut fits: Vec<LinkFit> = Vec::with_capacity(self.links.len());
+        i: usize,
+        n0: SampleIndex,
+        len: u64,
+        wave: Option<&BlockPulses>,
+    ) -> Result<LinkFit, SceneError> {
+        let link = &self.links[i];
         let has_reflection = self
             .propagation
             .as_ref()
             .is_some_and(|p| p.settings.reflection.is_some());
-        for (i, link) in self.links.iter().enumerate() {
-            if matches!(link.wave, LinkWave::Scheduled { .. }) && waves[i].is_none() {
-                let empty = || PathFit {
-                    segments: Vec::new(),
-                    splits: Vec::new(),
-                    v_ref: 0.0,
-                };
-                fits.push(LinkFit {
-                    observations: Vec::new(),
-                    direct: empty(),
-                    reflected: has_reflection.then(empty),
-                });
-                continue;
-            }
-            let origin = waves[i].as_ref().map(|w| w.origin);
-            let model = self.model(link, origin);
-            let fit = match (&self.propagation, &link.prop) {
-                (Some(prop_cfg), Some(state)) => {
-                    let prop = prop_cfg.as_ref();
-                    let mut surveys = state.surveys.lock().map_err(|_| {
-                        ContinuousError::Source("propagation cache lock poisoned".to_owned())
-                    })?;
-                    let mut track = state.track.lock().map_err(|_| {
-                        ContinuousError::Source("propagation cache lock poisoned".to_owned())
-                    })?;
-                    let mut fit = (|| -> Result<LinkFit, FitError> {
-                        if model.satellite.is_none() {
-                            return fit_paths(
-                                &model,
-                                &prop,
-                                &mut surveys,
-                                &mut track,
-                                self.clock,
-                                n0,
-                                len,
-                            );
-                        }
-                        let [direct, reflected] =
-                            fit_on_grid(&model, n0, len, self.sample_limit, |a, n| {
+        if matches!(link.wave, LinkWave::Scheduled { .. }) && wave.is_none() {
+            let empty = || PathFit {
+                segments: Vec::new(),
+                splits: Vec::new(),
+                v_ref: 0.0,
+            };
+            return Ok(LinkFit {
+                observations: Vec::new(),
+                direct: empty(),
+                reflected: has_reflection.then(empty),
+            });
+        }
+        let origin = wave.map(|w| w.origin);
+        let model = self.model(link, origin);
+        Ok(match (&self.propagation, &link.prop) {
+            (Some(prop_cfg), Some(state)) => {
+                let prop = prop_cfg.as_ref();
+                let mut surveys = state.surveys.lock().map_err(|_| {
+                    ContinuousError::Source("propagation cache lock poisoned".to_owned())
+                })?;
+                let mut track = state.track.lock().map_err(|_| {
+                    ContinuousError::Source("propagation cache lock poisoned".to_owned())
+                })?;
+                let mut fit = (|| -> Result<LinkFit, FitError> {
+                    if model.satellite.is_none() {
+                        return fit_paths(
+                            &model,
+                            &prop,
+                            &mut surveys,
+                            &mut track,
+                            self.clock,
+                            n0,
+                            len,
+                        );
+                    }
+                    let [direct, reflected] =
+                        fit_on_grid(&model, n0, len, self.sample_limit, |a, n| {
+                            link.cells.get(a, n, || {
                                 fit_paths(&model, &prop, &mut surveys, &mut track, self.clock, a, n)
                                     .map(|f| [Some(f.direct), f.reflected])
-                            })?;
-                        let direct = direct.expect("a block holds at least one cell");
-                        // Terrain is observed only where the satellite is received.
-                        let mut observations = Vec::new();
-                        if let (Some(a), Some(z)) =
-                            (direct.segments.first(), direct.segments.last())
-                        {
-                            let (first, end) = (n0.get() + a.first, n0.get() + z.first + z.len);
-                            let from = SampleIndex::new(first);
-                            let pieces = track.pieces(
-                                &mut surveys,
-                                &model,
-                                &prop,
-                                self.clock,
-                                from,
-                                end - first,
-                            )?;
-                            observations =
-                                observations_in(&pieces, &model, &prop, self.clock, first, end)?;
-                        }
-                        Ok(LinkFit {
-                            observations,
-                            direct,
-                            reflected,
-                        })
-                    })()
-                    .map_err(|error| SceneError::Fit {
-                        index: i,
-                        block: b,
-                        error,
-                    })?;
-                    debug_assert!(
-                        link.epoch.is_none_or(|(_, lo, hi)| {
-                            lo < hi
-                                && (!link.boundaries.is_empty()
-                                    || matches!(link.wave, LinkWave::Scheduled { .. })
-                                    || (lo == TruthTime::MIN && hi == TruthTime::MAX))
-                        }),
-                        "continuous epoch {:?} has no split points",
-                        link.epoch
-                    );
-                    if let Some((_, lo, hi)) = link.epoch
-                        && !link.boundaries.is_empty()
-                    {
-                        let filter_ray = |ray: &mut PathFit,
-                                          is_reflected: bool,
-                                          surveys: &mut Surveys,
-                                          track: &mut Track|
-                         -> Result<(), SceneError> {
-                            let mut active = Vec::new();
-                            for seg in ray.segments.drain(..) {
-                                let n = n0.checked_add(seg.first)?;
-                                let emitted = (|| -> Result<Option<TruthTime>, FitError> {
-                                    let t = model.receive_instant(self.clock, n)?;
-                                    let piece =
-                                        track.piece_at(surveys, &model, &prop, self.clock, n)?;
-                                    let sol = if is_reflected {
-                                        prop.held_reflection(
-                                            model.geometry,
-                                            model.antennas,
-                                            model.carrier_uhz,
-                                            BoundarySide::Receive,
-                                            t,
-                                            &piece.held,
-                                        )?
-                                    } else {
-                                        Some(prop.held_direct(
-                                            model.geometry,
-                                            model.antennas,
-                                            BoundarySide::Receive,
-                                            t,
-                                            &piece.held,
-                                        )?)
-                                    };
-                                    sol.map(|s| model.solution_waveform_instant(&s).map(|t| t.ps()))
-                                        .transpose()
-                                })()
-                                .map_err(|error| SceneError::Fit {
-                                    index: i,
-                                    block: b,
-                                    error,
-                                })?;
-                                if emitted.is_some_and(|e| lo <= e && e < hi) {
-                                    active.push(seg);
-                                }
-                            }
-                            ray.splits.retain(|sp| {
-                                active
-                                    .iter()
-                                    .any(|s| s.first <= sp.at && sp.at <= s.first + s.len)
-                            });
-                            ray.segments = active;
-                            Ok(())
-                        };
-                        filter_ray(&mut fit.direct, false, &mut surveys, &mut track)?;
-                        if let Some(ref mut refl) = fit.reflected {
-                            filter_ray(refl, true, &mut surveys, &mut track)?;
-                        }
-                        let span_of = |segs: &[Segment]| {
-                            segs.first()
-                                .zip(segs.last())
-                                .map(|(a, z)| (n0.get() + a.first, n0.get() + z.first + z.len))
-                        };
-                        let d_span = span_of(&fit.direct.segments);
-                        let r_span = fit.reflected.as_ref().and_then(|r| span_of(&r.segments));
-                        if d_span != Some((n0.get(), n0.get() + len)) {
-                            let map_err = |error| SceneError::Fit {
+                            })
+                        })?;
+                    let direct = direct.expect("a block holds at least one cell");
+                    // Terrain is observed only where the satellite is received.
+                    let mut observations = Vec::new();
+                    if let (Some(a), Some(z)) = (direct.segments.first(), direct.segments.last()) {
+                        let (first, end) = (n0.get() + a.first, n0.get() + z.first + z.len);
+                        let from = SampleIndex::new(first);
+                        let pieces = track.pieces(
+                            &mut surveys,
+                            &model,
+                            &prop,
+                            self.clock,
+                            from,
+                            end - first,
+                        )?;
+                        observations =
+                            observations_in(&pieces, &model, &prop, self.clock, first, end)?;
+                    }
+                    Ok(LinkFit {
+                        observations,
+                        direct,
+                        reflected,
+                    })
+                })()
+                .map_err(|error| SceneError::Fit {
+                    index: i,
+                    block: b,
+                    error,
+                })?;
+                debug_assert!(
+                    link.epoch.is_none_or(|(_, lo, hi)| {
+                        lo < hi
+                            && (!link.boundaries.is_empty()
+                                || matches!(link.wave, LinkWave::Scheduled { .. })
+                                || (lo == TruthTime::MIN && hi == TruthTime::MAX))
+                    }),
+                    "continuous epoch {:?} has no split points",
+                    link.epoch
+                );
+                if let Some((_, lo, hi)) = link.epoch
+                    && !link.boundaries.is_empty()
+                {
+                    let filter_ray = |ray: &mut PathFit,
+                                      is_reflected: bool,
+                                      surveys: &mut Surveys,
+                                      track: &mut Track|
+                     -> Result<(), SceneError> {
+                        let mut active = Vec::new();
+                        for seg in ray.segments.drain(..) {
+                            let n = n0.checked_add(seg.first)?;
+                            let emitted = (|| -> Result<Option<TruthTime>, FitError> {
+                                let t = model.receive_instant(self.clock, n)?;
+                                let piece =
+                                    track.piece_at(surveys, &model, &prop, self.clock, n)?;
+                                let sol = if is_reflected {
+                                    prop.held_reflection(
+                                        model.geometry,
+                                        model.antennas,
+                                        model.carrier_uhz,
+                                        BoundarySide::Receive,
+                                        t,
+                                        &piece.held,
+                                    )?
+                                } else {
+                                    Some(prop.held_direct(
+                                        model.geometry,
+                                        model.antennas,
+                                        BoundarySide::Receive,
+                                        t,
+                                        &piece.held,
+                                    )?)
+                                };
+                                sol.map(|s| model.solution_waveform_instant(&s).map(|t| t.ps()))
+                                    .transpose()
+                            })()
+                            .map_err(|error| SceneError::Fit {
                                 index: i,
                                 block: b,
                                 error,
-                            };
-                            let pieces = track
-                                .pieces(&mut surveys, &model, &prop, self.clock, n0, len)
-                                .map_err(map_err)?;
-                            let mut obs = Vec::new();
-                            if let Some((da, db)) = d_span {
-                                obs.extend(
-                                    observations_in(&pieces, &model, &prop, self.clock, da, db)
-                                        .map_err(map_err)?,
-                                );
-                                if let Some((_, rb)) = r_span
-                                    && rb > db
-                                {
-                                    obs.extend(
-                                        observations_in(&pieces, &model, &prop, self.clock, db, rb)
-                                            .map_err(map_err)?,
-                                    );
-                                }
-                            } else if let Some((ra, rb)) = r_span {
-                                obs.extend(
-                                    observations_in(&pieces, &model, &prop, self.clock, ra, rb)
-                                        .map_err(map_err)?,
-                                );
-                            }
-                            fit.observations = obs;
-                        }
-                    }
-                    fit
-                }
-                _ => {
-                    let mut fit = if model.satellite.is_some() {
-                        fit_on_grid(&model, n0, len, self.sample_limit, |a, n| {
-                            fit_path(&model, self.clock, a, n).map(|f| [Some(f), None])
-                        })
-                        .map(|[direct, _]| direct.expect("a block holds at least one cell"))
-                    } else {
-                        fit_path(&model, self.clock, n0, len)
-                    }
-                    .map_err(|error| SceneError::Fit {
-                        index: i,
-                        block: b,
-                        error,
-                    })?;
-                    // Continuous epochs are cut at their split points. Without any, an
-                    // epoch must cover the whole run, or skipping the filter is wrong.
-                    debug_assert!(
-                        link.epoch.is_none_or(|(_, lo, hi)| {
-                            lo < hi
-                                && (!link.boundaries.is_empty()
-                                    || matches!(link.wave, LinkWave::Scheduled { .. })
-                                    || (lo == TruthTime::MIN && hi == TruthTime::MAX))
-                        }),
-                        "continuous epoch {:?} has no split points",
-                        link.epoch
-                    );
-                    if let Some((_, lo, hi)) = link.epoch
-                        && !link.boundaries.is_empty()
-                    {
-                        let mut active = Vec::new();
-                        for seg in fit.segments {
-                            let t = model
-                                .receive_instant(self.clock, n0.checked_add(seg.first)?)
-                                .map_err(|error| SceneError::Fit {
-                                    index: i,
-                                    block: b,
-                                    error,
-                                })?;
-                            let emitted = model
-                                .waveform_instant(&link.geometry.at(t)?)
-                                .map_err(|error| SceneError::Fit {
-                                    index: i,
-                                    block: b,
-                                    error,
-                                })?
-                                .ps();
-                            if lo <= emitted && emitted < hi {
+                            })?;
+                            if emitted.is_some_and(|e| lo <= e && e < hi) {
                                 active.push(seg);
                             }
                         }
-                        fit.splits.retain(|sp| {
+                        ray.splits.retain(|sp| {
                             active
                                 .iter()
                                 .any(|s| s.first <= sp.at && sp.at <= s.first + s.len)
                         });
-                        fit.segments = active;
+                        ray.segments = active;
+                        Ok(())
+                    };
+                    filter_ray(&mut fit.direct, false, &mut surveys, &mut track)?;
+                    if let Some(ref mut refl) = fit.reflected {
+                        filter_ray(refl, true, &mut surveys, &mut track)?;
                     }
-                    LinkFit {
-                        observations: Vec::new(),
-                        direct: fit,
-                        reflected: None,
+                    let span_of = |segs: &[Segment]| {
+                        segs.first()
+                            .zip(segs.last())
+                            .map(|(a, z)| (n0.get() + a.first, n0.get() + z.first + z.len))
+                    };
+                    let d_span = span_of(&fit.direct.segments);
+                    let r_span = fit.reflected.as_ref().and_then(|r| span_of(&r.segments));
+                    if d_span != Some((n0.get(), n0.get() + len)) {
+                        let map_err = |error| SceneError::Fit {
+                            index: i,
+                            block: b,
+                            error,
+                        };
+                        let pieces = track
+                            .pieces(&mut surveys, &model, &prop, self.clock, n0, len)
+                            .map_err(map_err)?;
+                        let mut obs = Vec::new();
+                        if let Some((da, db)) = d_span {
+                            obs.extend(
+                                observations_in(&pieces, &model, &prop, self.clock, da, db)
+                                    .map_err(map_err)?,
+                            );
+                            if let Some((_, rb)) = r_span
+                                && rb > db
+                            {
+                                obs.extend(
+                                    observations_in(&pieces, &model, &prop, self.clock, db, rb)
+                                        .map_err(map_err)?,
+                                );
+                            }
+                        } else if let Some((ra, rb)) = r_span {
+                            obs.extend(
+                                observations_in(&pieces, &model, &prop, self.clock, ra, rb)
+                                    .map_err(map_err)?,
+                            );
+                        }
+                        fit.observations = obs;
                     }
                 }
-            };
-            fits.push(fit);
-        }
+                fit
+            }
+            _ => {
+                let mut fit = if model.satellite.is_some() {
+                    fit_on_grid(&model, n0, len, self.sample_limit, |a, n| {
+                        link.cells.get(a, n, || {
+                            fit_path(&model, self.clock, a, n).map(|f| [Some(f), None])
+                        })
+                    })
+                    .map(|[direct, _]| direct.expect("a block holds at least one cell"))
+                } else {
+                    fit_path(&model, self.clock, n0, len)
+                }
+                .map_err(|error| SceneError::Fit {
+                    index: i,
+                    block: b,
+                    error,
+                })?;
+                // Continuous epochs are cut at their split points. Without any, an
+                // epoch must cover the whole run, or skipping the filter is wrong.
+                debug_assert!(
+                    link.epoch.is_none_or(|(_, lo, hi)| {
+                        lo < hi
+                            && (!link.boundaries.is_empty()
+                                || matches!(link.wave, LinkWave::Scheduled { .. })
+                                || (lo == TruthTime::MIN && hi == TruthTime::MAX))
+                    }),
+                    "continuous epoch {:?} has no split points",
+                    link.epoch
+                );
+                if let Some((_, lo, hi)) = link.epoch
+                    && !link.boundaries.is_empty()
+                {
+                    let mut active = Vec::new();
+                    for seg in fit.segments {
+                        let t = model
+                            .receive_instant(self.clock, n0.checked_add(seg.first)?)
+                            .map_err(|error| SceneError::Fit {
+                                index: i,
+                                block: b,
+                                error,
+                            })?;
+                        let emitted = model
+                            .waveform_instant(&link.geometry.at(t)?)
+                            .map_err(|error| SceneError::Fit {
+                                index: i,
+                                block: b,
+                                error,
+                            })?
+                            .ps();
+                        if lo <= emitted && emitted < hi {
+                            active.push(seg);
+                        }
+                    }
+                    fit.splits.retain(|sp| {
+                        active
+                            .iter()
+                            .any(|s| s.first <= sp.at && sp.at <= s.first + s.len)
+                    });
+                    fit.segments = active;
+                }
+                LinkFit {
+                    observations: Vec::new(),
+                    direct: fit,
+                    reflected: None,
+                }
+            }
+        })
+    }
 
-        let (windows, prepared) = self.continuous_windows(b, n0, len, &fits)?;
+    /// The block's work list and fit log from its fits and filtered windows.
+    fn assemble_paths(
+        &self,
+        inputs: &BlockInputs,
+        fits: Vec<LinkFit>,
+        windows: SourceWindowArena,
+        prepared: &PreparedWindows,
+    ) -> Result<(BlockWorkList, BlockLog), SceneError> {
+        let &BlockInputs { b, n0, len, .. } = inputs;
         let mut arena = EdgeTableArena::default();
         let mut arena_index: BTreeMap<EdgeTableKey, u32> = BTreeMap::new();
         let mut work = BlockWorkList {
@@ -1512,7 +1557,7 @@ impl<'c> SceneBuilder<'c> {
                             (p.peak_env, Some(Err(p.window)), p.origin, true)
                         }
                         LinkWave::Pulses { .. } | LinkWave::Scheduled { .. } => {
-                            let Some(BlockPulses { pulses, .. }) = &waves[source] else {
+                            let Some(BlockPulses { pulses, .. }) = &inputs.waves[source] else {
                                 continue;
                             };
                             // The coordinate is non-decreasing, so the segment's ends bound
@@ -1689,191 +1734,6 @@ impl<'c> SceneBuilder<'c> {
                 .collect(),
         };
         Ok((work, log))
-    }
-
-    /// Stage 1 for block `b`: the windows of every continuous segment that is not
-    /// culled, keyed by (link, is_reflected, segment index), with origin and envelope
-    /// bound.
-    ///
-    /// Segments that share a source, ray kind, kernel (so a Doppler-shifted offset),
-    /// start, timeline and level factor share one window covering all of their
-    /// coordinates. Direct and reflected rays keep separate windows so a large
-    /// excess delay does not force filtering the silent gap between them.
-    fn continuous_windows(
-        &self,
-        b: u64,
-        n0: SampleIndex,
-        len: u64,
-        fits: &[LinkFit],
-    ) -> Result<(SourceWindowArena, PreparedWindows), SceneError> {
-        struct Pending {
-            key: (usize, bool, usize),
-            /// Absolute native coordinate at the segment start, Q32.32 bits.
-            w0: i128,
-            /// Absolute native coordinate at the segment end, Q32.32 bits.
-            w1: i128,
-            kernel: Arc<ResampleKernel>,
-        }
-        // Grouped by everything the window depends on: source, kernel, start, timeline
-        // (review fix: the end policy was missing), level factor, and ray kind.
-        type Key = (usize, ResampleKey, i64, u64, EndPolicy, u64, bool);
-        let mut groups: BTreeMap<Key, Vec<Pending>> = BTreeMap::new();
-        // Samples of this block the run keeps (review fix: `stop` checked the discarded
-        // tail of a final partial block).
-        let keep = match self.sample_limit {
-            Some(total) => total.saturating_sub(b.saturating_mul(len)).min(len),
-            None => len,
-        };
-        for (i, link) in self.links.iter().enumerate() {
-            let LinkWave::Continuous(c) = &link.wave else {
-                continue;
-            };
-            let rays = [(false, &fits[i].direct)]
-                .into_iter()
-                .chain(fits[i].reflected.as_ref().map(|r| (true, r)));
-            for (is_reflected, ray) in rays {
-                // Retarded time is monotone inside a segment, but can jump at a
-                // reflector switch or an ionospheric formula change. Check each kept
-                // segment of such a ray for Stop.
-                let kept = ray.segments.iter().rev().filter(|seg| seg.first < keep);
-                for last in kept.take_while(|_| c.spec.timeline.policy == EndPolicy::Stop) {
-                    let end = keep.min(last.first + last.len);
-                    let n = n0.checked_add(end - 1)?;
-                    let model = self.model(link, None);
-                    let w = if is_reflected {
-                        let (Some(prop_cfg), Some(state)) = (&self.propagation, &link.prop) else {
-                            unreachable!("reflected segments require propagation");
-                        };
-                        let prop = prop_cfg.as_ref();
-                        let mut surveys = state.surveys.lock().map_err(|_| {
-                            ContinuousError::Source("propagation cache lock poisoned".to_owned())
-                        })?;
-                        let mut track = state.track.lock().map_err(|_| {
-                            ContinuousError::Source("propagation cache lock poisoned".to_owned())
-                        })?;
-                        (|| -> Result<i128, FitError> {
-                            let exact = track.exact(&mut surveys, &model, &prop, self.clock, n)?;
-                            exact.reflected.and_then(|r| r.coord).ok_or_else(|| {
-                                FitError::Geo(iqsim_geo::GeoError::LightTime(
-                                    "reflected continuous source has no coordinate".into(),
-                                ))
-                            })
-                        })()
-                        .map_err(|error| SceneError::Fit {
-                            index: i,
-                            block: b,
-                            error,
-                        })?
-                    } else {
-                        model
-                            .exact_coord(self.clock, n)
-                            .map_err(|error| SceneError::Fit {
-                                index: i,
-                                block: b,
-                                error,
-                            })?
-                    };
-                    if c.spec.timeline.exhausted(w) {
-                        return Err(SceneError::SourceExhausted { index: i, block: b });
-                    }
-                    let steps = self
-                        .atmosphere
-                        .as_ref()
-                        .is_some_and(|a| a.ionosphere.is_some());
-                    if !is_reflected && !steps {
-                        break; // Direct emission time is monotone across all segments.
-                    }
-                }
-                for (si, seg) in ray.segments.iter().enumerate() {
-                    let kernel = self.kernel(c, seg.offset_uhz)?;
-                    // Lossless pre-filter cull: |z| ≤ l1_max·peak|x|, so nothing in this
-                    // segment can reach the threshold.
-                    let bound = FARROW_LEBESGUE
-                        * kernel.l1_max()
-                        * c.spec.peak
-                        * (1.0 + FARROW_ROUNDING_SLACK);
-                    if self
-                        .scale
-                        .peak_lsb(seg.amplitude.bound() * c.spec.scale, bound)?
-                        < self.cull_threshold_lsb
-                    {
-                        continue;
-                    }
-                    let t = c.spec.timeline;
-                    let key = (
-                        c.source_id,
-                        kernel.key(),
-                        c.spec.start.as_ps(),
-                        t.len,
-                        t.policy,
-                        c.spec.scale.to_bits(),
-                        is_reflected,
-                    );
-                    groups.entry(key).or_default().push(Pending {
-                        key: (i, is_reflected, si),
-                        w0: coord_of(seg, 0)?,
-                        w1: coord_of(seg, seg.len - 1)?,
-                        kernel,
-                    });
-                }
-            }
-        }
-        let mut arena = SourceWindowArena::default();
-        let mut out = BTreeMap::new();
-        for pending in groups.values() {
-            let LinkWave::Continuous(c) = &self.links[pending[0].key.0].wave else {
-                unreachable!("grouped links are continuous");
-            };
-            let kernel = &pending[0].kernel;
-            let log2_up = kernel.log2_up();
-            let shift = 32 - log2_up;
-            let lo = pending.iter().map(|p| p.w0).min().unwrap_or_default();
-            let hi = pending.iter().map(|p| p.w1).max().unwrap_or_default();
-            // z cells, with the Farrow taps and one cell of margin on each side.
-            let m_lo = (lo >> shift) - FARROW_BEFORE as i128 - 1;
-            let m_hi = (hi >> shift) + FARROW_AFTER as i128 + 1;
-            let m_lo = i64::try_from(m_lo).map_err(|_| SceneError::CoordinateRange)?;
-            let z_len = usize::try_from(m_hi - i128::from(m_lo))
-                .map_err(|_| SceneError::CoordinateRange)?;
-            // Review fix: reject an oversized window before allocating or reading it.
-            if z_len > MAX_WINDOW_LEN as usize {
-                return Err(SceneError::WindowTooLong {
-                    index: pending[0].key.0,
-                    points: z_len as u64,
-                });
-            }
-            let (first, last) = kernel.source_span(m_lo, z_len);
-            if c.spec.timeline.all_zero(first, last) {
-                continue;
-            }
-            let z = {
-                let mut src = c
-                    .spec
-                    .source
-                    .0
-                    .lock()
-                    .map_err(|_| ContinuousError::Source("source lock poisoned".to_owned()))?;
-                kernel.filter_window(&c.spec.timeline, src.as_mut(), m_lo, z_len, c.spec.scale)?
-            };
-            let window = arena.push(log2_up, &z)?;
-            let peak = f64::from(arena.headers[window as usize].peak);
-            let origin = i128::from(m_lo) << shift;
-            for p in pending {
-                let local = p.w0 - origin;
-                if !(0..i128::from(MAX_COORD_BITS)).contains(&local) {
-                    return Err(SceneError::CoordinateRange);
-                }
-                out.insert(
-                    p.key,
-                    PreparedPath {
-                        window,
-                        origin,
-                        peak_env: FARROW_LEBESGUE * peak * (1.0 + FARROW_ROUNDING_SLACK),
-                    },
-                );
-            }
-        }
-        Ok((arena, out))
     }
 
     /// Channel sample index of block `b`'s first sample.

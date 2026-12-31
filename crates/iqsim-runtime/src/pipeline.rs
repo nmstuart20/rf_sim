@@ -25,6 +25,7 @@
 
 mod changes;
 mod control;
+mod pool;
 mod schedule;
 pub(crate) use control::Control;
 use schedule::Trace;
@@ -34,6 +35,7 @@ pub use schedule::{
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use iqsim_behavior::{
     Admission, Command, Emission, EmissionSpec, Engine, EngineConfig, EntityId, EntitySpec,
@@ -658,15 +660,12 @@ impl<'p> Pipeline<'p> {
         }
         let job = self.reserve_block()?;
         let job = build(&self.renderers, b, job)?;
-        let mut trace = Trace::new(None);
-        let reduced = compute(
-            self.plan,
-            &self.renderers,
-            Renderer::Backend(backend),
-            b,
-            job,
-            &mut trace,
-        )?;
+        let trace = Mutex::new(Trace::new(None));
+        let renderer = Renderer::Backend(backend);
+        let reduced = job
+            .into_iter()
+            .map(|work| compute_stream(self.plan, &self.renderers, renderer, b, work, &trace))
+            .collect::<Result<_, _>>()?;
         let output = finalize(&mut self.owners, b, reduced, None)?;
         self.progress.lock().unwrap().rendered = b + 1;
         Ok(Some(output))
@@ -812,10 +811,9 @@ impl<'p> Pipeline<'p> {
 }
 
 type Job<'p> = Vec<(usize, Vec<Arc<Emission>>, Option<Arc<SceneBuilder<'p>>>)>;
-type Work = Vec<(usize, iqsim_worklist::BlockWorkList, BlockLog)>;
+type StreamWork = (usize, iqsim_worklist::BlockWorkList, BlockLog);
+type Work = Vec<StreamWork>;
 
-// Build source windows in block order. Renderers only receive immutable
-// work lists, so they never compete for a reader or a table cache.
 // Prepare scheduled edge tables known at resolution, before pacing starts and
 // before any operator admission can need them under the commit lock. Repeating
 // it is cheap: the tables live in the run's shared response cache.
@@ -830,6 +828,7 @@ fn prepare_tables(plan: &RunPlan, renderers: &[Option<Render<'_>>]) -> Result<()
     Ok(())
 }
 
+/// Builds a block's work lists on this thread.
 fn build(renderers: &[Option<Render<'_>>], b: u64, job: Job<'_>) -> Result<Work, RunError> {
     job.into_iter()
         .map(|(i, emissions, builder)| {
@@ -855,7 +854,8 @@ enum TapInput {
         first: u64,
     },
 }
-type Computed = Vec<(usize, BlockLog, TapInput)>;
+type ComputedStream = (usize, BlockLog, TapInput);
+type Computed = Vec<ComputedStream>;
 
 /// The devices a run renders on and each stream's assignment (contracts §24).
 pub struct DeviceSet {
@@ -904,76 +904,76 @@ fn finalize_err(e: FinalizeError) -> RunError {
     }
 }
 
-fn compute(
+/// Renders one stream's work list and runs its stateless receiver stages or port
+/// conversion.
+fn compute_stream(
     plan: &RunPlan,
     renderers: &[Option<Render<'_>>],
     renderer: Renderer<'_>,
     b: u64,
-    job: Work,
-    trace: &mut Trace,
-) -> Result<Computed, RunError> {
-    let mut out = Vec::with_capacity(job.len());
-    for (i, work, log) in job {
-        let render = renderers[i].as_ref().expect("active stream");
-        let s = &plan.streams[i];
-        let first = b * s.resolved.block_len;
-        let take = (s.resolved.sample_count - first).min(s.resolved.block_len);
-        let sums = match renderer {
-            Renderer::Backend(backend) => {
-                // One CPU partition covers all paths. Backend::render checks every
-                // i64 add directly into the global sum. No per-partition conversion.
-                let mut acc = vec![0_i64; 2 * work.len as usize];
-                backend.render(&work, &mut acc)?;
-                BlockSums::Host(acc)
+    (i, work, log): StreamWork,
+    trace: &Mutex<Trace>,
+) -> Result<ComputedStream, RunError> {
+    let start = Instant::now();
+    let render = renderers[i].as_ref().expect("active stream");
+    let s = &plan.streams[i];
+    let first = b * s.resolved.block_len;
+    let take = (s.resolved.sample_count - first).min(s.resolved.block_len);
+    let sums = match renderer {
+        Renderer::Backend(backend) => {
+            // One CPU partition covers all paths. Backend::render checks every
+            // i64 add directly into the global sum. No per-partition conversion.
+            let mut acc = vec![0_i64; 2 * work.len as usize];
+            backend.render(&work, &mut acc)?;
+            BlockSums::Host(acc)
+        }
+        Renderer::Devices(set) => {
+            let a = set.assignments[i]
+                .as_ref()
+                .ok_or_else(|| RunError::Io(format!("stream {i} has no device assignment")))?;
+            // Partitions return raw sums; the exact reduction precedes the one
+            // finalization below (contracts §24).
+            let limit = set.render_limits[i];
+            let bytes = crate::partition::render_bytes(&work);
+            if bytes > limit {
+                return Err(RunError::Budget(format!(
+                    "stream {} block {b} needs {bytes} GPU bytes per part, above the {limit} planned. Shorten render.block or reduce the source count",
+                    s.resolved.id
+                )));
             }
-            Renderer::Devices(set) => {
-                let a = set.assignments[i]
-                    .as_ref()
-                    .ok_or_else(|| RunError::Io(format!("stream {i} has no device assignment")))?;
-                // Partitions return raw sums; the exact reduction precedes the one
-                // finalization below (contracts §24).
-                let limit = set.render_limits[i];
-                let bytes = crate::partition::render_bytes(&work);
-                if bytes > limit {
-                    return Err(RunError::Budget(format!(
-                        "stream {} block {b} needs {bytes} GPU bytes per part, above the {limit} planned. Shorten render.block or reduce the source count",
-                        s.resolved.id
-                    )));
-                }
-                render_assigned(&set.devices, a, &work)?
-            }
-        };
-        trace.render();
-        let input = match (sums, &render.front) {
-            (BlockSums::Host(mut acc), Some(front)) => {
-                acc.truncate(2 * take as usize);
-                TapInput::Receiver(front.prepare(b, SampleIndex::new(first), &acc, &s.clock)?)
-            }
-            (BlockSums::Host(mut acc), None) => {
-                acc.truncate(2 * take as usize);
-                TapInput::Port(render.port.convert(&acc)?)
-            }
-            (BlockSums::Resident { device, sums }, None) => {
-                let Renderer::Devices(set) = renderer else {
-                    unreachable!("a backend returns host sums")
-                };
-                TapInput::Port(
-                    set.devices[device]
-                        .finalize_port(&*sums, take as usize, s.format)
-                        .map_err(finalize_err)?,
-                )
-            }
-            (BlockSums::Resident { device, sums }, Some(_)) => TapInput::Device {
-                device,
-                sums,
-                take: take as usize,
-                first,
-            },
-        };
-        trace.receiver();
-        out.push((i, log, input));
-    }
-    Ok(out)
+            render_assigned(&set.devices, a, &work)?
+        }
+    };
+    trace.lock().unwrap().rendered(start.elapsed());
+    let start = Instant::now();
+    let input = match (sums, &render.front) {
+        (BlockSums::Host(mut acc), Some(front)) => {
+            acc.truncate(2 * take as usize);
+            TapInput::Receiver(front.prepare(b, SampleIndex::new(first), &acc, &s.clock)?)
+        }
+        (BlockSums::Host(mut acc), None) => {
+            acc.truncate(2 * take as usize);
+            TapInput::Port(render.port.convert(&acc)?)
+        }
+        (BlockSums::Resident { device, sums }, None) => {
+            let Renderer::Devices(set) = renderer else {
+                unreachable!("a backend returns host sums")
+            };
+            TapInput::Port(
+                set.devices[device]
+                    .finalize_port(&*sums, take as usize, s.format)
+                    .map_err(finalize_err)?,
+            )
+        }
+        (BlockSums::Resident { device, sums }, Some(_)) => TapInput::Device {
+            device,
+            sums,
+            take: take as usize,
+            first,
+        },
+    };
+    trace.lock().unwrap().received(start.elapsed());
+    Ok((i, log, input))
 }
 
 fn finalize(
