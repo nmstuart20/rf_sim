@@ -1,6 +1,6 @@
 # Claude Code prompts
 
-Thirty prompts, run in order (0–6, 6a, then 7–28), take the design from an empty repository to phase 12. Prompts 0–25 and 6a contain concrete implementation steps; 26–28 plan first and get refined once earlier phases land. Phase 13 (prompts 29–32) adds external physics validation with GNSS-SDR and KrakenSDR DoA; each of those prompts lists its prerequisites and runs once they have landed. Phase 14 (prompt 33) adds a multi-scan, multi-SSR aircraft tracker to the independent test tools; it also runs once its prerequisites have landed.
+Thirty prompts, run in order (0–6, 6a, then 7–28), take the design from an empty repository to phase 12. Prompts 0–25 and 6a contain concrete implementation steps; 26–28 plan first and get refined once earlier phases land. Phase 13 (prompts 29–32) adds external physics validation with GNSS-SDR and KrakenSDR DoA; each of those prompts lists its prerequisites and runs once they have landed. Prompt 30a makes GNSS constellations render faster and is best run before 31. Phase 14 (prompt 33) adds a multi-scan, multi-SSR aircraft tracker to the independent test tools; it also runs once its prerequisites have landed.
 
 ## How to run these
 
@@ -533,6 +533,42 @@ Cite IS-GPS-200 (revision and section) for every constant and algorithm.
 8. A GNSS-SDR smoke test: `cargo xtask validate gnss --smoke`. Run GNSS-SDR on the example's data file with a checked-in configuration (File_Signal_Source, item_type matching the output format, sampling_frequency). Assert that it acquires and tracks every visible satellite and decodes the ephemeris. Pin and record the GNSS-SDR version tested.
 
 Tests: Gold-code first chips against the ICD table; satellite positions against a Python reference (tests/reference, written from the ICD) within 1 mm; a RINEX navigation fixture checked into examples/gnss, with its provenance and license recorded; hashes stable across thread counts and block splits; replay rejects a changed RINEX file. Record render cost per satellite in docs/progress.md. Follow the Definition of Done in AGENTS.md.
+```
+
+**Prompt 30a: Parallel block building for constellations**
+
+```text
+Read AGENTS.md, docs/progress.md, docs/history/prompt-30.md (render cost), docs/contracts.md §2, §5.2, §5.6, §14, §26.7 and §33.7, and project_plan.md "Compute backends and scaling" and "Time, numerics and determinism" (Blocks and latency). Prerequisite: prompt 30.
+
+Problem: building a block's work list (SceneBuilder::build_block_with in iqsim-runtime) fits every path and runs stage 1 of the resampler for every source, one after the other on one control thread. A GPS satellite costs about 1.0 s of CPU per second of signal at 4 MS/s, about half in path fits and half in stage 1, so 13 satellites render about 13 times slower than real time. `--threads` and a GPU only speed up stage 2 and change nothing here. Prompt 31 needs long GNSS runs and one hour in real time.
+
+Goal: do this work on several CPU threads without changing one output bit of any scenario. GPU work is out of scope except for the report in step 5.
+
+1. Measure first. Add per-stage timings of block building (path fits, stage 1, arena assembly, the rest) to the run telemetry, outside every canonical hash. Record a baseline for examples/gnss_static.toml, the reference Mode A/C scenario and one scenario with an IQ file, at 1 and 8 threads. Then propose the design (threading, ownership, error rule, step 4) and wait for approval.
+2. Fit links in parallel. Results go into the slot of their link, never in completion order.
+   - Terrain survey and track caches belong to one link and advance in block order. Keep one owner per link per block.
+   - Edge-table and kernel caches are shared. Building an entry twice must be harmless and must not hold a lock during the build.
+   - When several links fail, report the one a serial run would report.
+3. Run stage 1 in parallel per source window. A source behind SharedSource is locked while it is read, so read the halo under the lock and filter outside it. Append windows to the arena in today's group order.
+4. Stage 1 computes every grid point of a window, but stage 2 reads six per output sample: at U = 64 and 4 MS/s, at most 24 of 65.5 million points per second. Investigate computing only the points that are read. Check what depends on the others: the window's peak (headroom and culling), the work-list hash, the arena layout and window sharing between paths. Implement it only if every sample hash stays the same. If it needs a contract change, propose that first.
+5. Report whether stage 1 should move to the GPU next: operation counts, a measured f64 add rate on both local GPUs, transfer sizes, and an estimate for 13 and 32 satellites. Rounding must stay identical (f64 sums in tap order, no contraction, rounded once to f32). Change no kernel in this prompt.
+
+Constraints:
+- Blocks last about 1 ms, so the cost of starting and joining threads counts. Compare std::thread::scope per block with a persistent pool, and choose by measurement. No new dependency without the justification AGENTS.md asks for, and no unsafe code.
+- `--threads` is the total budget: block building, stage 2 and receiver work share it and do not oversubscribe the machine. `--threads 1` stays serial.
+- A scenario with few links must not get slower. Run small blocks inline below a measured threshold.
+- The commit boundary, command admission, block order and replay stay as they are.
+
+Tests:
+- Every existing golden hash is unchanged. No blessing in this prompt.
+- Work lists and samples are identical at 1, 2, 7 and 16 threads for: the constellation; a moving receiver across an ephemeris change; terrain propagation with reflection; an IQ file shared by several emitters; a live retune.
+- With two failing links, the error is the same at every thread count.
+- CPU and both GPUs give the same hashes, and `cargo xtask gpu-test` passes.
+- The reference scenario's real-time margin is no worse than the baseline, within the measured noise.
+
+Targets on the 8-core development machine with 13 satellites: at least 5 times faster at 8 threads than at 1, and at most 2.5 times slower than real time. These come from estimates. If one is missed, report the measured figure and the reason; do not relax determinism to reach it.
+
+Record before and after figures per stage in docs/progress.md, and settle its open question on parallel stage 1. Update docs/contracts.md if threading rules or §5.6 change. Follow the Definition of Done in AGENTS.md.
 ```
 
 **Prompt 31: GNSS-SDR physics validation campaign**
