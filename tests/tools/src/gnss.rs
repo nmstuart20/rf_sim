@@ -9,11 +9,22 @@
 
 mod acq;
 mod ca;
+pub mod dump;
 mod fft;
 mod lnav;
+pub mod model;
 mod nav;
+pub mod pvt;
+pub mod rinex;
+pub mod score;
+mod score_metrics;
+pub mod score_tracking;
+pub mod time;
 mod track;
+pub mod truth;
 
+#[cfg(test)]
+mod score_tests;
 #[cfg(test)]
 mod tests;
 
@@ -23,7 +34,19 @@ pub use lnav::{
     Ephemeris, IonoUtc, Subframe, TLM_PREAMBLE, compute_parity, decode, decode_bits, decode_word,
 };
 pub use nav::{PositionSolution, rotate_ecef_sagnac, solve_position};
+pub use pvt::{PVT_RECORD_LEN, PvtRecord, pair_clock_drifts, parse_pvt_bytes};
+pub use rinex::{
+    Klobuchar, NavRecord, ObsEpoch, RinexNav, RinexObs, SatObs, parse_fortran_f64, parse_rinex_nav,
+    parse_rinex_obs,
+};
+pub use score::{
+    ReceiverCorrections, ScoreConfig, ScoreJob, TrackingParams, run_score_job, score_gnss,
+};
+pub use score_tracking::run_job;
 pub use track::{Track, TrackEpoch, TrackOptions, track};
+pub use truth::{
+    AtmoKnot, LinkSample, ReceiverKnot, ReceiverTrack, SatTruth, TruthData, parse_truth_json,
+};
 
 /// Nominal GPS L1 carrier frequency in Hz (IS-GPS-200N §3.3.1.1).
 pub const L1_HZ: f64 = 1_575_420_000.0;

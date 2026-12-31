@@ -376,6 +376,14 @@ Prompt 0 records the initial numeric, timebase, resource and transport contracts
 | GPS message | Independent tracking and LNAV decoder (parity, time of week) | Ephemeris words bit-exact |
 | GPS replay | Different threads and block lengths; changed RINEX bytes | Identical hashes; replay rejected |
 | GNSS-SDR | External receiver on a 45 s recording (`cargo xtask validate gnss --smoke`) | Acquires, tracks and decodes every visible satellite |
+| GNSS-SDR measurements | `cargo xtask validate gnss`: pseudorange, carrier phase, Doppler and position of an external receiver against an independent scorer; static, 10 min | Pseudorange mean ≤ 0.5 m and RMS ≤ 1.5 times the noise predicted from C/N0; carrier SD ≤ 0.03 cycles, no slips; Doppler mean ≤ 0.05 Hz; position mean ≤ 0.5 m horizontal, 1 m vertical |
+| GNSS-SDR atmosphere | The same atmosphere corrected by the receiver, and not corrected; an IONEX ionosphere under a Klobuchar broadcast | Corrected: as the static case. Otherwise the excess is within 0.3 m of truth per satellite, the position bias within 0.5 m horizontal and 1 m vertical of its least-squares prediction, and code minus carrier within 0.5 m of 2·ΔI |
+| GNSS-SDR motion | Car route; aircraft with climbs and turns at 60° of bank | Position mean ≤ 1 m, 95 % within 5 m horizontal and 8 m vertical; velocity RMS ≤ 1 m/s per axis; no slips or lost lock |
+| GNSS-SDR clock | Oscillator 2 ppm fast and drifting 1 ppm in 10 min; timestamp offset alone | Drift estimate within 0.01 ppm; samples byte-identical |
+| GNSS-SDR antennas | Patches on top of and under a turning aircraft, a shading plate and a 10 m lever arm | Once the receiver has found a satellite's data bits: C/N0 within 1 dB of the predicted level, shading steps included, and lock lost within 2 s of the prediction, unless it was acquired below the receiver's limit; position within 1 m of the phase centre |
+| GNSS-SDR live | One hour of the aircraft over ZMQ in real time | Zero underruns, drops and lost blocks; the limits of the motion case |
+| GNSS-SDR determinism | The static recording on the CPU and every GPU; 1, 3 and 8 threads | Identical hashes |
+| GNSS-SDR harness | The same scorer on a gps-sdr-sim capture, where installed | Pseudorange mean ≤ 1 m, position mean ≤ 2 m |
 | HIL power | Analyzer at the device under test against commanded power | Within calibration tolerance |
 | Realism | Comparison with real 1030/1090 MHz captures, where permitted | Pulse shape, spectrum and reply-rate statistics agree |
 | Out-of-band rejection | Emitters outside and straddling a channel, e.g. 1030 MHz interrogations into a 1090 MHz channel | No aliased images; in-band level matches the selected H_rx or B_out within 0.1 dB |

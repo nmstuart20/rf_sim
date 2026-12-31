@@ -30,8 +30,10 @@ Commands:
                       equivalence tests on every GPU, the CLI backend tests and a
                       throughput report (skips without nvcc; the tests skip without a
                       GPU). IQSIM_GPU_CASES sets the random work-list count (3000)
-  validate gnss       Let GNSS-SDR receive the simulated GPS constellation (needs podman
-    --smoke           and its pinned image; skips without them; never part of ci)
+  validate gnss       Score GNSS-SDR's measurements of simulated GPS signals against truth
+    [--case NAME]...  (docs/validation.md; about three hours with a GPU). --keep keeps
+    [--keep]          and reuses recordings. --smoke only checks that it decodes every
+    [--smoke]         satellite. Needs podman and its pinned image; never part of ci
   package [--no-rpm]  Release build, then a tarball, an RPM (Linux with rpmbuild) and
     [--cuda] [--uhd]  SHA256SUMS in <target>/package (docs/install.md); --cuda also
                       adds bin/sim-cuda (needs nvcc), --uhd adds bin/sim-uhd (UHD 4.6.0.0)

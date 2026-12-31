@@ -3,7 +3,7 @@
 //! buffer, until required delivery. Dropping the credit sender cancels the
 //! producer. Each stage owns its input receiver so failure propagates upstream.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard,
     mpsc::{self, SyncSender, sync_channel},
@@ -19,6 +19,7 @@ use serde::Serialize;
 
 use super::{
     DeviceSet, Pipeline, PipelineResult, PipelineStatus, Renderer, RunError, RunPlan,
+    ahead::{Ahead, StopAhead},
     pool::{CloseOnDrop, Pool, StopOnDrop},
 };
 use crate::scene::BuildTimes;
@@ -120,6 +121,11 @@ impl<T: Send + 'static> Delivery<T> {
 /// Sole release authority. A hardware implementation can return no wall
 /// origin and wait for device backpressure in `release`.
 pub trait Pacer {
+    /// Whether blocks have to keep up with a clock. Such a run
+    /// prepares resampling kernels before its blocks need them (contracts §19.2).
+    fn paced(&self) -> bool {
+        true
+    }
     /// Arm a timed source after kernel and sink setup, before starting the grid.
     fn arm(&mut self) -> Result<(), RunError> {
         Ok(())
@@ -134,6 +140,9 @@ pub trait Pacer {
 /// Offline execution and verified replay.
 pub struct Unpaced;
 impl Pacer for Unpaced {
+    fn paced(&self) -> bool {
+        false
+    }
     fn start(&mut self, _: Duration) -> Option<Instant> {
         None
     }
@@ -458,6 +467,10 @@ impl<'p> Scheduler<'p> {
 
         super::prepare_tables(plan, &renderers)?;
         super::warm(&renderers, &first_job, self.threads);
+        let ahead = pacer
+            .paced()
+            .then(|| Ahead::new(&renderers, block_ps, total));
+        let prepared = ahead.as_ref().map_or(0, |a| a.start(self.threads));
 
         let timeout = wall(plan.resolved.delivery_timeout_ps as u128);
         let finalize_timeout = sink.finish_timeout(timeout);
@@ -481,10 +494,16 @@ impl<'p> Scheduler<'p> {
             queues,
         );
         let shared = &pool;
+        let run_ended = AtomicBool::new(false);
         let started = Instant::now();
         let result = thread::scope(|scope| -> Result<_, RunError> {
             // However the run ends, no worker may wait for more work.
             let _stop = StopOnDrop(shared);
+            let _stop_ahead = StopAhead(&run_ended);
+            if let Some(ahead) = &ahead {
+                let (progress, run_ended) = (&progress, &run_ended);
+                scope.spawn(move || ahead.follow(prepared, progress, run_ended));
+            }
             for _ in 0..self.threads {
                 let ready = ready.clone();
                 scope.spawn(move || shared.work(ready));

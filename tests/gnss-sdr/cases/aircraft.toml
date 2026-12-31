@@ -1,0 +1,49 @@
+# Case 3 of `cargo xtask validate gnss` (docs/validation.md): an aircraft that climbs, descends and turns with 60° of bank.
+# Case 6 flies the same five minutes twelve times over, live.
+schema_version = 1
+epoch = 2024-06-28T12:25:37Z
+seed = 36
+run_mode = "offline"
+
+[metadata]
+name = "gnss-aircraft"
+description = "An aircraft with climbs, descents and turns at 60 degrees of bank, with an isotropic antenna."
+
+[render]
+duration = "300 s"
+block = "1 ms"
+
+[library]
+paths = ["../../../library"]
+
+[gnss]
+navigation = { path = "../../../examples/gnss/brdc1800_24n_subset.24n" }
+satellites = ["G03", "G06", "G11", "G12", "G14", "G17", "G19", "G22", "G24"]
+
+[[platforms]]
+name = "aircraft"
+position = { lat = 40.0, lon = -105.25, alt = "4000 m HAE" }
+mounts = [{ name = "top", antenna = "isotropic" }]
+
+[platforms.trajectory]
+kind = "maneuvers"
+heading = "90 deg"
+speed = "150 m/s"
+maneuvers = [
+  { kind = "straight", duration = "50 s" },
+  { kind = "climb", vertical_rate = "12 m/s", altitude = "4600 m HAE" },
+  { kind = "turn", bank = "60 deg", direction = "left", by = "360 deg" },
+  { kind = "climb", vertical_rate = "15 m/s", altitude = "4000 m HAE" },
+  { kind = "turn", bank = "60 deg", direction = "right", by = "180 deg" },
+]
+
+[[receivers]]
+name = "rx"
+platform = "aircraft"
+mount = "top"
+profile = "gnss_l1"
+channels = [{ name = "l1", sinks = ["recording"] }]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"

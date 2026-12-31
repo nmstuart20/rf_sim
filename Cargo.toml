@@ -97,3 +97,6 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.iqsim-testtools]
 opt-level = 2
+# `cargo xtask validate gnss` hashes recordings of 10 GB.
+[profile.dev.package.sha2]
+opt-level = 2

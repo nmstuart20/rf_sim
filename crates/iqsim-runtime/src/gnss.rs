@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use iqsim_antenna::Isoflux;
-use iqsim_core::{AcqInstant, NoiseStream, SampleIndex, StreamId, StreamKind, TruthTime};
+use iqsim_core::{AcqInstant, ClockMap, NoiseStream, SampleIndex, StreamId, StreamKind, TruthTime};
 use iqsim_geo::SPEED_OF_LIGHT_M_S;
 use iqsim_geo::atmosphere::delay::GPS_UTC_OFFSET_S;
 use iqsim_geo::gnss::rinex::quantize_klobuchar;
@@ -576,29 +576,73 @@ pub(crate) fn lint_gnss(s: &Scenario, base: &Path) -> Vec<Diagnostic> {
     out
 }
 
-/// The truth record's `gnss` section: for each stream and satellite the receive-time
-/// intervals `[from, to)`, in whole seconds from the epoch and limited to the run, in
-/// which the satellite is received.
+/// The columns of a stream's `receiver_track` in the truth record.
+pub(crate) const TRACK_COLUMNS: [&str; 8] = [
+    "time_ps",
+    "x_m",
+    "y_m",
+    "z_m",
+    "vx_m_s",
+    "vy_m_s",
+    "vz_m_s",
+    "oscillator_error_s",
+];
+
+/// The columns of a satellite's `link_track` in the truth record.
+pub(crate) const LINK_COLUMNS: [&str; 5] = [
+    "time_ps",
+    "received_power_dbw",
+    "rx_gain_dbi",
+    "elevation_deg",
+    "rx_blocked",
+];
+
+/// The truth record's `gnss` section (contracts §33.8). For each stream: the antenna's
+/// phase centre at every multiple of the truth-state interval, taken as receive time, and
+/// for each satellite the receive-time intervals `[from, to)`, in whole seconds from the
+/// epoch and limited to the run, in which it is received, with its level at the same
+/// instants while it is.
 pub(crate) fn truth(plan: &crate::plan::RunPlan) -> Result<serde_json::Value, SceneError> {
+    let interval = plan.resolved.truth_state_interval_ps.max(1);
     let mut streams = Vec::new();
     for s in &plan.streams {
         let last = SampleIndex::new(s.resolved.sample_count.saturating_sub(1));
-        let second = |n| -> Result<i64, SceneError> {
-            let t = iqsim_core::ClockMap::instant(&s.clock, n)?;
-            Ok(t.ps().as_ps().div_euclid(VISIBILITY_STEP_PS))
-        };
-        let (first, last) = (second(SampleIndex::ZERO)?, second(last)?);
+        let start = s.clock.instant(SampleIndex::ZERO)?;
+        let end = s.clock.instant(last)?;
+        // Every multiple of the interval inside the stream.
+        let from = start.ps().as_ps() + i64::from(start.frac() > 0);
+        let from = from.div_euclid(interval) + i64::from(from.rem_euclid(interval) > 0);
+        let to = end.ps().as_ps().div_euclid(interval);
+        let ticks = || (from..=to).map(|k| k * interval);
+        let rm = &s.scene.receiver_mount;
+        let receiver = Arc::new(iqsim_geo::Mounted::new(
+            Arc::clone(&s.scene.receiver),
+            rm.lever_arm_body_m,
+        )?);
+        let mut track = Vec::new();
+        for t in ticks() {
+            let at = AcqInstant::from_truth_time(TruthTime::from_ps(t));
+            let (p, v) = {
+                let state = iqsim_geo::Trajectory::state_at(&*receiver, TruthTime::from_ps(t))?;
+                (state.position, state.velocity)
+            };
+            let error = s
+                .clock
+                .oscillator_time_error(s.clock.index_at_or_after(at)?)?;
+            // Q64.64 ps.
+            let error = libm::ldexp(error as f64, -64) * 1e-12;
+            track.push(serde_json::json!([t, p.x, p.y, p.z, v.x, v.y, v.z, error]));
+        }
+
+        let second = |t: AcqInstant| t.ps().as_ps().div_euclid(VISIBILITY_STEP_PS);
+        let (first, last) = (second(start), second(end));
         let mut satellites = Vec::new();
         for (i, e) in s.scene.emitters.iter().enumerate() {
             let Some(satellite) = &e.satellite else {
                 continue;
             };
-            let lever = s.scene.receiver_mount.lever_arm_body_m;
             let geometry = crate::geometry::PathGeometry {
-                rx: Arc::new(iqsim_geo::Mounted::new(
-                    Arc::clone(&s.scene.receiver),
-                    lever,
-                )?),
+                rx: Arc::clone(&receiver) as Arc<dyn iqsim_geo::Trajectory>,
                 tx: Arc::new(iqsim_geo::Lookback::new(
                     Arc::clone(&e.trajectory),
                     iqsim_geo::MAX_LOOKBACK,
@@ -619,17 +663,51 @@ pub(crate) fn truth(plan: &crate::plan::RunPlan) -> Result<serde_json::Value, Sc
                     _ => visible.push([t, t + 1]),
                 }
             }
+
+            let carrier_hz = e.carrier_uhz as f64 * 1e-6;
+            let fail = |message: String| SceneError::Antenna { index: i, message };
+            let antennas = iqsim_antenna::link::LinkAntennas {
+                tx: e.mount.installation(carrier_hz).map_err(fail)?,
+                rx: rm.installation(carrier_hz).map_err(fail)?,
+            };
+            let mut levels = Vec::new();
+            for t in ticks() {
+                let sec = t.div_euclid(VISIBILITY_STEP_PS);
+                if !visible.iter().any(|v| (v[0]..v[1]).contains(&sec)) {
+                    continue;
+                }
+                let lt = geometry.at(AcqInstant::from_truth_time(TruthTime::from_ps(t)))?;
+                let gain = antennas.evaluate(&lt);
+                let lambda = SPEED_OF_LIGHT_M_S / carrier_hz;
+                let friis = lambda / (4.0 * std::f64::consts::PI * lt.range_m);
+                let power = e.power_w * friis * friis * gain.gain.norm_sqr();
+                // A gain of exactly zero is null, as in `links`.
+                let db = |x: f64| (x > 0.0).then(|| 10.0 * libm::log10(x));
+                levels.push(serde_json::json!([
+                    t,
+                    db(power),
+                    db(gain.rx_gain),
+                    crate::geometry::receiver_elevation(&lt.tx, &lt.rx)?.to_degrees(),
+                    gain.state.rx_blocked,
+                ]));
+            }
             satellites.push(serde_json::json!({
                 "emitter": plan.channel_name(i),
                 "visible_s": visible,
+                "link_track": levels,
             }));
         }
         streams.push(serde_json::json!({
             "stream": s.resolved.id,
+            "receiver_track": track,
             "satellites": satellites,
         }));
     }
-    Ok(serde_json::json!({ "streams": streams }))
+    Ok(serde_json::json!({
+        "receiver_track_columns": TRACK_COLUMNS,
+        "link_track_columns": LINK_COLUMNS,
+        "streams": streams,
+    }))
 }
 
 #[cfg(test)]

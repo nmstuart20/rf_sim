@@ -629,8 +629,9 @@ pub const ATMOSPHERE_TRUTH_SCHEMA_VERSION: u32 = 6;
 
 /// Truth record schema of a run with a GPS constellation (contracts §33.8), with or
 /// without an atmosphere: satellite links state their clock and visibility, and the
-/// `gnss` section when each satellite is received.
-pub const GNSS_TRUTH_SCHEMA_VERSION: u32 = 7;
+/// `gnss` section when each satellite is received (7) and the receiver's track and each
+/// satellite's level over time (8, prompt 31).
+pub const GNSS_TRUTH_SCHEMA_VERSION: u32 = 8;
 
 /// The canonical truth record: per stream its index and time mapping; per stream and
 /// emitter the path at the stream's first sample (light-time range, range rate,

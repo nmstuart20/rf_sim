@@ -1,0 +1,56 @@
+# Case 2 (c and d) of `cargo xtask validate gnss` (docs/validation.md): an ionosphere from maps that the broadcast model does not describe.
+schema_version = 1
+epoch = 2024-06-28T12:25:37Z
+seed = 34
+run_mode = "offline"
+
+[metadata]
+name = "gnss-ionex"
+description = "Static receiver in Athens under an IONEX ionosphere, with broadcast Klobuchar coefficients."
+
+[render]
+duration = "600 s"
+block = "1 ms"
+
+# The troposphere GNSS-SDR's PVT assumes (RTKLIB): its standard atmosphere at the
+# receiver's height, 70 % humidity by its own vapour formula, and a 1/sin E mapping.
+[atmosphere.troposphere]
+model = "saastamoinen"
+mapping = "cosecant"
+surface = { pressure = "1001.2927 hPa", temperature = "287.51 K", relative_humidity = 0.701077, height = "100 m" }
+
+[atmosphere.ionosphere]
+ionex = { path = "../ionosphere.ionex" }
+
+# What the satellites broadcast: the coefficients of the navigation file.
+[atmosphere.broadcast]
+klobuchar = { alpha = [1.77e-8, 2.235e-8, -1.192e-7, -1.192e-7], beta = [1.249e5, 1.638e5, -1.966e5, -3.277e5] }
+
+[library]
+paths = ["../../../library"]
+
+[gnss]
+navigation = { path = "../../../examples/gnss/brdc1800_24n_subset.24n" }
+elevation_mask = "7 deg"
+
+[[antennas]]
+name = "hemispherical"
+kind = "patch"
+exponent = 0.5
+polarization = "rhcp"
+
+[[platforms]]
+name = "site"
+position = { lat = "38.0° N", lon = "23.7° E", alt = "100 m HAE" }
+mounts = [{ name = "roof", antenna = "hemispherical", orientation = { roll = "180 deg" } }]
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "roof"
+profile = "gnss_l1"
+channels = [{ name = "l1", sinks = ["recording"] }]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"

@@ -472,14 +472,26 @@ fn mode_ac_tables() {
 /// the reference scenario uses the starter library since prompt 17).
 #[test]
 fn examples_lint_clean() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    lint_clean("examples", 9);
+}
+
+/// So do the scenarios of `cargo xtask validate gnss` (docs/validation.md).
+#[test]
+fn gnss_validation_cases_lint_clean() {
+    lint_clean("tests/gnss-sdr/cases", 7);
+}
+
+fn lint_clean(dir: &str, at_least: usize) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(dir);
     let mut names: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .collect();
     names.sort();
-    assert!(names.len() >= 9);
+    assert!(names.len() >= at_least);
     for path in names {
         let source = std::fs::read_to_string(&path).unwrap();
         let load = iqsim_scenario::load(

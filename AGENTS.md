@@ -43,7 +43,7 @@ crates/iqsim-cli           the `sim` binary
 xtask/                     cargo xtask ci | bless | gpu-test | deps
 tests/golden/              checked-in SHA-256 golden files
 tests/tools/               iqsim-testtools: independent Mode A/C decoder and estimator, GPS receiver (no iqsim deps)
-tests/gnss-sdr/            GNSS-SDR configuration for the smoke test
+tests/gnss-sdr/            GNSS-SDR configurations and scenarios of `cargo xtask validate gnss`
 schema/                    generated JSON Schemas (checked in; `cargo xtask schema`)
 examples/                  example scenarios (must lint clean)
 docs/                      contracts.md, progress.md (summary), history/ (full per-prompt handoffs)
@@ -86,6 +86,7 @@ cargo xtask bless     # regenerate golden hashes (IQSIM_BLESS=1); extra args go 
 cargo xtask gpu-test  # CUDA tests; skipped without nvcc
 cargo xtask deps      # dependency-graph rules only
 cargo xtask validate gnss --smoke   # GNSS-SDR (podman, pinned image) receives the GPS constellation; not part of ci
+cargo xtask validate gnss           # the full campaign, about 3 h, or --case NAME (docs/validation.md)
 cargo xtask schema    # regenerate schema/scenario.schema.json (a test fails while it is stale)
 cargo run -p iqsim-cli -- --help
 sim bench --no-sinks --profile <file>   # measure this machine; then: sim dry-run --profile <file> <scenario> (contracts §34)

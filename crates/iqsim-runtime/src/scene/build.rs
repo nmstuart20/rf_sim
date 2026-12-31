@@ -78,6 +78,10 @@ pub(crate) const FIT_BATCH_NS: u64 = 100_000;
 /// half of them: six points per output sample, at least this many points apart.
 const SPARSE_SPACING: u64 = 12;
 
+/// Most offsets that [`SceneBuilder::coming_kernels`] returns: an emitter whose Doppler
+/// sweeps faster would need more kernels than anyone can build in time.
+const MAX_KERNELS_PER_STEP: usize = 64;
+
 /// Everything a window depends on: source, kernel, start, timeline (review fix: the end
 /// policy was missing), level factor, and ray kind.
 type WindowKey = (usize, ResampleKey, i64, u64, EndPolicy, u64, bool);
@@ -375,6 +379,62 @@ impl SceneBuilder<'_> {
         let mut times = BuildTimes::default();
         if let Ok(inputs) = self.begin(b, emissions, &mut times) {
             let _ = self.prepare_link(&inputs, i, &mut times);
+        }
+    }
+
+    /// The offsets, µHz, of the resampling kernels that the direct path of link `i` is
+    /// expected to need in the blocks `range`: those between the path's offsets at the
+    /// start and at the end, and one more on either side. Empty for a link without kernels
+    /// and where the path has no solution, which the blocks report.
+    pub(crate) fn coming_kernels(&self, i: usize, range: core::ops::Range<u64>) -> Vec<i64> {
+        let link = &self.links[i];
+        let model = self.model(link, None);
+        let (LinkWave::Continuous(_), Some(grid)) = (&link.wave, model.response_grid_uhz()) else {
+            return Vec::new();
+        };
+        let at = |b: u64| -> Option<i64> {
+            let n = self.blocks.block(b).ok()?.start();
+            model.response_offset_at(self.clock, n).ok()
+        };
+        // A trajectory may end with the last block.
+        let from = at(range.start);
+        let to = at(range.end).or_else(|| at(range.end - 1));
+        let (Some(from), Some(to)) = (from.or(to), to.or(from)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut offset = from.min(to) - grid;
+        while offset <= from.max(to) + grid && out.len() < MAX_KERNELS_PER_STEP {
+            out.push(offset);
+            offset += grid;
+        }
+        out
+    }
+
+    /// Builds the resampling kernel of link `i` at `offset_uhz`, if no block has yet. A
+    /// failure is left for the block to report.
+    pub(crate) fn warm_kernel(&self, i: usize, offset_uhz: i64) {
+        if let LinkWave::Continuous(c) = &self.links[i].wave {
+            let _ = self.kernel(c, offset_uhz);
+        }
+    }
+
+    /// How many resampling kernels the cache holds.
+    #[cfg(test)]
+    pub(crate) fn kernel_count(&self) -> usize {
+        self.cache.kernels.lock().unwrap().len()
+    }
+
+    /// Which links share kernels: those of one source response and chip rate.
+    pub(crate) fn kernel_family(&self, i: usize) -> Option<ResampleKey> {
+        match &self.links[i].wave {
+            LinkWave::Continuous(c) => Some(ResampleKey {
+                source: c.phi.id(),
+                target: self.response.id(),
+                offset_uhz: 0,
+                chips: c.spec.chips.map(|_| c.spec.rate),
+            }),
+            _ => None,
         }
     }
 

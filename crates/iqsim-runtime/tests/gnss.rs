@@ -366,6 +366,74 @@ fn a_moving_receiver_crosses_an_ephemeris_change() {
     }
 }
 
+/// The receiver's track and the satellites' levels over time (contracts §33.8): the
+/// antenna rather than the platform, blockage, the clock, and nothing while hidden.
+#[test]
+fn truth_follows_the_antenna_and_the_levels() {
+    let dir = Dir::new("track");
+    let text = edit(&only("\"G19\", \"G01\""), "\"100 ms\"", "\"20 ms\"");
+    let text = edit(
+        &text,
+        "schema_version = 1\nepoch",
+        "schema_version = 1\ntruth = { state_interval = \"5 ms\" }\nepoch",
+    );
+    // 10 m up, under a plate that covers the whole sky.
+    let text = edit(
+        &text,
+        "antenna = \"hemispherical\", ",
+        "antenna = \"hemispherical\", lever_arm = { z = \"-10 m\" }, ",
+    );
+    let shaded = edit(
+        &text,
+        "[[receivers]]",
+        "[platforms.airframe]\nshadow_loss = \"8 dB\"\nplates = [{ corners = [\
+         { x = \"900 m\", y = \"900 m\", z = \"-11 m\" }, { x = \"-900 m\", y = \"900 m\", z = \"-11 m\" }, \
+         { x = \"-900 m\", y = \"-900 m\", z = \"-11 m\" }, { x = \"900 m\", y = \"-900 m\", z = \"-11 m\" }] }]\n\n\
+         [[receivers]]",
+    );
+    let (_, _, open) = dir.run(&text, "open", 1);
+    let (_, _, shaded) = dir.run(&shaded, "shaded", 1);
+    assert_eq!(open["truth_schema_version"], GNSS_TRUTH_SCHEMA_VERSION);
+    let at = |v: &Value, r: usize, c: usize| v[r][c].as_f64().unwrap();
+    let stream = |t: &Value| t["gnss"]["streams"][0].clone();
+    let (open, shaded) = (stream(&open), stream(&shaded));
+    let track = &open["receiver_track"];
+    let times: Vec<i64> = track
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[0].as_i64().unwrap())
+        .collect();
+    assert_eq!(times, [0, 5_000_000_000, 10_000_000_000, 15_000_000_000]);
+    // The site is 1650 m up; the antenna is 10 m above it.
+    let p: Vec<f64> = (1..4).map(|c| at(track, 3, c)).collect();
+    let site = iqsim_geo::Geodetic::from_degrees(40.0, -105.25, 1660.0).to_ecef();
+    for (a, b) in p.iter().zip([site.x, site.y, site.z]) {
+        assert!((a - b).abs() < 1e-6, "{p:?}");
+    }
+    assert!((4..7).all(|c| at(track, 3, c) == 0.0));
+    // 0.5 ppm fast.
+    assert!((at(track, 3, 7) - 0.015 * TCXO).abs() < 1e-11, "{track}");
+
+    let link = |s: &Value, name: &str| {
+        s["satellites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["emitter"] == name)
+            .unwrap()["link_track"]
+            .clone()
+    };
+    assert_eq!(link(&open, "gps-g01"), serde_json::json!([]));
+    let (a, b) = (link(&open, "gps-g19"), link(&shaded, "gps-g19"));
+    assert_eq!(a.as_array().unwrap().len(), 4);
+    // Isoflux: -158.5 dBW at 0 dBic, through the receive antenna's gain.
+    assert!((at(&a, 0, 1) - at(&a, 0, 2) + 158.5).abs() < 0.1, "{a}");
+    assert!((at(&a, 0, 3) - 77.0).abs() < 1.0, "{a}");
+    assert_eq!((&a[0][4], &b[0][4]), (&false.into(), &true.into()));
+    assert!((at(&a, 0, 1) - at(&b, 0, 1) - 8.0).abs() < 1e-9);
+}
+
 /// Review finding: a grid cell of one to three samples has fewer than four fit nodes.
 #[test]
 fn cells_of_a_few_samples_render() {

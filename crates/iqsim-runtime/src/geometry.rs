@@ -734,6 +734,33 @@ impl PathModel<'_> {
         self.carrier_uhz as f64 * 1e-6
     }
 
+    /// The step of the grid of response offsets, µHz, or `None` for CW.
+    pub(crate) fn response_grid_uhz(&self) -> Option<i64> {
+        self.filtered
+            .map(|(_, tol)| libm::floor(tol * 0.5e6).max(1.0) as i64)
+    }
+
+    /// The offset, µHz, whose edge tables or resampling kernel serve an interval of mean
+    /// instantaneous offset `f_inst`, Hz: the nearest on the grid.
+    fn response_offset(&self, f_inst: f64) -> Result<i64, FitError> {
+        let Some(grid) = self.response_grid_uhz() else {
+            return Ok(self.offset_uhz);
+        };
+        let grid = grid as f64;
+        let doppler_uhz = (f_inst - self.offset_hz) * 1e6;
+        let steps = libm::round(doppler_uhz / grid);
+        Ok(self.offset_uhz + iqsim_core::f64_to_i64_ties_even(steps * grid)?)
+    }
+
+    /// The response offset of the direct path at channel sample `n`, µHz.
+    pub(crate) fn response_offset_at(
+        &self,
+        clock: &dyn ClockMap,
+        n: SampleIndex,
+    ) -> Result<i64, FitError> {
+        self.response_offset(self.eval(clock, n)?.f_inst)
+    }
+
     pub(crate) fn receive_instant(
         &self,
         clock: &dyn ClockMap,
@@ -1143,15 +1170,7 @@ fn fit_interval(
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), e| {
             (l.min(e.f_inst), h.max(e.f_inst))
         });
-    let offset_uhz = match model.filtered {
-        Some((_, tol)) => {
-            let grid = libm::floor(tol * 0.5e6).max(1.0);
-            let doppler_uhz = (0.5 * (f_lo + f_hi) - model.offset_hz) * 1e6;
-            let steps = libm::round(doppler_uhz / grid);
-            model.offset_uhz + iqsim_core::f64_to_i64_ties_even(steps * grid)?
-        }
-        None => model.offset_uhz,
-    };
+    let offset_uhz = model.response_offset(0.5 * (f_lo + f_hi))?;
     let key_hz = offset_uhz as f64 * 1e-6;
 
     // Residuals against the exact model. The null floor and the below-floor bound use

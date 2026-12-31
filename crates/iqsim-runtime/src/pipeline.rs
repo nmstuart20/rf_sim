@@ -23,6 +23,7 @@
 //! still take part in the horizons, so the behavior truth does not depend on which
 //! streams have sinks.
 
+mod ahead;
 mod changes;
 mod control;
 mod pool;
@@ -881,14 +882,21 @@ fn warm(renderers: &[Option<Render<'_>>], job: &Job<'_>, threads: usize) {
         })
         .flat_map(|(builder, e)| (0..builder.link_count()).map(move |l| (builder, e, l)))
         .collect();
+    in_parallel(threads, &links, |&(builder, emissions, link)| {
+        builder.warm_link(0, emissions, link);
+    });
+}
+
+/// Calls `f` for every item, on up to `threads` threads.
+fn in_parallel<T: Sync>(threads: usize, items: &[T], f: impl Fn(&T) + Sync) {
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        for _ in 0..threads.min(links.len()) {
+        for _ in 0..threads.min(items.len()) {
             scope.spawn(|| {
-                while let Some((builder, emissions, link)) =
-                    links.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                while let Some(item) =
+                    items.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                 {
-                    builder.warm_link(0, emissions, *link);
+                    f(item);
                 }
             });
         }

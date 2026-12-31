@@ -1,16 +1,19 @@
-//! `cargo xtask validate gnss --smoke`: does a real GNSS receiver accept the simulated
-//! GPS constellation (contracts §33.9)?
+//! `cargo xtask validate gnss`: GNSS-SDR as an external check of the simulated GPS
+//! constellation (contracts §33.9). [`campaign`] scores its measurements against truth
+//! (docs/validation.md). `--smoke` asks only whether it accepts the signal.
 //!
-//! Renders [`DURATION`] of `examples/gnss_static.toml`, gives the recording to GNSS-SDR
+//! The smoke test renders [`DURATION`] of `examples/gnss_static.toml`, gives the recording to GNSS-SDR
 //! and requires that it acquires and tracks every satellite the truth record calls
 //! visible and decodes each one's ephemeris. GNSS-SDR is GPL-3.0 software. It runs as a
 //! separate program in a container without network access and is never vendored, linked
 //! or copied. The task is not part of `ci`, and skips when the image is not installed.
 
+mod campaign;
+
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command};
 
 use crate::package::{err, podman_has_image, podman_ok};
 use crate::{TaskResult, cargo, header, run, workspace_root};
@@ -54,10 +57,125 @@ fn visible(truth: &serde_json::Value, seconds: i64) -> Option<BTreeSet<u8>> {
         .collect()
 }
 
+/// A `podman run` of the pinned image without network access.
+fn podman_run(dir: &Path) -> Command {
+    let mut c = Command::new("podman");
+    c.args([
+        "run",
+        "--rm",
+        "--network=none",
+        "--security-opt=label=disable",
+    ])
+    .arg(format!("--volume={}:/work", dir.display()))
+    .arg("--workdir=/work");
+    c
+}
+
+/// GNSS-SDR running in the background on `<dir>/gnss-sdr.conf`, with its console output
+/// in `<dir>/stdout.txt` and its log in `<dir>/log`.
+struct Container {
+    name: String,
+    child: Child,
+}
+
+impl Container {
+    fn start(dir: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let name = format!(
+            "iqsim-validate-{}-{}",
+            std::process::id(),
+            dir.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let out = File::create(dir.join("stdout.txt"))?;
+        let child = podman_run(dir)
+            .args(["--name", &name, IMAGE, "gnss-sdr"])
+            .args(["--config_file=gnss-sdr.conf", "--keyboard=false"])
+            .arg("--log_dir=/work/log")
+            .stdout(out.try_clone()?)
+            .stderr(out)
+            .spawn()?;
+        Ok(Self { name, child })
+    }
+
+    /// Waits for the end of the recording.
+    fn wait(&mut self) -> TaskResult {
+        let status = self.child.wait()?;
+        if !status.success() {
+            return Err(err(format!("gnss-sdr failed: {status} ({})", self.name)));
+        }
+        Ok(())
+    }
+
+    /// Asks a live receiver to finish, so that it writes its files.
+    fn stop(&mut self) -> TaskResult {
+        if self.child.try_wait()?.is_some() {
+            return Err(err("gnss-sdr ended before the live run did"));
+        }
+        let o = Command::new("podman")
+            .args(["kill", "--signal=INT", &self.name])
+            .output()?;
+        if !o.status.success() {
+            return Err(err(format!(
+                "podman kill failed: {}",
+                String::from_utf8_lossy(&o.stderr)
+            )));
+        }
+        for _ in 0..120 {
+            if self.child.try_wait()?.is_some() {
+                return self.wait();
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        Err(err("gnss-sdr did not stop within two minutes"))
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        // Nothing keeps running after a failure.
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = Command::new("podman")
+                .args(["rm", "--force", &self.name])
+                .output();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+const USAGE: &str = "usage: cargo xtask validate gnss [--smoke | [--case NAME]... [--keep]]";
+
 /// The `validate` subcommand.
 pub fn validate(args: &[std::ffi::OsString]) -> TaskResult {
-    if args != ["gnss", "--smoke"] {
-        return Err(err("usage: cargo xtask validate gnss --smoke"));
+    let args: Option<Vec<&str>> = args.iter().map(|a| a.to_str()).collect();
+    let args = args.unwrap_or_default();
+    let (mut smoke_only, mut keep, mut cases) = (false, false, BTreeSet::new());
+    let Some((&"gnss", mut rest)) = args.split_first() else {
+        return Err(err(USAGE));
+    };
+    loop {
+        rest = match rest {
+            [] => break,
+            ["--smoke", r @ ..] => {
+                smoke_only = true;
+                r
+            }
+            ["--keep", r @ ..] => {
+                keep = true;
+                r
+            }
+            ["--case", name, r @ ..] if campaign::CASES.contains(name) => {
+                cases.insert((*name).to_owned());
+                r
+            }
+            _ => {
+                return Err(err(format!(
+                    "{USAGE}\ncases: {}",
+                    campaign::CASES.join(", ")
+                )));
+            }
+        };
+    }
+    if smoke_only && (keep || !cases.is_empty()) {
+        return Err(err(USAGE));
     }
     if !podman_ok() || !podman_has_image(IMAGE) {
         println!(
@@ -66,8 +184,17 @@ pub fn validate(args: &[std::ffi::OsString]) -> TaskResult {
         );
         return Ok(());
     }
+    if smoke_only {
+        smoke()
+    } else {
+        campaign::campaign(&cases, keep)
+    }
+}
+
+/// `--smoke`.
+fn smoke() -> TaskResult {
     let root = workspace_root();
-    let work = root.join("target/validate-gnss");
+    let work = root.join("target/validate-gnss/smoke");
     if work.exists() {
         fs::remove_dir_all(&work)?;
     }
@@ -75,9 +202,9 @@ pub fn validate(args: &[std::ffi::OsString]) -> TaskResult {
     let example = fs::read_to_string(root.join("examples/gnss_static.toml"))?;
     let scenario = example
         .replace("\"100 ms\"", &format!("\"{DURATION}\""))
-        .replace("\"../library\"", "\"../../library\"")
-        .replace("\"gnss/", "\"../../examples/gnss/");
-    if !scenario.contains(DURATION) || !scenario.contains("../../examples/gnss/") {
+        .replace("\"../library\"", "\"../../../library\"")
+        .replace("\"gnss/", "\"../../../examples/gnss/");
+    if !scenario.contains(DURATION) || !scenario.contains("../../../examples/gnss/") {
         return Err(err(
             "examples/gnss_static.toml no longer has the expected fields",
         ));
@@ -102,15 +229,8 @@ pub fn validate(args: &[std::ffi::OsString]) -> TaskResult {
 
     header("GNSS-SDR")?;
     let podman = |args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
-        let o = Command::new("podman")
-            .args([
-                "run",
-                "--rm",
-                "--network=none",
-                "--security-opt=label=disable",
-            ])
-            .arg(format!("--volume={}:/work", recording.display()))
-            .args(["--workdir=/work", IMAGE, "gnss-sdr"])
+        let o = podman_run(&recording)
+            .args([IMAGE, "gnss-sdr"])
             .args(args)
             .output()?;
         let log = String::from_utf8_lossy(&o.stdout).into_owned();

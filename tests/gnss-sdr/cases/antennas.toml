@@ -1,0 +1,69 @@
+# Case 5 of `cargo xtask validate gnss` (docs/validation.md): patch antennas on top of and
+# under an aircraft that turns. The top antenna sits 10 m from the origin, in front of a
+# plate that shades the satellites behind it by 8 dB, little enough to keep them in lock.
+schema_version = 1
+epoch = 2024-06-28T12:25:37Z
+seed = 37
+run_mode = "offline"
+
+[metadata]
+name = "gnss-antennas"
+description = "Two GPS receivers on an aircraft, with patch antennas on top and underneath."
+
+[render]
+duration = "300 s"
+block = "1 ms"
+
+[library]
+paths = ["../../../library"]
+
+[gnss]
+navigation = { path = "../../../examples/gnss/brdc1800_24n_subset.24n" }
+
+[[antennas]]
+name = "hemispherical"
+kind = "patch"
+exponent = 0.5
+polarization = "rhcp"
+
+[[platforms]]
+name = "aircraft"
+position = { lat = 40.0, lon = -105.25, alt = "4000 m HAE" }
+mounts = [
+  { name = "top", antenna = "hemispherical", lever_arm = { x = "9.75 m", z = "-2.2 m" }, orientation = { roll = "180 deg" } },
+  { name = "belly", antenna = "hemispherical", lever_arm = { z = "2.2 m" } },
+]
+
+[platforms.airframe]
+fuselage = { radius = "2 m", front = { x = "18 m" }, back = { x = "-20 m" } }
+plates = [{ corners = [{ x = "5 m", y = "-3 m", z = "-1.9 m" }, { x = "5 m", y = "3 m", z = "-1.9 m" }, { x = "5 m", y = "3 m", z = "-6 m" }, { x = "5 m", y = "-3 m", z = "-6 m" }] }]
+shadow_loss = "8 dB"
+
+[platforms.trajectory]
+kind = "maneuvers"
+heading = "90 deg"
+speed = "150 m/s"
+maneuvers = [
+  { kind = "straight", duration = "60 s" },
+  { kind = "turn", bank = "30 deg", direction = "right", by = "360 deg" },
+  { kind = "straight", duration = "10 s" },
+  { kind = "turn", bank = "60 deg", direction = "left", by = "180 deg" },
+]
+
+[[receivers]]
+name = "top"
+platform = "aircraft"
+mount = "top"
+profile = "gnss_l1"
+channels = [{ name = "l1", sinks = ["recording"] }]
+
+[[receivers]]
+name = "belly"
+platform = "aircraft"
+mount = "belly"
+profile = "gnss_l1"
+channels = [{ name = "l1", sinks = ["recording"] }]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"

@@ -1,0 +1,42 @@
+# Case 4 of `cargo xtask validate gnss` (docs/validation.md): a receiver clock 2 ppm fast that gains 1 ppm in 10 minutes.
+schema_version = 1
+epoch = 2024-06-28T12:25:37Z
+seed = 32
+run_mode = "offline"
+
+[metadata]
+name = "gnss-clock"
+description = "Static receiver whose oscillator is 2 ppm fast and ages by 1 ppm in 10 minutes."
+
+[render]
+duration = "600 s"
+block = "1 ms"
+
+[library]
+paths = ["../../../library"]
+
+[gnss]
+navigation = { path = "../../../examples/gnss/brdc1800_24n_subset.24n" }
+
+[[antennas]]
+name = "hemispherical"
+kind = "patch"
+exponent = 0.5
+polarization = "rhcp"
+
+[[platforms]]
+name = "site"
+position = { lat = "40.0° N", lon = "105.25° W", alt = "1650 m HAE" }
+mounts = [{ name = "roof", antenna = "hemispherical", orientation = { roll = "180 deg" } }]
+
+[[receivers]]
+name = "rx"
+platform = "site"
+mount = "roof"
+profile = "gnss_l1"
+clock = { frequency_error_ppm = 2.0, aging_ppb_per_day = 144000.0, random_walk_per_sqrt_s = 1e-10 }
+channels = [{ name = "l1", sinks = ["recording"] }]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"

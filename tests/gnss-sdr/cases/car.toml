@@ -1,0 +1,50 @@
+# Case 3 of `cargo xtask validate gnss` (docs/validation.md): a car route with sharp corners.
+schema_version = 1
+epoch = 2024-06-28T12:25:37Z
+seed = 35
+run_mode = "offline"
+
+[metadata]
+name = "gnss-car"
+description = "A car on a route with sharp corners, with an isotropic antenna."
+
+[render]
+duration = "300 s"
+block = "1 ms"
+
+[library]
+paths = ["../../../library"]
+
+[gnss]
+navigation = { path = "../../../examples/gnss/brdc1800_24n_subset.24n" }
+satellites = ["G03", "G06", "G11", "G12", "G14", "G17", "G19", "G22", "G24"]
+
+[[platforms]]
+name = "car"
+position = { lat = 40.0, lon = -105.25, alt = "2 m AGL" }
+mounts = [{ name = "roof", antenna = "isotropic", lever_arm = { x = "-0.5 m", z = "-1.5 m" } }]
+
+[platforms.trajectory]
+kind = "ground"
+heading = "90 deg"
+speed = "13 m/s"
+waypoints = [
+  { lat = 40.0000, lon = -105.2410, alt = "2 m AGL" },
+  { lat = 40.0060, lon = -105.2400, alt = "2 m AGL", speed = "20 m/s" },
+  { lat = 40.0066, lon = -105.2480, alt = "2 m AGL", speed = "8 m/s" },
+  { lat = 40.0040, lon = -105.2490, alt = "2 m AGL", speed = "15 m/s" },
+  { lat = 40.0036, lon = -105.2580, alt = "2 m AGL" },
+  { lat = 39.9940, lon = -105.2585, alt = "2 m AGL", speed = "25 m/s" },
+  { lat = 39.9936, lon = -105.2400, alt = "2 m AGL" },
+]
+
+[[receivers]]
+name = "rx"
+platform = "car"
+mount = "roof"
+profile = "gnss_l1"
+channels = [{ name = "l1", sinks = ["recording"] }]
+
+[[sinks]]
+name = "recording"
+kind = "sigmf"
