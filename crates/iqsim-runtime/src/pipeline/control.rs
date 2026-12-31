@@ -6,7 +6,7 @@ use iqsim_contracts::{
     EventLogRecord,
     control::{
         Ack, Action, Command, CommandHandler, ControlService, Envelope, Message, Parameter,
-        Snapshot, StatusProvider,
+        PlatformPosition, Snapshot, StatusProvider,
     },
 };
 use iqsim_core::TruthTime;
@@ -519,6 +519,46 @@ impl StatusProvider for Scheduler<'_> {
     fn snapshot(&self, publish: bool) -> Snapshot {
         self.actor.lock().unwrap().snapshot(publish)
     }
+
+    fn platforms(&self) -> BTreeMap<String, PlatformPosition> {
+        // Evaluated outside the lock, which block reservations need.
+        let (trajectories, plan, delivered) = {
+            let actor = self.actor.lock().unwrap();
+            let changed = actor.changes.as_ref().map(|c| &c.trajectories);
+            (
+                changed.unwrap_or(&actor.plan.resolved.trajectories).clone(),
+                actor.plan,
+                actor.progress.lock().unwrap().delivered,
+            )
+        };
+        let r = &plan.resolved;
+        let t = TruthTime::from_ps((delivered as i64).saturating_mul(r.block_ps));
+        let satellite = |name: &str| {
+            r.gnss
+                .as_ref()
+                .is_some_and(|g| g.satellites.iter().any(|s| s.name == name))
+        };
+        trajectories
+            .0
+            .iter()
+            .filter(|(name, _)| !satellite(name))
+            // A platform that does not exist yet, or no longer, is left out.
+            .filter_map(|(name, trajectory)| Some((name.clone(), position(&**trajectory, t)?)))
+            .collect()
+    }
+}
+
+fn position(trajectory: &dyn iqsim_geo::Trajectory, t: TruthTime) -> Option<PlatformPosition> {
+    let state = trajectory.state_at(t).ok()?;
+    let at = state.position.to_geodetic().ok()?;
+    let v = iqsim_geo::LocalNed::new(at).vector_to_ned(state.velocity);
+    let course = libm::atan2(v.y, v.x).to_degrees();
+    Some(PlatformPosition {
+        lat: at.lat_deg(),
+        lon: at.lon_deg(),
+        alt_m: at.h_m,
+        course_deg: (libm::hypot(v.x, v.y) >= 0.1).then_some((course + 360.0) % 360.0),
+    })
 }
 /// Requests admitted under one lock hold stop being added once the hold has
 /// lasted this long. The rest wait for the next hold, after the duty-cap gap.

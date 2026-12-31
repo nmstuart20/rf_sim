@@ -31,7 +31,47 @@ For hillshade, supply a local DTED directory at launch. **Terrain** centers the 
 sim serve --terrain /data/dted --library ~/iqsim/library --out ~/iqsim/editor
 ```
 
-`--library` is repeatable and follows the search order of `sim new`. Drafts persist in the browser for the same address. **New** and **Mode A/C** replace that draft. Keep saved revisions for replay. The editor uses the starter SigMF sink and accepts one active run. See [browser control](transport.md#browser-control) for the local API.
+`--library` is repeatable and follows the search order of `sim new`. Drafts persist in the browser for the same address. **New** and **Mode A/C** replace that draft. Keep saved revisions for replay. The editor records to SigMF unless you choose [live IQ](#live-positions-on-the-map), and accepts one active run. See [browser control](transport.md#browser-control) for the local API.
+
+### Live positions on the map
+
+Another program can receive the run's IQ while it plays, and send back the positions it computes. The map then draws them as tracks over the scenario. Three options turn the parts on:
+
+| Option | Effect |
+| --- | --- |
+| `--live-iq tcp://127.0.0.1:5600` | Adds **IQ output**: **Recording**, **Live**, or **Live and recording**. Live channels are raw ZMQ PUB streams of 16-bit I and Q ([preview](transport.md#preview-zmq_preview)). The first channel uses the given port, and each further one the next port. Live output needs real-time pacing. The choice turns that on, with a buffer of 2 s. |
+| `--positions 127.0.0.1:1234` | Listens for [position reports](transport.md#position-reports) over UDP. |
+| `--navigation FILE` | Adds the **GPS** starter and the **GPS satellites** setting, with orbits from a RINEX navigation file. Turning them on moves the epoch to a time that the file covers. Also adds the **Atmosphere** setting below. |
+
+With GNSS-SDR on the same machine:
+
+```sh
+cd /usr/share/iqsim/examples/gnss
+sim-cuda serve --out ~/iqsim/editor --navigation brdc1800_24n_subset.24n \
+  --live-iq tcp://127.0.0.1:5600 --positions 127.0.0.1:1234
+# in another terminal, in a directory you can write to
+gnss-sdr --config_file=/usr/share/iqsim/examples/gnss/gnss-sdr-live.conf
+```
+
+Choose **GPS**, then **Start run**. GNSS-SDR needs 30 to 40 s of signal for its first fix, so its track begins some way along the flight. **Operator telemetry** lists each track with its latest position and counts rejected reports. **Fit all** includes the tracks.
+
+- **White arrows** are the simulated platforms that move, at the simulated time of the last delivered block, with their true path dashed. They appear in every run, also without `--positions`. A fix trails the arrow by the time the receiver needs, about half a second with GNSS-SDR.
+- **The band around a track** is the receiver's own 95 % error ellipse, drawn at each fix, with the latest one outlined. It is often only a few meters wide, so press a track in the list to zoom in and follow it. Panning or **Fit all** ends that. It shows what the receiver expects of itself, not the true error: compare the track with the dashed line for that. With **Atmosphere** at **none**, GNSS-SDR's ellipse is much larger than its real error, because it allows for delays that the signal does not have.
+
+**Atmosphere** in **Run settings** delays the GPS signal as real air does. The receiver has to be told, so start GNSS-SDR with the configuration that matches:
+
+| Atmosphere | Signal | GNSS-SDR configuration |
+| --- | --- | --- |
+| **none** | no delay | `gnss-sdr-live.conf` |
+| **as broadcast** | Saastamoinen troposphere, and the ionosphere that the satellites broadcast. The receiver can correct almost all of it. | `gnss-sdr-live-corrected.conf` |
+| **50 % stronger than broadcast** | the same with a stronger daytime ionosphere. The correction falls short, which shows mostly as a height error. | `gnss-sdr-live-corrected.conf` |
+
+The **GPS** starter flies where it is 14:00 local time, when the ionosphere is strongest. At night the broadcast model is a constant, and the last two choices are the same. The starter's epoch also lets the receiver get the ionosphere data within its first half minute. At another epoch it can take up to 12.5 minutes, and until then GNSS-SDR cannot correct with it.
+
+- Start GNSS-SDR anew for every run, because each run starts its signal and its time again. If it runs in a container, use the host's network (`podman run --network=host`).
+- For another epoch, set `GNSS-SDR.observation_date` in the configuration to its date.
+- Starting a run clears the tracks. They live in the server, up to 50,000 fixes, so reloading the page keeps them. They are not saved with the run.
+- GNSS-SDR needs about three processor cores next to the simulator. An underrun ends the run. If that happens, raise **Buffer** in **Run settings** (operator commands take effect that much later) or **GPS elevation mask** (fewer satellites), use a GPU, or run GNSS-SDR on another machine. For that, give `--live-iq` and `--positions` an address that it can reach, on a trusted network.
 
 ### Antennas and mounts
 

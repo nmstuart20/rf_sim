@@ -62,14 +62,182 @@ function role(p) {
 }
 const symbols = {rx:'◎', ssr:'◆', air:'✈', site:'●'};
 const colors = {rx:'#65efbc', ssr:'#ffbc6e', air:'#74cfff', site:'#b5cddc'};
+// Positions that a receiver reports to the server, by track. Display only.
+const tracks = new Map();
+const trackColors = ['#ff8fd0','#ffe066','#c9a7ff','#ff9f80'];
+let nextFix = 0;
+async function pollFixes() {
+  try {
+    const page = await api('/api/positions/'+nextFix);
+    let changed = page.fixes.length > 0;
+    // Fixes before `first` are gone: a new run began, or the server's list is full.
+    for (const [name,track] of tracks) {
+      const keep = page.from < nextFix ? track.fixes.length : track.fixes.findIndex(f => f.n >= page.first);
+      if (keep !== 0) { track.fixes.splice(0, keep < 0 ? track.fixes.length : keep); changed = true; }
+      if (!track.fixes.length) tracks.delete(name);
+    }
+    page.fixes.forEach((fix,i) => {
+      if (!tracks.has(fix.track)) {
+        const used = [...tracks.values()].map(t => t.color);
+        const color = trackColors.find(c => !used.includes(c)) ?? trackColors[tracks.size % trackColors.length];
+        tracks.set(fix.track,{color,fixes:[]});
+      }
+      tracks.get(fix.track).fixes.push({...fix,n:page.from+i});
+    });
+    nextFix = page.next;
+    const followed = tracks.get(follow)?.fixes.at(-1);
+    if (changed && followed) { [lat,lon]=[followed.lat,followed.lon]; view(); }
+    else if (changed) draw();
+    showFixes(page);
+  } catch(e) { $('fixes').textContent = 'Positions: '+e.message }
+  setTimeout(pollFixes,500);
+}
+// 95 % of two-dimensional normal errors lie within this many standard deviations.
+const CONFIDENCE = Math.sqrt(-2*Math.log(.05));
+const METERS_PER_DEGREE = 111320;
+// The track that the map keeps in the middle, until the user pans or fits.
+let follow;
+function followTrack(name) {
+  const f=tracks.get(name)?.fixes.at(-1);
+  if (!f) return;
+  follow=name;
+  // Show the ellipse at a readable size.
+  if (f.ellipse) scale=70/(f.ellipse.major_m*CONFIDENCE)*METERS_PER_DEGREE;
+  [lat,lon]=[f.lat,f.lon];
+  view();
+}
+function showFixes({rejected,error}) {
+  const box=$('fixes');
+  box.replaceChildren();
+  if (!tracks.size) el(box,'span','Listening for positions on UDP '+config.positions);
+  for (const [name,{color,fixes}] of tracks) {
+    const f=fixes.at(-1), line=el(box,'div');
+    el(line,'i').style.background=color;
+    line.title='Follow this track on the map';
+    // Not onclick: the list is redrawn twice a second, also between press and release.
+    line.onpointerdown=()=>followTrack(name);
+    const size=f.ellipse && [f.ellipse.major_m,f.ellipse.minor_m].map(m=>(2*m*CONFIDENCE).toFixed(1)).join(' × ')+' m';
+    line.append([name,f.lat.toFixed(6)+'°, '+f.lon.toFixed(6)+'°',
+      f.alt_m==null?null:f.alt_m.toFixed(1)+' m HAE',size&&'95 % ellipse '+size,f.time,fixes.length+' fixes'].filter(Boolean).join(' · '));
+  }
+  if (rejected) el(box,'div',rejected+' reports rejected · '+error);
+}
+function addEllipse(path,{lat,lon,ellipse}) {
+  const [x,y]=xy({lat,lon}), unit=scale/METERS_PER_DEGREE*CONFIDENCE;
+  const part=new Path2D();
+  part.ellipse(x,y,ellipse.major_m*unit,ellipse.minor_m*unit,(ellipse.azimuth_deg-90)*Math.PI/180,0,2*Math.PI);
+  path.addPath(part);
+}
+// The band that the 95 % ellipses sweep along the track, and the latest one outlined.
+function drawEllipses(color,fixes) {
+  const unit=scale/METERS_PER_DEGREE*CONFIDENCE, band=new Path2D();
+  let last;
+  for (const f of fixes) {
+    const radius=f.ellipse?.major_m*unit;
+    if (!(radius>=2)) continue;
+    const [x,y]=xy(f);
+    if (x<-radius||y<-radius||x>w+radius||y>h+radius) continue;
+    // Close enough together to look continuous, also across the narrow axis.
+    if (last && Math.hypot(x-last[0],y-last[1])<Math.max(1,f.ellipse.minor_m*unit/3)) continue;
+    addEllipse(band,f);
+    last=[x,y];
+  }
+  ctx.globalAlpha=.22;
+  ctx.fillStyle=color;
+  ctx.fill(band);
+  ctx.globalAlpha=1;
+  const f=fixes.at(-1);
+  if (!f.ellipse) return;
+  const outline=new Path2D();
+  addEllipse(outline,f);
+  ctx.strokeStyle=color;
+  ctx.lineWidth=1.5;
+  ctx.stroke(outline);
+}
+// Where the run's platforms are at the last delivered block, with the way they came.
+const flown = new Map();
+function movePlatforms(run) {
+  for (const [name,p] of Object.entries(run.platforms??{})) {
+    if (p.course_deg==null && !flown.has(name)) continue;
+    if (!flown.has(name)) flown.set(name,[]);
+    const path=flown.get(name), last=path.at(-1);
+    if (last?.lat!==p.lat || last?.lon!==p.lon) path.push(p);
+  }
+  if (flown.size) draw();
+}
+function drawPlatforms() {
+  for (const [name,path] of flown) {
+    ctx.strokeStyle='#ffffff';
+    ctx.lineWidth=1.5;
+    ctx.setLineDash([5,4]);
+    ctx.beginPath();
+    let last;
+    for (const p of path) {
+      const q=xy(p);
+      if (last && Math.abs(q[0]-last[0])<180*scale*aspect()) ctx.lineTo(...q);
+      else ctx.moveTo(...q);
+      last=q;
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.save();
+    ctx.translate(...last);
+    ctx.save();
+    ctx.rotate((path.at(-1).course_deg??0)*Math.PI/180);
+    ctx.beginPath();
+    for (const q of [[0,-11],[7,8],[0,4],[-7,8]]) ctx.lineTo(...q);
+    ctx.closePath();
+    ctx.fillStyle='#ffffff';
+    ctx.fill();
+    ctx.strokeStyle='#092032';
+    ctx.stroke();
+    ctx.restore();
+    ctx.font='bold 13px monospace';
+    ctx.lineWidth=4;
+    ctx.strokeStyle='#092032';
+    ctx.strokeText(name,14,24);
+    ctx.fillStyle='#ffffff';
+    ctx.fillText(name,14,24);
+    ctx.restore();
+  }
+}
+function drawTracks() {
+  for (const [name,{color,fixes}] of tracks) {
+    drawEllipses(color,fixes);
+    ctx.strokeStyle=color;
+    ctx.lineWidth=2;
+    ctx.beginPath();
+    let last;
+    for (const f of fixes) {
+      const p=xy(f);
+      // Lift the pen where the track leaves one side of the map for the other.
+      if (last && Math.abs(p[0]-last[0])<180*scale*aspect()) ctx.lineTo(...p);
+      else ctx.moveTo(...p);
+      last=p;
+    }
+    ctx.stroke();
+    const [x,y]=last;
+    ctx.beginPath();
+    ctx.arc(x,y,5,0,2*Math.PI);
+    ctx.fillStyle=color;
+    ctx.fill();
+    ctx.font='bold 13px monospace';
+    ctx.strokeStyle='#092032';
+    ctx.lineWidth=4;
+    ctx.strokeText(name,x+10,y-8);
+    ctx.fillText(name,x+10,y-8);
+  }
+}
 function fit() {
-  const pts = draft.platforms.flatMap(positions);
+  follow = null;
+  const pts = [...draft.platforms.flatMap(positions),...[...flown.values()].flat(),...[...tracks.values()].flatMap(t => t.fixes)];
   if (pts.length) {
-    const xs = pts.map(p => wrap(p.lon-pts[0].lon)), ys = pts.map(p => p.lat);
-    lat = (Math.min(...ys)+Math.max(...ys))/2;
-    lon = wrap(pts[0].lon+(Math.min(...xs)+Math.max(...xs))/2);
-    scale = Math.min((w-150)/aspect()/Math.max(.1,Math.max(...xs)-Math.min(...xs)),
-      (h-140)/Math.max(.1,Math.max(...ys)-Math.min(...ys)));
+    // Not Math.min(...list): a long track has more points than a call has arguments.
+    const range = list => list.reduce(([a,b],v) => [Math.min(a,v),Math.max(b,v)],[Infinity,-Infinity]);
+    const [x0,x1] = range(pts.map(p => wrap(p.lon-pts[0].lon))), [y0,y1] = range(pts.map(p => p.lat));
+    lat = (y0+y1)/2;
+    lon = wrap(pts[0].lon+(x0+x1)/2);
+    scale = Math.min((w-150)/aspect()/Math.max(.1,x1-x0),(h-140)/Math.max(.1,y1-y0));
   } else {
     [lat, lon] = config.terrain ?? [52,0];
     scale = h;
@@ -164,6 +332,8 @@ function draw() {
     ctx.fillStyle='#f4fbff';
     ctx.fillText(p.name,x+21,y+5);
   }
+  drawTracks();
+  drawPlatforms();
 }
 function tool(next) {
   mode=next;
@@ -173,7 +343,7 @@ function tool(next) {
     route:'Click to add waypoints · Esc finishes',select:'Drag to pan or move a point · Scroll to zoom'}[mode];
 }
 $('fit').onclick=fit;
-$('terrain').onclick=() => { [lat,lon]=config.terrain; scale=h; view(); };
+$('terrain').onclick=() => { follow=null; [lat,lon]=config.terrain; scale=h; view(); };
 $('plus').onclick=() => {scale*=1.5; view()};
 $('minus').onclick=() => {scale/=1.5; view()};
 $('add').onclick=() => tool(mode==='place'?'select':'place');
@@ -205,6 +375,7 @@ canvas.onpointerdown=e => {
       }
     }
   }
+  follow=null;
   drag={lat,lon,x,y};
 };
 canvas.onpointermove=e => {
@@ -271,7 +442,35 @@ function settings() {
   const line=row(box);
   field(line,'Duration',draft.render,'duration');
   field(line,'Block',draft.render,'block');
-  field(box,'Pacing',draft,'run_mode',{items:choices('RunMode')});
+  field(box,'Buffer (delays commands)',draft.render,'latency_budget',{optional:true});
+  field(box,'Pacing',draft,'run_mode',{items:choices('RunMode'),set:value=>{
+    draft.run_mode=value;
+    if (value!=='realtime') setOutput('record');
+  }});
+  if (config.gps || draft.gnss) {
+    // The server adds the navigation file, whose data hold for a few hours only.
+    field(box,'GPS satellites',{on:draft.gnss?'on':'off'},'on',{items:['off','on'],set:value=>{
+      if (value==='off') { delete draft.gnss; delete draft.atmosphere; }
+      else {
+        draft.gnss=structuredClone(config.gps?.gnss ?? {});
+        draft.epoch=config.gps?.epoch ?? draft.epoch;
+      }
+      settings();
+    }});
+    if (draft.gnss) {
+      field(box,'GPS elevation mask',draft.gnss,'elevation_mask',{optional:true});
+      const airs=config.atmospheres??{}, now=JSON.stringify(draft.atmosphere);
+      const name=now===undefined?'none':Object.keys(airs).find(k=>JSON.stringify(airs[k])===now)??'custom';
+      field(box,'Atmosphere',{name},'name',{items:['none',...Object.keys(airs),...(name==='custom'?[name]:[])],set:value=>{
+        if (value==='none') delete draft.atmosphere;
+        else if (airs[value]) draft.atmosphere=structuredClone(airs[value]);
+        settings();
+      }});
+      el(box,'p',draft.atmosphere
+        ?'The receiver should correct for the atmosphere. For GNSS-SDR use gnss-sdr-live-corrected.conf.'
+        :'The signal has no atmospheric delay, so the receiver must not correct for one. For GNSS-SDR use gnss-sdr-live.conf.');
+    }
+  }
 }
 function locationFields(parent,pos) {
   const line=row(parent);
@@ -398,7 +597,7 @@ function equipment(box,p) {
   });
   if (rx) {
     field(box,'Receiver name',rx,'name');
-    el(box,'p',rx.channels.map(c=>c.name).join(' + ')+' · SigMF');
+    el(box,'p',rx.channels.map(c=>c.name).join(' + '));
   }
   const open=button(box,'Antennas & mounts',()=>{
     editMounts(p,lib,attached(p,'emitters'),attached(p,'receivers'),defs.Ident.pattern,update);
@@ -437,11 +636,12 @@ function update() {
     locationFields(box,p.position);
     motion(box,p);
     equipment(box,p);
-  } else el(box,'p','Choose Place, then click the map. Add a receiver profile to record IQ.');
+  } else el(box,'p','Choose Place, then click the map. Add a receiver profile to produce IQ.');
   changed();
 }
 function load(value) {
   draft=structuredClone(value);
+  flown.clear();
   selected=draft.platforms[0];
   tool('select');
   settings();
@@ -449,14 +649,33 @@ function load(value) {
   fit();
 }
 $('reference').onclick=()=>load(config.reference);
+$('gps').onclick=()=>{
+  load(config.gps);
+  if (config.live) setOutput('live');
+};
+// Live samples follow the wall clock.
+function setOutput(value) {
+  $('output').value=value;
+  try { localStorage.setItem('iqsim.output.v1',value); } catch { /* the choice lasts for this page */ }
+  if (value!=='record' && (draft.run_mode!=='realtime' || !draft.render.latency_budget)) {
+    draft.run_mode='realtime';
+    // The receiver and this page often share the machine with the run.
+    draft.render.latency_budget??='2 s';
+    settings();
+    changed();
+  }
+}
+$('output').onchange=()=>setOutput($('output').value);
 $('new').onclick=()=>load({...config.reference,metadata:{name:'untitled'},platforms:[],emitters:[],receivers:[]});
 
 // Only v1 commands reach the scheduler. Reloads recover the original session and ack.
 const session = sessionStorage.iqsimSession ??= crypto.randomUUID();
-let active, socket, sequence=0, busy=false;
+let active, socket, sequence=0, latest, busy=false;
 const envelope=(msg_type,payload)=>({schema_version:1,client_session_id:session,
   id:crypto.randomUUID(),msg_type,payload});
+const showSnapshot=s=>{ if ($('snapshot').open) $('json').textContent=JSON.stringify(s,null,2) };
 function metrics(s) {
+  $('snapshot').ontoggle=()=>showSnapshot(s);
   const box=$('metrics');
   box.replaceChildren();
   for (const [title,value] of [
@@ -469,7 +688,7 @@ function metrics(s) {
   if (!s) return;
   $('state').textContent=s.state==='finished' && !active.done ? 'Finalizing' : s.state;
   $('snapshot').hidden=false;
-  $('json').textContent=JSON.stringify(s,null,2);
+  showSnapshot(s);
   const names=Object.keys(s.entities);
   const target=$('target'), previous=target.value;
   if (JSON.stringify([...target.options].map(o=>o.value))!==JSON.stringify(names)) {
@@ -520,7 +739,13 @@ function connect(run) {
     if (msg_type!=='telemetry'||payload.sequence<=sequence) return;
     if (sequence && payload.sequence>sequence+1) sync(run).catch(()=>{});
     sequence=payload.sequence;
-    metrics(payload);
+    // Snapshots come 40 times a second. Showing each would take processor time from the
+    // run, which often shares the machine.
+    if (!latest) setTimeout(()=>{
+      if (active===run && latest.sequence>=sequence) metrics(latest);
+      latest=null;
+    },250);
+    latest=payload;
   };
   ws.onclose=()=>setTimeout(()=>{
     if (active===run && !run.done && socket===ws) connect(run);
@@ -532,6 +757,8 @@ function buttons() {
 }
 async function watch(run,start) {
   active=run;
+  flown.clear();
+  movePlatforms(run);
   socket?.close();
   sequence=0;
   metrics(null);
@@ -541,6 +768,7 @@ async function watch(run,start) {
   $('path').textContent=run.id;
   $('backend').value=run.renderer;
   $('renderInfo').textContent='Selected backend · '+$('backend').selectedOptions[0].textContent;
+  $('liveInfo').textContent=(run.live??[]).map(l=>l.stream+' · live IQ on '+l.endpoint+' (ZMQ SUB, int16 I/Q)').join(' · ');
   $('commands').hidden=run.done;
   $('enable').disabled=$('disable').disabled=$('stop').disabled=true;
   $('resume').hidden=true;
@@ -556,6 +784,7 @@ async function watch(run,start) {
         run.done=true;run.error='Run replaced. Reload to follow the new run.';break;
       }
       Object.assign(run,current);
+      movePlatforms(run);
     } catch(e) { $('path').textContent='Reconnecting… '+e.message }
   }
   if (active!==run) return;
@@ -576,11 +805,13 @@ async function edit(action) {
   buttons();
   if (!active||active.done) $('state').textContent='Checking';
   try {
-    const payload=action==='save'?draft:{...draft,backend:$('backend').value};
+    const payload={...draft};
+    if (config.live) payload.output=$('output').value;
+    if (action!=='save') payload.backend=$('backend').value;
     const data=await api('/api/edit/'+action,post(payload));
     $('toml').textContent=data.toml;
     if (action==='prepare') {
-      watch({id:data.id,renderer:data.renderer,done:false},true).catch(e=>report(e.message));
+      watch({id:data.id,renderer:data.renderer,live:data.live,done:false},true).catch(e=>report(e.message));
       if (data.estimate) {
         $('report').textContent=data.estimate;
         $('path').textContent='Real time: '+data.estimate.split('\n')[1].trim();
@@ -621,6 +852,17 @@ async function init() {
   let previous;
   try { previous=JSON.parse(localStorage.getItem('iqsim.draft.v1')); } catch { /* no saved draft */ }
   load(previous??config.reference);
+  $('gps').hidden=!config.gps;
+  $('outputBox').hidden=!config.live;
+  if (config.live) {
+    let output;
+    try { output=localStorage.getItem('iqsim.output.v1'); } catch { /* no saved choice */ }
+    setOutput(['live','both'].includes(output)?output:'record');
+  }
+  if (config.positions) {
+    $('fixes').hidden=false;
+    pollFixes();
+  }
   new ResizeObserver(()=>{resize();view()}).observe(canvas);
   tab('live');
   metrics(null);

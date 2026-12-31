@@ -298,6 +298,124 @@ fn mounts_from_template_and_custom_receiver_reach_manifest() {
     assert!(streams.iter().all(|s| s["mount"] == "roof"));
 }
 
+/// Live IQ, positions sent back over UDP and the GPS starter. The live run holds only
+/// receiver noise, so real time costs little.
+#[test]
+fn live_iq_out_and_positions_back() {
+    let plain = Editor::start("no-live", &["--backend", "cpu"], false);
+    let config = plain.json("/api/config", None);
+    assert_eq!(config["gps"], Value::Null);
+    assert_eq!(config["positions"], Value::Null);
+    plain.http("/api/positions/0", None, &plain.addr, 404);
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .unwrap()
+        .port();
+    let endpoint = format!("tcp://127.0.0.1:{port}");
+    let navigation = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/gnss/brdc1800_24n_subset.24n"
+    );
+    let options = ["--backend", "cpu", "--navigation", navigation]
+        .into_iter()
+        .chain(["--live-iq", &endpoint, "--positions", "127.0.0.1:0"])
+        .collect::<Vec<_>>();
+    let server = Editor::start("live", &options, false);
+    let config = server.json("/api/config", None);
+    let send = |data: &str| {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = config["positions"].as_str().unwrap();
+        socket.send_to(data.as_bytes(), to).unwrap();
+    };
+    let positions = |after: u64, count: usize| {
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            let page = server.json(&format!("/api/positions/{after}"), None);
+            if page["fixes"].as_array().unwrap().len() >= count {
+                return page;
+            }
+            assert!(Instant::now() < deadline, "{page}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    send(r#"{"track":"old","lat":1,"lon":2}"#);
+    assert_eq!(positions(0, 1)["next"], 1);
+
+    let mut gps = config["gps"].clone();
+    gps["render"]["duration"] = json!("5 ms");
+    let dry = server.json("/api/edit/dry-run", Some(&gps));
+    assert_eq!(dry["failed"], false, "{dry}");
+    assert!(dry["report"].as_str().unwrap().contains("gps-g"));
+
+    let mut draft = gps.clone();
+    draft.as_object_mut().unwrap().remove("gnss");
+    draft["render"]["duration"] = json!("300 ms");
+    draft["output"] = json!("live");
+    draft["run_mode"] = json!("offline");
+    server.http("/api/edit/prepare", Some(&draft), &server.addr, 400);
+    draft["run_mode"] = json!("realtime");
+    let context = zmq::Context::new();
+    let subscriber = context.socket(zmq::SUB).unwrap();
+    subscriber.set_subscribe(b"").unwrap();
+    subscriber.set_rcvtimeo(LIMIT.as_millis() as i32).unwrap();
+    let saved = server.json("/api/edit/prepare", Some(&draft));
+    assert_eq!(
+        saved["live"],
+        json!([{"stream":"rx.l1","endpoint":endpoint}])
+    );
+    // The new run forgot the old track.
+    let page = positions(0, 0);
+    assert_eq!((&page["first"], &page["next"]), (&json!(1), &json!(1)));
+    subscriber.connect(&endpoint).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let path = format!("/api/runs/{}/control", saved["id"].as_str().unwrap());
+    let start = json!({"schema_version":1,"client_session_id":"editor","id":"go","msg_type":"command","payload":{"requested_ps":0,"action":{"kind":"start"}}});
+    assert_eq!(server.json(&path, Some(&start))["msg_type"], "ack");
+    // One 1 ms block at 4 MS/s, 16-bit I and Q.
+    assert_eq!(subscriber.recv_bytes(0).unwrap().len(), 16_000);
+    send(r#"{"track":"rover","lat":40.1,"lon":-105.2,"alt_m":4000}"#);
+    let page = positions(1, 1);
+    assert_eq!(page["fixes"][0]["track"], "rover");
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let run = server.json("/api/run", None);
+        assert!(run["error"].is_null(), "{run}");
+        if run["done"] == true {
+            assert_eq!(run["live"], saved["live"]);
+            // It flies east at 150 m/s, so at most 45 m or 0.00053 degrees.
+            let at = &run["platforms"]["aircraft"];
+            let value = |key: &str| at[key].as_f64().unwrap();
+            assert!((value("lat") - 40.0).abs() < 1e-6, "{at}");
+            assert!((value("alt_m") - 4000.0).abs() < 0.1, "{at}");
+            assert!((value("course_deg") - 90.0).abs() < 0.1, "{at}");
+            let east = value("lon") - 30.0;
+            assert!(east > 0.0 && east < 5.4e-4, "{at}");
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // A finished run keeps its tracks.
+    assert_eq!(positions(1, 1)["fixes"], page["fixes"]);
+
+    // The satellites are platforms too, but not for the map.
+    server.json("/api/edit/prepare", Some(&gps));
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let run = server.json("/api/run", None);
+        let platforms = run["platforms"].as_object().unwrap();
+        if !platforms.is_empty() {
+            assert_eq!(platforms.keys().collect::<Vec<_>>(), ["aircraft"]);
+            let lon = platforms["aircraft"]["lon"].as_f64().unwrap();
+            assert!((lon - 30.0).abs() < 1e-9, "{lon}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{run}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn server_backend_options_and_unavailable_devices() {
     let server = Editor::start("pinned", &["--backend", "cpu", "--threads", "2"], false);

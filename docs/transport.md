@@ -219,13 +219,38 @@ Keep `run/events.jsonl` beside `run/manifest.json`. Replay with `sim replay capt
 
 | Request | Result |
 | --- | --- |
-| GET `/api/config` | Editable reference draft, platform templates with mounts, emitter defaults and airframe geometry, antenna patterns, emitter presets and receiver profiles, optional map center and ordered `renderers` with `id` and `label`. First is the default. |
+| GET `/api/config` | `gps` starter draft (with `--navigation`), whether `live` IQ is offered, the UDP address of `positions`. Editable reference draft, platform templates with mounts, emitter defaults and airframe geometry, antenna patterns, emitter presets and receiver profiles, optional map center and ordered `renderers` with `id` and `label`. First is the default. |
 | POST `/api/relief` | Send south, north, west, east in degrees and width, height in pixels (1–900). Receive one shade byte per pixel, north row first. Zero marks gaps. |
-| POST `/api/edit/save` | Send the draft from config with edits, up to 1 MiB. Get revision id, file path, validated TOML and warnings. |
+| POST `/api/edit/save` | Send the draft from config with edits, up to 1 MiB. With `--live-iq`, an optional top-level `output` of `record` (default), `live` or `both`, here and in the next two requests. Get revision id, file path, validated TOML and warnings. |
 | POST `/api/edit/dry-run` | Save the draft and return the CLI text report and its failure flag. |
-| POST `/api/edit/prepare` | Save the draft and prepare a controlled run. Optional top-level `backend` selects one advertised renderer id for this run only. The response includes `renderer` and the run id. Send Start to that id. |
-| GET `/api/run` | Null before preparation. Otherwise the current id, selected `renderer` and completion flag. Success adds the manifest path and its `backend` record with device assignments or fallback. Failure adds `error`. |
+| POST `/api/edit/prepare` | Save the draft and prepare a controlled run. Optional top-level `backend` selects one advertised renderer id for this run only. The response includes `renderer`, the run id and `live`, a list of `stream` and `endpoint`. Send Start to that id. |
+| GET `/api/run` | Null before preparation. Otherwise the current id, selected `renderer`, `live` endpoints, completion flag and `platforms`: latitude, longitude, height above the ellipsoid and course of each platform at the end of the last delivered block, refreshed every 200 ms, without the `[gnss]` satellites. This is operator truth. Success adds the manifest path and its `backend` record with device assignments or fallback. Failure adds `error`. |
 | POST `/api/runs/{id}/control` | One v1 request and one reply |
 | WS `/api/runs/{id}/ws` | Bidirectional v1 text frames with interleaved best-effort operator telemetry |
+| GET `/api/positions/{after}` | With `--positions`: up to 5,000 received fixes from number `after` on, with the number of the oldest one kept (`first`), of the first one sent (`from`) and of the `next` one to ask for, and the count of `rejected` reports with the last `error` |
 
 Both transports accept the [same commands and status queries](#operator-control) up to 65,536 bytes. Keep the session and request id when retrying. A reply timeout (30 seconds) can leave the outcome unknown. Query status with that command id. WebSocket writes time out after two seconds. Reconnect and use status on a gap. The latest run's final snapshot and acknowledgements remain available over HTTP until the next run or server exit. Operator data is privileged. Raw spectrum previews on the separate native PUB endpoint are best effort.
+
+### Position reports
+
+`sim serve --positions ADDRESS:PORT` receives positions over UDP and shows them on the map. A datagram holds one of two forms.
+
+**JSON**, one object or several one after the other:
+
+```json
+{"track": "rover", "lat": 40.0123, "lon": -105.2511, "alt_m": 1650.0, "time": "2024-06-28T12:26:10Z"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `track` | Name of the track, 1 to 64 characters. Required. One program can report several, for example one per aircraft. |
+| `lat`, `lon` | WGS84 degrees, north and east positive. Required. |
+| `alt_m` | Height above the ellipsoid, meters. Optional. |
+| `time` | Time of the fix, shown as sent, up to 64 characters. Optional. |
+| `ellipse` | Horizontal error as `{"major_m": 9.0, "minor_m": 4.0, "azimuth_deg": 30.0}`: one standard deviation along the two axes, and the direction of the major axis from north through east. The map draws 95 %, which is 2.45 times larger. Optional. |
+
+Other fields are ignored. For a quick check: `echo '{"track":"test","lat":40,"lon":-105}' > /dev/udp/127.0.0.1/1234` in bash.
+
+**GNSS-SDR's position monitor**, the `MonitorPvt` protocol buffer of its [`monitor_pvt.proto`](https://github.com/gnss-sdr/gnss-sdr/blob/main/docs/protobuf/monitor_pvt.proto). Set `PVT.enable_monitor=true`, `PVT.monitor_client_addresses` and `PVT.monitor_udp_port`, and leave `PVT.enable_protobuf` at `true`. The track is called `gnss-sdr:` and the port that it sends from. The ellipse comes from the message's ECEF covariance. [`examples/gnss/gnss-sdr-live.conf`](../examples/gnss/gnss-sdr-live.conf) is a complete configuration.
+
+Reports are for display only. They have no authentication, so anyone who can reach the port can draw on the map. UDP can lose them, and a fix is drawn in the order in which it arrives.

@@ -33,6 +33,9 @@ Commands:
     [--backend <B>] [--threads <N>]      Auto offers usable GPUs and CPU in the browser
     [--partition <P>] [--finalize <F>]   Explicit devices pin the server to that list
     [--profile <FILE>]                   Machine profile for the real-time estimate
+    [--navigation <FILE>]                Offer GPS satellites from a RINEX navigation file
+    [--live-iq tcp://<HOST:PORT>]        Offer live raw IQ: ZMQ PUB, one port per channel
+    [--positions <ADDRESS:PORT>]         Show positions that a receiver sends over UDP
   lint [--realtime|--offline] <FILE>     Validate a scenario file: errors, warnings and
                                          the output budget (pacing: the file's run_mode)
   dry-run [--realtime|--offline] <FILE>  Run behavior and geometry without rendering:

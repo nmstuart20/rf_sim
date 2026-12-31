@@ -1,6 +1,7 @@
 //! Offline, loopback-only editor. Static assets and operator routes only.
 
 mod draft;
+mod positions;
 mod relief;
 
 use axum::{
@@ -102,6 +103,9 @@ struct App {
     roots: Vec<PathBuf>,
     catalog: Value,
     terrain: Option<relief::Relief>,
+    navigation: Option<draft::Navigation>,
+    live: Option<draft::LiveIq>,
+    positions: Option<Arc<positions::Positions>>,
     current: Mutex<Option<Run>>,
     jobs: Arc<Semaphore>,
 }
@@ -110,13 +114,13 @@ struct Run {
     id: String,
     control: WebControl,
     renderer: String,
+    live: Vec<Value>,
     result: Option<std::result::Result<(PathBuf, iqsim_contracts::BackendRecord), String>>,
 }
 
 impl Run {
     fn status(&self) -> Value {
-        let mut status =
-            json!({"id":self.id,"done":self.result.is_some(),"renderer":self.renderer});
+        let mut status = json!({"id":self.id,"done":self.result.is_some(),"renderer":self.renderer,"live":self.live,"platforms":self.control.platforms()});
         match &self.result {
             Some(Ok((path, backend))) => {
                 status["manifest"] = json!(path);
@@ -160,9 +164,13 @@ impl App {
                         .map_err(|e| e.to_string());
                 app.current.lock().unwrap().as_mut().unwrap().result = Some(result);
             })?;
+        if let Some(positions) = &self.positions {
+            positions.clear();
+        }
         *current = Some(Run {
             id: saved.id.clone(),
             renderer: renderer.id.clone(),
+            live: saved.live.clone(),
             control,
             result: None,
         });
@@ -239,6 +247,7 @@ async fn edit(
                 }
                 app.start(&saved, renderer)?;
                 saved.data["renderer"] = json!(renderer.id);
+                saved.data["live"] = json!(saved.live);
             }
             _ => {}
         }
@@ -287,8 +296,20 @@ async fn status(State(app): State<Shared>) -> Json<Value> {
 async fn config(State(app): State<Shared>) -> Json<Value> {
     Json(
         json!({"reference":draft::reference(),"library":app.catalog,"renderers":app.renderers,
-        "terrain":app.terrain.as_ref().map(|t|t.center)}),
+        "terrain":app.terrain.as_ref().map(|t|t.center),
+        "gps":app.navigation.as_ref().map(|n|&n.starter),
+        "atmospheres":app.navigation.as_ref().map(|n|&n.atmospheres),"live":app.live.is_some(),
+        "positions":app.positions.as_ref().map(|p|p.addr.to_string())}),
     )
+}
+
+async fn fixes(State(app): State<Shared>, Path(after): Path<usize>) -> Http<Json<Value>> {
+    let positions = app.positions.as_ref();
+    Ok(Json(
+        positions
+            .ok_or((StatusCode::NOT_FOUND, "no --positions listener".into()))?
+            .since(after),
+    ))
 }
 
 // Do not accept commands from a foreign website or a rebound hostname.
@@ -339,6 +360,18 @@ async fn listen(
             .value("terrain")
             .map(relief::Relief::open)
             .transpose()?,
+        navigation: args
+            .value("navigation")
+            .map(draft::Navigation::open)
+            .transpose()?,
+        live: args
+            .value("live-iq")
+            .map(draft::LiveIq::parse)
+            .transpose()?,
+        positions: match args.value("positions") {
+            Some(addr) => Some(positions::Positions::listen(addr).await?),
+            None => None,
+        },
         current: Mutex::new(None),
         jobs: Arc::new(Semaphore::new(4)),
     });
@@ -386,6 +419,7 @@ async fn listen(
         .route("/api/relief", post(shade))
         .route("/api/edit/{action}", post(edit))
         .route("/api/run", get(status))
+        .route("/api/positions/{after}", get(fixes))
         .route(
             "/api/runs/{id}/control",
             post(control).layer(DefaultBodyLimit::max(web::MAX_REQUEST)),
@@ -406,7 +440,19 @@ pub(super) fn serve(args: &[OsString]) -> ExitCode {
         Err(code) => return code,
     };
     let parsed = match crate::Args::parse(&remaining, &[]).and_then(|a| {
-        a.check(&["port", "library", "out", "terrain", "profile"], 0)?;
+        a.check(
+            &[
+                "port",
+                "library",
+                "out",
+                "terrain",
+                "profile",
+                "navigation",
+                "live-iq",
+                "positions",
+            ],
+            0,
+        )?;
         Ok(a)
     }) {
         Ok(a) => a,

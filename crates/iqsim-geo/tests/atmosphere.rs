@@ -352,6 +352,58 @@ fn rates_match_finite_differences() {
     }
 }
 
+/// Leaving the rates out changes nothing else, to the bit. The look angles that both
+/// models share are those of the lower end, whichever end comes first.
+#[test]
+fn delays_do_not_depend_on_rates_or_sharing() {
+    let maps = Arc::new(Ionex::parse(&reference("synthetic.ionex")).unwrap());
+    let shell_height_m = maps.shell_height_m();
+    let klobuchar = Ionosphere::Klobuchar(Klobuchar {
+        alpha: [1.1176e-8, -7.4506e-9, -5.9605e-8, 1.1921e-7],
+        beta: [116_736.0, -229_376.0, -131_072.0, 1_048_576.0],
+    });
+    let ionex = Ionosphere::Ionex {
+        maps,
+        shell_height_m,
+    };
+    let integral = Troposphere::reference(500.0).unwrap();
+    let closed = Troposphere::reference(0.0)
+        .unwrap()
+        .with_closed_form(Mapping::Niell);
+    let t = AcqInstant::from_truth_time(TruthTime::from_ps(5_000_000_000_000));
+    for troposphere in [&integral, &closed] {
+        for ionosphere in [&klobuchar, &ionex] {
+            let both = model(Some(troposphere.clone()), Some(ionosphere.clone()));
+            let air = model(Some(troposphere.clone()), None);
+            let shell = model(None, Some(ionosphere.clone()));
+            for elevation in [2.5, 47.0] {
+                let (mut a, mut b) = slant(elevation, 2.2e7);
+                a.velocity = Vec3::new(10.0, -20.0, 5.0);
+                b.velocity = Vec3::new(-1_200.0, 3_000.0, 1_900.0);
+                for (a, b) in [(a, b), (b, a)] {
+                    let full = both.excess(a, b, GPS_L1_HZ, t).unwrap();
+                    assert!(full.troposphere_rate != 0.0 && full.ionosphere_rate != 0.0);
+                    // Each model alone shares nothing.
+                    let alone = [&air, &shell].map(|m| m.excess(a, b, GPS_L1_HZ, t).unwrap());
+                    assert_eq!(full.troposphere_s, alone[0].troposphere_s);
+                    assert_eq!(full.troposphere_rate, alone[0].troposphere_rate);
+                    assert_eq!(full.ionosphere_s, alone[1].ionosphere_s);
+                    assert_eq!(full.ionosphere_rate, alone[1].ionosphere_rate);
+                    let without = iqsim_geo::atmosphere::delay::Excess {
+                        troposphere_rate: 0.0,
+                        ionosphere_rate: 0.0,
+                        ..full
+                    };
+                    assert_eq!(
+                        both.excess_without_rates(a, b, GPS_L1_HZ, t).unwrap(),
+                        without
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The delay is smooth enough for the phase budget at the highest carriers: steps
 /// from the panel layout stay far below a micrometre.
 #[test]

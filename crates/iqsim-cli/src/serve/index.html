@@ -16,8 +16,9 @@
 <main>
   <aside>
     <div class="section">
-      <div class="row"><h2>Scenario</h2><button id="reference">Mode A/C</button><button id="new">New</button></div>
+      <div class="row"><h2>Scenario</h2><button id="reference">Mode A/C</button><button id="gps" hidden>GPS</button><button id="new">New</button></div>
       <label>Render backend<select id="backend"></select></label>
+      <label id="outputBox" hidden>IQ output<select id="output"><option value="record">Recording</option><option value="live">Live</option><option value="both">Live and recording</option></select></label>
       <details><summary>Run settings</summary><div id="settings"></div></details>
     </div>
     <div class="section">
@@ -46,6 +47,8 @@
         <div id="monitor">
           <div id="metrics"></div>
           <p id="renderInfo"></p>
+          <p id="liveInfo"></p>
+          <div id="fixes" hidden></div>
           <div id="commands" hidden>
             <select id="target" aria-label="Emitter"></select>
             <button id="enable">Enable</button><button id="disable">Disable</button>

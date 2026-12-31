@@ -2,7 +2,7 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 31, 2026-12-31)
+## Current state (after prompt 31a, 2026-12-31)
 
 - **End to end:** `sim serve` (including CUDA builds), `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
 - **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 19, manifest schema 3, truth schema 5 (6 with `[atmosphere]`, 8 with `[gnss]`), work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source, 6 relay noise, 7 DVB payload, 8 satellite clock error.
@@ -104,6 +104,8 @@ Each item says what exists and where, then the deviations or decisions that stil
   GNSS-SDR 0.0.22.git-next-e39b75c85 on the i7-9700KF, RTX 3060 and GTX 1660 SUPER: static pseudorange mean 0.11 m, position mean 0.06 m horizontal and 0.05 m vertical, aircraft with 60° of bank 0.05 m, ionosphere within 0.08 m, clock drift within 0.004 ppm. One hour live over ZMQ with 9 satellites had no underrun, lost sample or slip. CPU and both GPUs agree over 10 min.
   All limits are met. Three were narrowed after the first run (user, 2026-12-31): Doppler RMS above 5° only, C/N0 and lock losses only once GNSS-SDR has found the data bits, because which satellites it acquires, and when, varies between decodes.
   Found and fixed: live runs underran in steep turns, because resampling kernels were built on demand. Paced runs now build them ahead (§19.2). No golden, dependency or graph changes.
+- **31a, live positions on the map** ([history](history/prompt-31a.md), [how to](quickstart.md#live-positions-on-the-map)). User request between prompts. `sim serve --positions` takes JSON or GNSS-SDR's own UDP messages and draws tracks, `--live-iq` adds preview sinks to editor runs, `--navigation` adds GPS satellites and a starter. §31 changed: editor runs may now have live IQ. Positions are display only and never reach a run. The map also shows the moving platforms (`StatusProvider::platforms`, outside the v1 snapshot) and the receiver's own 95 % error ellipses. Reported positions are not saved, for now (user, 2026-12-31). An **Atmosphere** setting delays the GPS signal, with a matching `gnss-sdr-live-corrected.conf`. **Satellite path fits use cells of 8 ms instead of 1 ms** (§33.7, user approved, one GNSS golden changed): an eighth of the work. GNSS runs recorded by earlier builds do not replay bit for bit.
+  With GNSS-SDR and a browser on the same machine, the default 100 ms latency budget underran within a minute. Live output in the editor sets 1 s. 75 s of 9 satellites then ran clean, with 407 fixes on the map. No dependency, version or golden changes.
 
 ## Decisions in force
 
@@ -163,7 +165,6 @@ Questions that need a decision from the user or a later prompt. Each item names 
 
 **Models**
 
-- Halve the satellites' path fits (cells of 2 ms, or a better first guess of the light time)? They limit every GPU run, and 32 satellites would then need about 0.7 s per second of signal. Either changes the GNSS golden. (30b)
 - SLS between 0 and 9 dB is a linear-in-dB reply probability (my choice). Keep it or use a hard threshold? Pulse-level decoding and garbling? Control antenna on a separate mount? Measured LVA grids instead of the analytic SSR beam? (10, 12)
 - Should a receiver's pattern use the channel centre instead of the emitter carrier? (10)
 - Should operator switching get filtered transients for spectral measurements? (16)
@@ -175,7 +176,7 @@ Declared approximations and gaps that are not bugs. Fix one only when a prompt a
 
 - **Atmosphere (§32):** no bending (metres near the horizon), tropospheric loss, higher-order ionosphere or scintillation. One delay across the band (lint warns). The refractivity integral costs up to 0.15 ms CPU per ms of signal and satellite link.
 - **GNSS (§33):** no yaw steering, phase-centre offset or real almanac. A new ephemeris steps position and phase. Satellites appear at whole seconds with a hard edge. Relays cannot take these emitters. On 8 cores, 13 satellites run in real time with a GPU and 1.6 times too slowly without one (30b). `link_track` in truth does not follow an operator's live changes. Kernels ahead of a paced run leave out pulses' edge tables, reflected paths and relay inputs, and the dry-run estimate does not count kernels (31).
-- **Editor (§31)** uses trusted IPv4 loopback, one active run at a time and SigMF recording. Keep each saved revision and its inputs for replay. The current draft lives in browser storage. The editor does not import arbitrary TOML.
+- **Editor (§31)** uses trusted IPv4 loopback and one active run at a time. Its live IQ is the best-effort preview, and reported positions have no authentication and are not saved. The browser's own name check does not work, because the schema's pattern is invalid under the `v` flag; the server checks (31a). Keep each saved revision and its inputs for replay. The current draft lives in browser storage. The editor does not import arbitrary TOML.
 - **Satellite (§30):** fixed TEME alignment with UTC approximating UT1. Relay inputs are explicitly named immutable continuous sources. CPU uplink rendering and nonlinear processing require separate capacity measurements. Strong compression can alias. DVB-S2 uses periodic short QPSK frames with random payload and no FEC.
 - **HIL TX:** X410 host limits are planning estimates. Physical multi-radio timing, X410 throughput, DUT power and second-SDR reply capture remain unverified. The example calibration is synthetic (24).
 - **Rates and ranges:** `SampleRate` ≤ 1 GS/s; seeds ≤ 2⁶³−1 (TOML); no polar UPS; geoid grids are held in memory as u16 (EGM2008 1′ is 466 MB).
@@ -188,6 +189,7 @@ Declared approximations and gaps that are not bugs. Fix one only when a prompt a
 - **Receiver:** AGC is a simple multiplicative loop; phase noise is a stub (`PhaseNoise::None`).
 - **Waveforms (§29):** DF17 airborne TC11/TC19 and DF4 altitude only. Interrogations trigger at link level without collision or dead-time modeling. DME uses linear edges. AM/FM use one modulating tone. PSK/QAM repeat explicit symbols with RRC support ±8 symbols.
 - **Sources:** SDR RX supports one finite source without simultaneous HIL TX. X410 acquisition and sustained high-rate recording remain unmeasured. The packet index grows with capture duration (25). Full-band recordings are attenuated by the reconstruction transition. Stage 1 does not decimate.
+- **Satellites under a directional antenna in a bank:** the amplitude is constant within a grid cell (§33.7), so the fits are halved many times while the gain changes fast. Eight satellites under a cos^1.5 patch then need about 5 cores for a few seconds and fall behind real time (31a).
 - **Performance:** held reflected evaluation dominates short reflected links (~0.18 ms CPU per ms of signal at 3 km, 23h); the CPU kernel scans active pulses linearly; every fit interval costs 19 light-time solves; the Doppler table tolerance uses the global max|H′|, so fast movers in long blocks refine heavily; very long runs retain splits and, with propagation, observations per fitted block and terrain piece (no summary-only truth mode); LO phases go host → device at 8 B per sample.
 - **Dry run:** "visible" means above the ¼ LSB cull threshold; the clip check assumes no pulse coincidence; terrain coverage is sampled at bin starts only; the ZMQ preview is budgeted for one subscriber.
 - **Reference scenario:** 1.2 s long, so no burst crosses a 100 ft Mode C boundary (prompt 33's long scenario covers it).
@@ -199,4 +201,5 @@ Declared approximations and gaps that are not bugs. Fix one only when a prompt a
 - A maneuvers trajectory whose only maneuver is a zero-length speed change fails to extend. Found in prompt 13, not fixed.
 - `iqsim-cli/tests/quickstart.rs` step 6 sometimes misses the reference consumer's acknowledgement deadline for stream 0 block 0 when the whole workspace's tests run in parallel. Seen in prompts 20, 21 and 23 planning (reproduced alone once). In the 23 review it failed every full workspace run on the RHEL machine, at both the 23l commit and the review changes, but passed when run alone. Widen the delivery timeout or run the test serially?
 - `iqsim-cli/tests/control.rs` `live_retry_drain_and_verified_replay` failed once in a full CI run (23i): a command requested at 330 ms got 332.06 ms because the paced run's C had already passed 330 ms under parallel load. It passes alone. Request a time further ahead, or hold the run before admitting?
+- `cargo xtask validate gnss --smoke` fails in about half of its runs: GNSS-SDR's threads make it miss the ephemeris of a satellite or more in the 45 s recording (incomplete in 4 of 10 decodes of one recording by the build before prompt 31a's longer cells, 5 of 10 after). Record longer, or accept a satellite that was tracked but not decoded?
 - The journal sync-failure path (acks turned into errors) is covered by inspection only. Testing it needs a hook in the journal (16).

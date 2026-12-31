@@ -54,6 +54,11 @@ nav button.active {border-bottom-color:var(--teal)}
 #commands {margin-top:8px;flex-wrap:wrap}
 #target {width:auto;margin:0}
 p {margin:7px 0;color:#4b6371;font-size:13px;overflow-wrap:anywhere}
+#fixes {font-size:13px;color:#4b6371;margin:7px 0}
+#fixes div {font-family:monospace;overflow-wrap:anywhere}
+#fixes div[title] {cursor:pointer}
+#fixes div[title]:hover {color:var(--teal)}
+#fixes i {display:inline-block;width:10px;height:10px;border-radius:5px;margin-right:8px}
 pre {margin:0;font:13px/1.55 monospace}
 @media(max-width:940px) {
   main {grid-template-columns:268px 1fr}

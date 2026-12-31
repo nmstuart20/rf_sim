@@ -4,7 +4,7 @@
 use super::{MAX_BATCH, decode, identity};
 use axum::extract::ws::{Message as Frame, WebSocket};
 use iqsim_contracts::control::{
-    Ack, CommandHandler, ControlService, Envelope, Message, Snapshot, VERSION,
+    Ack, CommandHandler, ControlService, Envelope, Message, PlatformPosition, Snapshot, VERSION,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, mpsc};
@@ -16,6 +16,10 @@ use tokio::time::timeout;
 pub const MAX_REQUEST: usize = 65536;
 type Request = (Envelope, oneshot::Sender<Message>);
 type Outcomes = Arc<Mutex<BTreeMap<(String, String), Ack>>>;
+type Platforms = Arc<Mutex<BTreeMap<String, PlatformPosition>>>;
+
+/// How often the platforms' positions are refreshed.
+const PLATFORM_PERIOD: Duration = Duration::from_millis(200);
 
 /// Cloneable browser endpoint for exactly one run.
 #[derive(Clone)]
@@ -23,6 +27,7 @@ pub struct WebControl {
     queue: mpsc::SyncSender<Request>,
     latest: watch::Receiver<Option<Snapshot>>,
     outcomes: Outcomes,
+    platforms: Platforms,
 }
 
 /// Scheduler side of the bridge.
@@ -31,6 +36,8 @@ pub struct WebService {
     publish: watch::Sender<Option<Snapshot>>,
     outcomes: Outcomes,
     next: Instant,
+    platforms: Platforms,
+    next_platforms: Instant,
 }
 
 /// Create a bounded request queue and a coalescing telemetry feed.
@@ -38,17 +45,21 @@ pub fn channel() -> (WebControl, WebService) {
     let (queue, requests) = mpsc::sync_channel(64);
     let (publish, latest) = watch::channel(None);
     let outcomes = Outcomes::default();
+    let platforms = Platforms::default();
     (
         WebControl {
             queue,
             latest,
             outcomes: outcomes.clone(),
+            platforms: platforms.clone(),
         },
         WebService {
             requests: Some(requests),
             publish,
             outcomes,
             next: Instant::now(),
+            platforms,
+            next_platforms: Instant::now(),
         },
     )
 }
@@ -58,6 +69,11 @@ impl ControlService for WebService {
         if Instant::now() >= self.next {
             self.publish.send_replace(Some(handler.snapshot(true)));
             self.next = Instant::now() + Duration::from_millis(25);
+        }
+        if Instant::now() >= self.next_platforms {
+            let platforms = handler.platforms();
+            *self.platforms.lock().unwrap() = platforms;
+            self.next_platforms = Instant::now() + PLATFORM_PERIOD;
         }
         let requests = self.requests.as_ref().ok_or("run closed")?;
         let first = match requests.recv_timeout(Duration::from_millis(5)) {
@@ -97,6 +113,11 @@ impl ControlService for WebService {
 }
 
 impl WebControl {
+    /// Where the run's platforms last were (operator truth, outside the v1 messages).
+    pub fn platforms(&self) -> BTreeMap<String, PlatformPosition> {
+        self.platforms.lock().unwrap().clone()
+    }
+
     /// Decode and dispatch one complete JSON request (either transport).
     pub async fn request(&self, bytes: &[u8]) -> Envelope {
         let parsed = if bytes.len() > MAX_REQUEST {

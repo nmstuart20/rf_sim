@@ -141,6 +141,15 @@ impl PathModel<'_> {
         }
     }
 
+    /// [`Self::excess`] without the rates, which only the carrier's Doppler needs.
+    fn delay_only(&self, lt: &LightTime) -> Result<Excess, GeoError> {
+        let Some(m) = self.atmosphere else {
+            return Ok(Excess::default());
+        };
+        let (a, b) = direct_ends(&lt.tx, &lt.rx);
+        m.excess_without_rates(a, b, self.carrier_hz(), lt.rx.instant)
+    }
+
     /// The atmosphere's excess on a solved direct or reflected ray.
     pub(crate) fn solution_excess(&self, s: &PathSolution) -> Result<Excess, GeoError> {
         let Some(m) = self.atmosphere else {
@@ -167,7 +176,7 @@ impl PathModel<'_> {
 
     /// The waveform's emission instant on the direct ray of `lt`.
     pub(crate) fn waveform_instant(&self, lt: &LightTime) -> Result<AcqInstant, FitError> {
-        Self::retarded(lt.tx.instant, &self.excess(lt)?)
+        Self::retarded(lt.tx.instant, &self.delay_only(lt)?)
     }
 
     /// The waveform's emission instant on a solved ray.
@@ -180,7 +189,7 @@ impl PathModel<'_> {
 
     /// [`Self::waveform_instant`] and the atmosphere's branch.
     pub(super) fn emitted(&self, lt: &LightTime) -> Result<Emitted, FitError> {
-        let excess = self.excess(lt)?;
+        let excess = self.delay_only(lt)?;
         Ok((Self::retarded(lt.tx.instant, &excess)?, excess.branch))
     }
 

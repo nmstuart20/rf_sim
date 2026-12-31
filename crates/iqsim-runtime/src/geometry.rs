@@ -147,7 +147,8 @@ pub const PHASE_BUDGET_RAD: f64 = 1e-2;
 pub const AMPLITUDE_BUDGET_REL: f64 = 1.1519e-3;
 /// A fit is accepted when every residual is at most budget / `FIT_MARGIN`.
 pub const FIT_MARGIN: f64 = 4.0;
-/// Most halvings of one knot-free interval before the fit fails.
+/// Most halvings of one knot-free interval before the fit fails. A satellite's long grid
+/// cell gets three more, which take it to a cell of a millisecond.
 pub const MAX_REFINE_DEPTH: u32 = 12;
 
 /// The null floor relative to V_ref (contracts §2): amplitude and phase are checked at
@@ -521,7 +522,7 @@ impl fmt::Display for FitError {
                 residuals,
             } => write!(
                 f,
-                "the geometry fit misses its budget after {MAX_REFINE_DEPTH} halvings \
+                "the geometry fit misses its budget after at least {MAX_REFINE_DEPTH} halvings \
                  (samples {first}..{} of the block: {residuals})",
                 first + len
             ),
@@ -1296,7 +1297,7 @@ fn fit_refined(
         out.push(seg);
         return Ok(());
     }
-    if depth >= MAX_REFINE_DEPTH || n < 2 {
+    if depth >= max_depth(model.satellite.is_some()) || n < 2 {
         return Err(FitError::Budget {
             first,
             len: n,
@@ -1504,11 +1505,22 @@ fn fit_ranges(
     Ok((segments, splits))
 }
 
+/// Longest cell of [`grid_cell`], ms. A satellite's path is smooth, and fits limit how
+/// many satellites a run can have. Longer cells save little more and are halved more
+/// often under a directional antenna that turns.
+const GRID_CELL_MS: u128 = 8;
+
+/// Most halvings of an interval. A satellite's long cell must still reach the intervals of
+/// a millisecond's cell, which a directional antenna in a turn needs.
+fn max_depth(on_grid: bool) -> u32 {
+    MAX_REFINE_DEPTH + if on_grid { GRID_CELL_MS.ilog2() } else { 0 }
+}
+
 /// Cells of the grid on which a navigation satellite's path is fitted: the largest power
-/// of two of samples that lasts at most a millisecond.
+/// of two of samples that lasts at most [`GRID_CELL_MS`].
 fn grid_cell(rate: SampleRate) -> u64 {
-    let per_ms = (rate.num() as u128 / (rate.den() as u128 * 1000)).clamp(1, 1 << 20) as u64;
-    1 << per_ms.ilog2()
+    let samples = rate.num() as u128 * GRID_CELL_MS / (rate.den() as u128 * 1000);
+    1 << samples.clamp(1, 1 << 20).ilog2()
 }
 
 /// Fits `[n0, n0 + len)` cell by cell on a grid of the absolute sample index, with
@@ -1872,6 +1884,18 @@ mod tests {
         // A leading zero node keeps ψ = 0 and does not pin the branch.
         let b = resolve_branch([(0.0, 0.0), (2.0, 1.0), (2.1, 1.0)].into_iter());
         assert_eq!(b, [(0.0, 1.0), (2.0, 1.0), (2.1, 1.0)]);
+    }
+
+    /// A bank that turns a directional antenna away from a satellite failed with long
+    /// cells, because twelve halvings of them no longer reached single samples.
+    #[test]
+    fn long_grid_cells_can_be_halved_as_finely_as_short_ones() {
+        for (hz, cell, finest) in [(4_000_000, 16_384, 1), (2_046_000, 8_192, 1)] {
+            let got = grid_cell(SampleRate::from_hz(hz).unwrap());
+            assert_eq!(got, cell, "{hz}");
+            assert!(got >> max_depth(true) <= finest, "{hz}");
+        }
+        assert_eq!(max_depth(false), MAX_REFINE_DEPTH);
     }
 
     #[test]

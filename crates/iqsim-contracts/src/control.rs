@@ -207,10 +207,30 @@ pub struct Snapshot {
     pub final_output: BTreeMap<String, u64>,
 }
 
+/// Where a platform is. Privileged truth for the operator, and not part of the v1
+/// messages: only the map editor shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct PlatformPosition {
+    /// WGS84 latitude, degrees.
+    pub lat: f64,
+    /// WGS84 longitude, degrees.
+    pub lon: f64,
+    /// Height above the ellipsoid, metres.
+    pub alt_m: f64,
+    /// Course over ground, degrees from north. `None` below 0.1 m/s.
+    pub course_deg: Option<f64>,
+}
+
 /// Snapshot provider shared by native and web transports.
 pub trait StatusProvider {
     /// Publish increments the telemetry sequence. A query reads its current value.
     fn snapshot(&self, publish: bool) -> Snapshot;
+
+    /// The platforms by name at the end of the last delivered block, without the
+    /// satellites of `[gnss]`. The default has none.
+    fn platforms(&self) -> BTreeMap<String, PlatformPosition> {
+        BTreeMap::new()
+    }
 }
 
 /// Runtime interface. Admission completes before the transport attempts delivery.
