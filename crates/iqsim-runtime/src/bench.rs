@@ -1,6 +1,6 @@
 //! `sim bench` (contracts §24.5): render throughput of every device on synthetic dense
-//! and sparse work, all-continuous satellite carriers, host↔device transfer rates, the real-time margin they give at the
-//! reference and target rates, and the software sinks' delivery
+//! and sparse work, all-continuous satellite carriers, chips that a GPU filters itself,
+//! host↔device transfer rates, the real-time margin they give at the reference and target rates, and the software sinks' delivery
 //! ([`iqsim_io::bench`]). Wall-clock measurements: never part of a run, a manifest or
 //! a hash.
 //!
@@ -50,7 +50,7 @@ impl Default for BenchConfig {
 /// One device and workload.
 #[derive(Clone, Debug)]
 pub struct RenderResult {
-    /// `dense`, `sparse` or `satellite`.
+    /// `dense`, `sparse`, `satellite` or, on GPUs, `chips`.
     pub workload: &'static str,
     /// Paths per block.
     pub paths: usize,
@@ -134,10 +134,22 @@ fn measure(
         (Workload::Dense, config.dense_paths),
         (Workload::Sparse, config.sparse_paths),
         (Workload::Satellite, config.dense_paths),
+        (Workload::Chips, config.dense_paths),
     ] {
+        // The CPU filters chips on its workers instead (contracts §5.6), so only GPUs
+        // render windows that hold them.
+        let renders =
+            |d: &dyn RenderDevice| kind != Workload::Chips || d.desc().kind == DeviceKind::Gpu;
+        if !devices.iter().any(|d| renders(*d)) {
+            continue;
+        }
         let work = work_list(kind, config.block_len, paths, 21);
         let reference = cpu.render_raw(&work).map_err(|e| e.to_string())?;
-        for (&device, result) in devices.iter().zip(&mut results) {
+        for (&device, result) in devices
+            .iter()
+            .zip(&mut results)
+            .filter(|(d, _)| renders(**d))
+        {
             let desc = device.desc();
             let fail = |e: iqsim_render::RenderError| format!("{}: {e}", desc.id);
             let resident = device

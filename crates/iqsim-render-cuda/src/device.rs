@@ -19,18 +19,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cudarc::driver::{
-    CudaContext, CudaFunction, CudaModule, CudaSlice, CudaStream, DriverError, LaunchConfig,
-    PushKernelArg, sys,
+    CudaContext, CudaFunction, CudaModule, CudaSlice, CudaStream, DevicePtr, DriverError,
+    LaunchConfig, PushKernelArg, sys,
 };
 use cudarc::nvrtc::Ptx;
+use iqsim_core::chips::ChipTables;
 use iqsim_core::{ClockMap, SIN_TABLE, SampleIndex, TimeError};
 use iqsim_receiver::{
-    ChainError, ChainHistory, ChannelOutput, OutputFormat, PortError, ReceiverChannelState, Samples,
+    ChainError, ChainHistory, ChannelOutput, OutputFormat, PortError, ReceiverChannelState,
+    ReceiverFront, Samples,
 };
 use iqsim_render::{FARROW, RenderError};
 use iqsim_worklist::{BlockWorkList, EdgeTableArena};
 
-use crate::{CudaError, DeviceInfo, MIN_DRIVER_VERSION, Unavailable};
+use crate::{CudaError, DeviceInfo, KERNEL_CACHE_BYTES, MIN_DRIVER_VERSION, Unavailable};
 
 /// The fatbin built by `build.rs`.
 pub(crate) static FATBIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/iqsim.fatbin"));
@@ -43,6 +45,8 @@ const CONVERT_CHUNK: u64 = 64;
 const STREAMS: usize = 4;
 /// Edge-table arenas kept on the device (they are shared by many blocks).
 const TABLE_CACHE: usize = 8;
+/// `size_of::<ChipKernelRef>()` in the kernels.
+const _: () = assert!(size_of::<ChipKernelRef>() == 16);
 
 impl From<DriverError> for CudaError {
     fn from(e: DriverError) -> Self {
@@ -184,6 +188,58 @@ struct CachedTables {
     points: CudaSlice<u8>,
 }
 
+/// The tables of one chip kernel, resident on the device. As for [`CachedTables`], the
+/// `Arc` keeps the address from being reused.
+struct CachedKernel {
+    tables: Arc<ChipTables>,
+    sums: CudaSlice<u8>,
+}
+
+/// `ChipKernel` of the kernels: where one kernel's sums are.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ChipKernelRef {
+    sums: u64,
+    groups: u32,
+    log2_up: u32,
+}
+
+/// The chip kernels on the device, least recently used first. A Doppler shift that moves
+/// on selects new kernels for as long as a run lasts, so the bytes are limited. A render
+/// call holds what it reads, so evicting a kernel never takes it from a block in flight.
+struct KernelCache {
+    limit: u64,
+    entries: Vec<Arc<CachedKernel>>,
+}
+
+impl KernelCache {
+    fn get(&mut self, tables: &Arc<ChipTables>) -> Option<Arc<CachedKernel>> {
+        let i = self
+            .entries
+            .iter()
+            .position(|k| Arc::ptr_eq(&k.tables, tables))?;
+        let k = self.entries.remove(i);
+        self.entries.push(Arc::clone(&k));
+        Some(k)
+    }
+
+    /// Bytes of the tables held.
+    fn bytes(&self) -> u64 {
+        self.entries.iter().map(|k| k.sums.len() as u64).sum()
+    }
+
+    /// Makes room for `bytes`, or says that they never fit.
+    fn make_room(&mut self, bytes: u64) -> bool {
+        if bytes > self.limit {
+            return false;
+        }
+        while self.bytes() + bytes > self.limit {
+            self.entries.remove(0);
+        }
+        true
+    }
+}
+
 /// One open device.
 pub(crate) struct Device {
     _ctx: Arc<CudaContext>,
@@ -192,6 +248,7 @@ pub(crate) struct Device {
     streams: Vec<Arc<CudaStream>>,
     next: AtomicUsize,
     tables: Mutex<Vec<Arc<CachedTables>>>,
+    kernels: Mutex<KernelCache>,
     info: DeviceInfo,
 }
 
@@ -200,6 +257,25 @@ pub(crate) struct Sums {
     acc: CudaSlice<i64>,
     len: usize,
     stream: Arc<CudaStream>,
+}
+
+/// A block's samples after the receiver stages without state, with the stream that
+/// computes them.
+pub(crate) struct Front {
+    x: CudaSlice<f32>,
+    take: usize,
+    first: SampleIndex,
+    stream: Arc<CudaStream>,
+}
+
+impl Front {
+    pub(crate) fn len(&self) -> usize {
+        self.take
+    }
+
+    pub(crate) fn first(&self) -> SampleIndex {
+        self.first
+    }
 }
 
 impl Sums {
@@ -317,6 +393,10 @@ impl Device {
             streams,
             next: AtomicUsize::new(0),
             tables: Mutex::new(Vec::new()),
+            kernels: Mutex::new(KernelCache {
+                limit: KERNEL_CACHE_BYTES,
+                entries: Vec::new(),
+            }),
             info,
         })
     }
@@ -392,6 +472,40 @@ impl Device {
         Ok(t)
     }
 
+    /// The device copy of a chip kernel's tables, uploaded unless it is still there.
+    fn kernel(
+        &self,
+        stream: &Arc<CudaStream>,
+        tables: &Arc<ChipTables>,
+    ) -> Result<Arc<CachedKernel>, DriverError> {
+        let mut cache = self.kernels.lock().expect("kernel cache lock");
+        if let Some(k) = cache.get(tables) {
+            return Ok(k);
+        }
+        let keep = cache.make_room(std::mem::size_of_val(tables.sums()) as u64);
+        let k = Arc::new(CachedKernel {
+            tables: Arc::clone(tables),
+            sums: upload(stream, tables.sums())?,
+        });
+        if keep {
+            cache.entries.push(Arc::clone(&k));
+        }
+        Ok(k)
+    }
+
+    /// Sets the most bytes of chip kernels kept on the device, for tests.
+    pub(crate) fn set_kernel_cache_limit(&self, limit: u64) {
+        let mut cache = self.kernels.lock().expect("kernel cache lock");
+        cache.limit = limit;
+        cache.make_room(0);
+    }
+
+    /// Chip kernels on the device and their bytes.
+    pub(crate) fn kernel_cache(&self) -> (usize, u64) {
+        let cache = self.kernels.lock().expect("kernel cache lock");
+        (cache.entries.len(), cache.bytes())
+    }
+
     /// Renders a validated work list (contracts §5.2, §23.3): into raw sums from zero
     /// when `onto` is `None`, otherwise onto a copy of `onto` (2·len values), adding
     /// path by path with checked adds as the CPU backend adds into its caller's sum.
@@ -414,6 +528,29 @@ impl Device {
         let continuous = upload(&stream, &work.continuous)?;
         let wheaders = upload(&stream, &work.windows.headers)?;
         let wsamples = upload(&stream, &work.windows.samples)?;
+        let chips = upload(&stream, &work.windows.chips)?;
+        let chip_words = upload(&stream, &work.windows.chip_words)?;
+        // Both the tables and the guards of their addresses live until the kernel is done:
+        // the guards order it after the uploads, which other streams may have made.
+        let resident = work
+            .windows
+            .kernels
+            .iter()
+            .map(|k| self.kernel(&stream, k))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (kernels, guards): (Vec<_>, Vec<_>) = resident
+            .iter()
+            .map(|k| {
+                let (sums, guard) = k.sums.device_ptr(&stream);
+                let kernel = ChipKernelRef {
+                    sums,
+                    groups: k.tables.groups() as u32,
+                    log2_up: k.tables.log2_up(),
+                };
+                (kernel, guard)
+            })
+            .unzip();
+        let kernels = upload(&stream, &kernels)?;
         let npaths =
             u32::try_from(work.paths.len()).map_err(|_| CudaError::Argument("too many paths"))?;
         let threads = len.div_ceil(chunk);
@@ -439,6 +576,9 @@ impl Device {
             .arg(&tables.points)
             .arg(&wheaders)
             .arg(&wsamples)
+            .arg(&chips)
+            .arg(&chip_words)
+            .arg(&kernels)
             .arg(&len)
             .arg(&chunk)
             .arg(&lsb)
@@ -447,11 +587,15 @@ impl Device {
             .arg(&mut err);
         // SAFETY: the arguments match `iq_render`'s signature in order and type. The
         // work list passed `validate()`, so every index the kernel follows (emissions,
-        // trains, pulses, tables, table points, windows and the Farrow taps) is inside
-        // the uploaded arrays; acc holds 2·len values and err one per thread
+        // trains, pulses, tables, table points, windows, their chips and kernels, and the
+        // Farrow taps) is inside the uploaded arrays. `kernels` holds the addresses of the
+        // tables in `resident`, with the dimensions that `validate()` checked. acc holds 2·len values and err one per thread
         // (⌈len/chunk⌉; the kernel returns early on any thread past that count).
         unsafe { b.launch(grid(threads)?) }?;
+        drop(guards);
+        // This waits for the kernel, so nothing it reads goes away before it ends.
         let errs = stream.clone_dtoh(&err)?;
+        drop(resident);
         if let Some(e) = first_flag(&errs) {
             let k = e & 0xFFFF_FFFF;
             return Err(CudaError::Render(match e >> 32 {
@@ -481,19 +625,17 @@ impl Device {
         })
     }
 
-    /// The virtual-receiver chain on the device (contracts §5.4, §23.3).
-    pub(crate) fn finalize_receiver(
+    /// The receiver stages without state (0–4) of the first `take` samples (contracts
+    /// §5.4, §23.4): volts, gain, noise, LO and IQ. It waits for nothing on the device.
+    pub(crate) fn front(
         &self,
         sums: &Sums,
         take: usize,
-        state: &mut ReceiverChannelState,
-        block: u64,
+        front: &ReceiverFront,
         first: SampleIndex,
         clock: &dyn ClockMap,
-    ) -> Result<ChannelOutput, CudaError> {
-        state.check_next(block, first)?;
-        let c = state.constants();
-        let hist = state.history();
+    ) -> Result<Front, CudaError> {
+        let c = front.constants();
         let stream = &sums.stream;
         let n = take as u64;
         let mut x = stream.alloc_zeros::<f32>(2 * take.max(1))?;
@@ -525,7 +667,7 @@ impl Device {
                 0,
             ),
         };
-        let (use_lo, lo) = match state.lo_phases(first, take, clock)? {
+        let (use_lo, lo) = match front.lo_phases(first, take, clock)? {
             Some(p) if !p.is_empty() => (1u32, stream.clone_htod(&p)?),
             _ => (0, stream.alloc_zeros::<u64>(1)?),
         };
@@ -554,6 +696,33 @@ impl Device {
             // phases when the LO stage is on.
             unsafe { b.launch(grid(n)?) }?;
         }
+        Ok(Front {
+            x,
+            take,
+            first,
+            stream: Arc::clone(stream),
+        })
+    }
+
+    /// The rest of the virtual-receiver chain, with the channel's state (contracts §5.4,
+    /// §23.4). Block `block` must be the next one `state` accepts.
+    pub(crate) fn finalize_receiver(
+        &self,
+        front: Front,
+        state: &mut ReceiverChannelState,
+        block: u64,
+    ) -> Result<ChannelOutput, CudaError> {
+        let Front {
+            x,
+            take,
+            first,
+            stream,
+        } = front;
+        state.check_next(block, first)?;
+        let c = state.constants();
+        let hist = state.history();
+        let stream = &stream;
+        let n = take as u64;
 
         // Stage 5: decimation with the owner's history.
         let (first_out, nout) = state.output_span(first, n)?;
@@ -847,7 +1016,9 @@ impl Device {
 mod tests {
     use std::mem::{offset_of, size_of};
 
-    use iqsim_worklist::{AmplitudePoly, EdgeTableHeader, PathSegment, Pulse, SourceWindowHeader};
+    use iqsim_worklist::{
+        AmplitudePoly, ChipWindow, EdgeTableHeader, PathSegment, Pulse, SourceWindowHeader,
+    };
 
     /// The kernels read these offsets (struct definitions in iqsim.cu).
     #[test]
@@ -878,6 +1049,13 @@ mod tests {
         assert_eq!(offset_of!(EdgeTableHeader, peak), 32);
         assert_eq!(size_of::<SourceWindowHeader>(), 24);
         assert_eq!(offset_of!(SourceWindowHeader, log2_up), 8);
+        assert_eq!(offset_of!(SourceWindowHeader, form), 12);
         assert_eq!(offset_of!(SourceWindowHeader, peak), 16);
+        assert_eq!(size_of::<ChipWindow>(), 32);
+        assert_eq!(offset_of!(ChipWindow, first_word), 8);
+        assert_eq!(offset_of!(ChipWindow, chips), 12);
+        assert_eq!(offset_of!(ChipWindow, newest), 16);
+        assert_eq!(offset_of!(ChipWindow, branch), 20);
+        assert_eq!(offset_of!(ChipWindow, kernel), 24);
     }
 }

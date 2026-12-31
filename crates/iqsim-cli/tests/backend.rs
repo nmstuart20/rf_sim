@@ -511,3 +511,261 @@ fn expanded_waveforms_replay_on_each_device() {
         std::fs::remove_dir_all(out).unwrap();
     }
 }
+
+/// Scenes with satellites, whose chips a GPU filters itself (contracts §5.6), by name.
+#[cfg(feature = "cuda")]
+fn chip_scenes(dir: &Path) -> Vec<(&'static str, PathBuf)> {
+    use iqsim_terrain::synth::{GeoTiffSpec, RasterType, geotiff_bytes};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for f in [
+        "examples/gnss/brdc1800_24n_subset.24n",
+        "library/receivers/gnss_l1.toml",
+        "examples/iq/chirp_2msps.sigmf-meta",
+        "examples/iq/chirp_2msps.sigmf-data",
+    ] {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::copy(root.join(f), dir.join(f)).unwrap();
+    }
+    let hills = GeoTiffSpec::geographic(101, 101, -105.3, 40.05, 0.001, 0.001, RasterType::Point);
+    let height = |lat: f64, lon: f64| 1500.0 + 20.0 * libm::sin(300.0 * (lat + lon));
+    std::fs::create_dir_all(dir.join("examples/terrain")).unwrap();
+    std::fs::write(
+        dir.join("examples/terrain/map.tif"),
+        geotiff_bytes(&hills, height),
+    )
+    .unwrap();
+
+    let edit = |text: &str, from: &str, to: &str| {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text.replace(from, to)
+    };
+    let gnss = include_str!("../../../examples/gnss_static.toml");
+    let lasting = |ms: u32| edit(gnss, "\"100 ms\"", &format!("\"{ms} ms\""));
+    let site = gnss.lines().find(|l| l.starts_with("position = ")).unwrap();
+    // The new ephemerides start two hours early and arrive in this run.
+    let turning = edit(
+        &edit(
+            &lasting(8),
+            site,
+            "position = { lat = 40.0, lon = -105.25, alt = \"FL100\" }\n\
+         trajectory = { kind = \"maneuvers\", heading = \"80 deg\", speed = \"250 kt\", \
+         maneuvers = [{ kind = \"turn\", bank = \"25 deg\", direction = \"right\", \
+         by = \"30 deg\" }] }",
+        ),
+        "12:25:37Z",
+        "13:59:42.074Z",
+    );
+    let reflecting = edit(
+        &lasting(2),
+        "[gnss]\n",
+        "[terrain]\npath = \"terrain\"\n\n[propagation]\nreflection = {}\n\n[gnss]\n",
+    );
+    // The recording is not there yet when the run starts.
+    let mixed = lasting(6)
+        + r#"
+[[platforms]]
+name = "mast"
+position = { lat = 40.01, lon = -105.25, alt = "1660 m HAE" }
+
+[[emitters]]
+name = "tone"
+platform = "mast"
+frequency = "1575.9 MHz"
+power = "-90 dBm"
+behavior = "always_on"
+waveform = "cw"
+
+[[emitters]]
+name = "recorded"
+platform = "mast"
+frequency = "1575.0 MHz"
+power = "-90 dBm"
+behavior = "always_on"
+waveform = "iq_file"
+iq_file = { path = "iq/chirp_2msps", start = "2.5 ms", end = "loop", normalization = "full_scale", sample_rate = "2 MS/s" }
+"#;
+    [
+        ("constellation", lasting(20)),
+        ("turning", turning),
+        ("reflecting", reflecting),
+        ("mixed", mixed),
+    ]
+    .map(|(name, text)| {
+        let file = dir.join(format!("examples/{name}.toml"));
+        std::fs::write(&file, text).unwrap();
+        (name, file)
+    })
+    .into()
+}
+
+/// Chips filtered on a worker or on any GPU, whole or split, give one run: the same
+/// samples, truth and manifest hash, at every thread count, and each replays the other.
+#[cfg(feature = "cuda")]
+#[test]
+fn satellites_render_the_same_on_every_device() {
+    let info = sim(&["backend", "--json"], &[]);
+    let info: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+    let gpus: Vec<String> = info["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| format!("cuda:{}", d["ordinal"]))
+        .collect();
+    if gpus.is_empty() {
+        eprintln!("skipping satellites on GPUs: {}", info["unavailable"]);
+        return;
+    }
+    let dir = temp("satellites");
+    let mut setups: Vec<(String, &str, &str)> = Vec::new();
+    for (gpu, threads) in gpus
+        .iter()
+        .flat_map(|g| ["1", "2", "7", "16"].map(|t| (g, t)))
+    {
+        setups.push((gpu.clone(), "channels", threads));
+    }
+    setups.push((format!("cpu,{}", gpus[0]), "split", "4"));
+    if gpus.len() > 1 {
+        setups.push((gpus.join(","), "split", "4"));
+        setups.push((format!("cpu,{}", gpus.join(",")), "split", "7"));
+    }
+    let run = |file: &Path, out: &Path, extra: &[&str]| {
+        let mut args = vec!["run", "--offline", file.to_str().unwrap()];
+        args.extend(["--out", out.to_str().unwrap()]);
+        args.extend_from_slice(extra);
+        let r = sim(&args, &[]);
+        assert!(r.status.success(), "{extra:?}: {}", text(&r.stderr));
+        text(&r.stdout).replace(&out.display().to_string(), "<out>")
+    };
+    let replay = |out: &Path, backend: &str| {
+        let manifest = out.join("run/manifest.json");
+        let manifest = manifest.to_str().unwrap();
+        let r = sim(&["replay", manifest, "--backend", backend], &[]);
+        assert!(r.status.success(), "{backend}: {}", text(&r.stderr));
+    };
+    let check = |name: &str, file: &Path| {
+        let cpu = dir.join(format!("{name}-cpu"));
+        let reference = run(file, &cpu, &["--backend", "cpu", "--threads", "8"]);
+        for (i, (backend, partition, threads)) in setups.iter().enumerate() {
+            let out = dir.join(format!("{name}-{i}"));
+            let extra = [
+                "--backend",
+                backend,
+                "--partition",
+                partition,
+                "--threads",
+                threads,
+            ];
+            assert_eq!(run(file, &out, &extra), reference, "{name} {extra:?}");
+        }
+        for gpu in &gpus {
+            replay(&cpu, gpu);
+        }
+        replay(&dir.join(format!("{name}-0")), "cpu");
+    };
+    let scenes = chip_scenes(&dir);
+    std::thread::scope(|scope| {
+        for (name, file) in &scenes {
+            scope.spawn(|| check(name, file));
+        }
+    });
+
+    // A scene over its headroom is refused with the same words.
+    let mixed = std::fs::read_to_string(dir.join("examples/mixed.toml")).unwrap();
+    let loud = dir.join("examples/loud.toml");
+    let louder = mixed.replacen("\"-90 dBm\"", "\"190 dBm\"", 1);
+    std::fs::write(&loud, louder).unwrap();
+    let error = |backend: &str| {
+        let out = dir.join(format!("loud-{}", backend.replace(':', "-")));
+        let (file, out) = (loud.to_str().unwrap(), out.to_str().unwrap());
+        let r = sim(
+            &["run", "--offline", file, "--out", out, "--backend", backend],
+            &[],
+        );
+        assert!(!r.status.success());
+        let all = text(&r.stderr);
+        all.lines().last().unwrap().to_owned()
+    };
+    let expected = error("cpu");
+    assert!(expected.contains("headroom"), "{expected}");
+    for gpu in &gpus {
+        assert_eq!(error(gpu), expected, "{gpu}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `sim bench --profile` measures a machine profile that `dry-run` and `run` read, and a
+/// bad profile is refused with a reason.
+#[test]
+fn a_machine_profile_is_measured_and_read() {
+    let dir = temp("profile");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("machine.json");
+    let f = file.to_str().unwrap();
+    let r = sim(
+        &[
+            "bench",
+            "--backend",
+            "cpu",
+            "--no-sinks",
+            "--block",
+            "2000",
+            "--repeats",
+            "1",
+            "--threads",
+            "2",
+            "--profile",
+            f,
+        ],
+        &[],
+    );
+    assert!(r.status.success(), "{}", text(&r.stderr));
+    let example = example();
+    let estimate = |extra: &[&str]| {
+        let mut args = vec!["dry-run", "--json", example.as_str()];
+        args.extend_from_slice(extra);
+        let r = sim(&args, &[]);
+        assert!(r.status.success(), "{}", text(&r.stderr));
+        let v: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+        v["estimate"].clone()
+    };
+    let measured = estimate(&["--profile", f]);
+    assert_eq!(measured["measured"], true);
+    assert_eq!(measured["threads"], 2);
+    assert!(measured["load"].as_f64().unwrap() > 0.0);
+    let assumed = estimate(&["--threads", "3"]);
+    assert_eq!(assumed["measured"], false);
+    assert_eq!(assumed["threads"], 3);
+    // A GPU that this machine need not have.
+    let gpu = estimate(&["--backend", "cuda:7"]);
+    let loads = gpu["loads"].as_array().unwrap();
+    assert!(loads.iter().any(|l| l["name"] == "GPU cuda:7"), "{gpu}");
+
+    let good = std::fs::read_to_string(&file).unwrap();
+    let bad = dir.join("bad.json");
+    let b = bad.to_str().unwrap();
+    for (from, to, why) in [
+        (
+            "iqsim-machine-profile/1",
+            "iqsim-machine-profile/9",
+            "schema",
+        ),
+        ("\"solve\"", "\"slove\"", "unknown field `slove`"),
+        (
+            "\"threads\": 2",
+            "\"threads\": 0",
+            "threads must be from 1 to 4096",
+        ),
+        ("\"schema\"", "\"name\"", "not a machine profile"),
+    ] {
+        std::fs::write(&bad, good.replacen(from, to, 1)).unwrap();
+        for args in [
+            vec!["dry-run", "--profile", b, &example],
+            vec!["run", "--offline", &example, "--out", b, "--profile", b],
+        ] {
+            let r = sim(&args, &[]);
+            assert_eq!(r.status.code(), Some(1), "{args:?}");
+            assert!(text(&r.stderr).contains(why), "{}", text(&r.stderr));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

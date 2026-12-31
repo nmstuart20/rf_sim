@@ -19,9 +19,10 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use crate::estimate::work::{self, BlockWork};
 use iqsim_core::Delay;
-use iqsim_waveform::WindowSamples;
-use iqsim_worklist::{WindowPart, peak_abs};
+use iqsim_waveform::{ChipBits, WindowSamples};
+use iqsim_worklist::{ChipWindow, WindowPart, peak_abs};
 
 use super::*;
 use crate::geometry::Coord;
@@ -71,7 +72,7 @@ const PIECE_SUMS: u64 = 1 << 18;
 
 /// Links whose latest fits together cost at least this much go to a worker of their own.
 /// Cheaper links share one, so that a block of few links is fitted inline.
-const FIT_BATCH_NS: u64 = 100_000;
+pub(crate) const FIT_BATCH_NS: u64 = 100_000;
 
 /// Points of a chip window are computed one by one only when the paths read at most about
 /// half of them: six points per output sample, at least this many points apart.
@@ -96,6 +97,24 @@ struct Pending {
     kernel: Arc<ResampleKernel>,
 }
 
+/// Cuts items with these costs into batches of at most [`FIT_BATCH_NS`], in order; a dearer
+/// item is alone. The links of a batch are fitted one after the other for every block, so
+/// one that shared its batch with a dear one would add to what a block has to wait for.
+fn batches(costs: impl Iterator<Item = u64>) -> Vec<core::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let (mut start, mut end, mut sum) = (0, 0, 0_u64);
+    for cost in costs {
+        if end > start && sum.saturating_add(cost) > FIT_BATCH_NS {
+            out.push(start..end);
+            (start, sum) = (end, 0);
+        }
+        sum = sum.saturating_add(cost);
+        end += 1;
+    }
+    out.push(start..end);
+    out
+}
+
 /// What a block's build starts from.
 pub(crate) struct BlockInputs {
     pub(super) b: u64,
@@ -116,8 +135,25 @@ pub(crate) struct LinkBuild {
     windows: Result<Vec<Pending>, SceneError>,
 }
 
+/// Who computes the points of a chip source's windows (contracts §5.6). Neither choice
+/// changes a sample.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ChipFilter {
+    /// Stage 1 on the workers: the work list holds the points.
+    Host,
+    /// The device that renders the work list, which holds the chips. A window that reads
+    /// anything but ±1 is still filtered on the host.
+    Device,
+}
+
 /// One stage-1 window, its samples read and its points not yet computed.
 struct Window {
+    /// The chips, for a window that the device filters. It has no pieces.
+    chips: Option<ChipBits>,
+    /// Number of points.
+    len: usize,
+    /// A bound of |point| known without computing any: for sources of chips.
+    bound: Option<f64>,
     kernel: Arc<ResampleKernel>,
     samples: WindowSamples,
     scale: f64,
@@ -292,11 +328,81 @@ impl SceneBuilder<'_> {
         let links = (0..self.links.len())
             .map(|i| self.prepare_link(&inputs, i, times))
             .collect::<Result<Vec<_>, _>>()?;
-        let plan = self.plan_windows(links, times)?;
+        let plan = self.plan_windows(links, ChipFilter::Host, times)?;
         let pieces = (0..plan.pieces())
             .map(|p| plan.filter(p, times))
             .collect::<Vec<_>>();
         self.assemble(&inputs, &plan, pieces, times)
+    }
+
+    /// [`build_block_with`](Self::build_block_with) in the form for a GPU, with the work it
+    /// takes. The windows of chips are not filtered.
+    pub(crate) fn survey_block(
+        &self,
+        b: u64,
+        emissions: &[Arc<Emission>],
+    ) -> Result<(BlockWorkList, BlockLog, BlockWork), SceneError> {
+        let mut times = BuildTimes::default();
+        let inputs = self.begin(b, emissions, &mut times)?;
+        let mut links = Vec::with_capacity(self.links.len());
+        let mut work = BlockWork::with_capacity(self.links.len());
+        for i in 0..self.links.len() {
+            let (built, fits) = work::fits_of(|| self.prepare_link(&inputs, i, &mut times));
+            links.push(built?);
+            work.push(fits);
+        }
+        let plan = self.plan_windows(links, ChipFilter::Device, &mut times)?;
+        for w in &plan.windows {
+            self.count_window(w, &mut work);
+        }
+        let pieces = (0..plan.pieces())
+            .map(|p| plan.filter(p, &mut times))
+            .collect::<Vec<_>>();
+        let (list, log) = self.assemble(&inputs, &plan, pieces, &mut times)?;
+        work::add_list(&mut work, &list, &log);
+        Ok((list, log, work))
+    }
+
+    /// The number of links.
+    pub(crate) fn link_count(&self) -> usize {
+        self.links.len()
+    }
+
+    /// Fits link `i` for block `b` only to fill its caches, before a paced run starts:
+    /// its resampling kernels, its first survey of the ground and its first grid cell. A
+    /// failure is left for the block itself to report.
+    pub(crate) fn warm_link(&self, b: u64, emissions: &[Arc<Emission>], i: usize) {
+        let mut times = BuildTimes::default();
+        if let Ok(inputs) = self.begin(b, emissions, &mut times) {
+            let _ = self.prepare_link(&inputs, i, &mut times);
+        }
+    }
+
+    /// Adds what stage 1 of one window costs a worker.
+    fn count_window(&self, w: &Window, work: &mut BlockWork) {
+        let (link, reflected, _) = w.paths[0].key;
+        let LinkWave::Continuous(c) = &self.links[link].wave else {
+            unreachable!("windows belong to continuous links");
+        };
+        let (lo, hi) = w.kernel.tap_range();
+        let taps = (hi - lo + 1) as u64;
+        let points = w.len as u64;
+        let ray = &mut work[link][usize::from(reflected)];
+        if w.kernel.chip_tables().is_none() {
+            ray.taps += points * taps;
+        } else if self.is_sparse(&c.spec, w.kernel.log2_up()) {
+            let read: u64 = w.paths.iter().map(|p| 6 * p.len).sum();
+            ray.chip_sums += read.min(points) * taps.div_ceil(8);
+        } else {
+            ray.chip_sums += points * taps.div_ceil(8);
+        }
+        if let Some(chips) = &w.chips {
+            ray.chip_points += points;
+            ray.upload += 8 * chips.words.len() as u64;
+        } else {
+            ray.points += points;
+            ray.upload += 8 * points;
+        }
     }
 
     /// Stage 1 of the build: the block's extent and pulses.
@@ -326,23 +432,7 @@ impl SceneBuilder<'_> {
     /// The links in link order, cut into batches worth a worker's while. The cut follows
     /// what the links cost in the last block and never affects a result.
     pub(crate) fn link_batches(&self) -> Vec<core::ops::Range<usize>> {
-        let mut out = Vec::new();
-        let (mut start, mut cost) = (0, 0);
-        for (i, link) in self.links.iter().enumerate() {
-            cost += link.cost_ns.load(Ordering::Relaxed);
-            if cost >= FIT_BATCH_NS {
-                out.push(start..i + 1);
-                (start, cost) = (i + 1, 0);
-            }
-        }
-        if start < self.links.len() || out.is_empty() {
-            // A cheap tail joins the batch before it.
-            match out.last_mut() {
-                Some(r) => r.end = self.links.len(),
-                None => out.push(0..self.links.len()),
-            }
-        }
-        out
+        batches(self.links.iter().map(|l| l.cost_ns.load(Ordering::Relaxed)))
     }
 
     /// Fits link `i` and finds the stage-1 windows it needs. Fails with the link's fit
@@ -481,6 +571,7 @@ impl SceneBuilder<'_> {
     pub(crate) fn plan_windows(
         &self,
         links: Vec<LinkBuild>,
+        filter: ChipFilter,
         times: &mut BuildTimes,
     ) -> Result<WindowPlan, SceneError> {
         let mut last = Instant::now();
@@ -505,8 +596,10 @@ impl SceneBuilder<'_> {
             failed: None,
         };
         for paths in groups.into_values() {
-            match self.plan_window(paths, times, &mut last) {
-                Ok(Some((window, points))) => {
+            match self.plan_window(paths, filter, times, &mut last) {
+                Ok(Some(window)) if window.chips.is_some() => plan.windows.push(window),
+                Ok(Some(window)) => {
+                    let points = window.len;
                     // Equal pieces, so that no worker gets a sliver.
                     let n = window.sums(points).div_ceil(PIECE_SUMS).max(1);
                     let index = plan.windows.len();
@@ -526,14 +619,14 @@ impl SceneBuilder<'_> {
         Ok(plan)
     }
 
-    /// The window of one group of segments and its number of points, or `None` when it
-    /// lies in the source's padding.
+    /// The window of one group of segments, or `None` when it lies in the source's padding.
     fn plan_window(
         &self,
         paths: Vec<Pending>,
+        filter: ChipFilter,
         times: &mut BuildTimes,
         last: &mut Instant,
-    ) -> Result<Option<(Window, usize)>, SceneError> {
+    ) -> Result<Option<Window>, SceneError> {
         let index = paths[0].key.0;
         let LinkWave::Continuous(c) = &self.links[index].wave else {
             unreachable!("grouped links are continuous");
@@ -570,11 +663,16 @@ impl SceneBuilder<'_> {
                 .map_err(|_| ContinuousError::Source("source lock poisoned".to_owned()))?;
             kernel.read_window(&c.spec.timeline, src.as_mut(), m_lo, z_len)?
         };
+        let chips = match filter {
+            ChipFilter::Device => kernel.pack_chips(&samples, m_lo, z_len),
+            ChipFilter::Host => None,
+        };
         BuildTimes::lap(&mut times.stage1_ns, last);
         let origin = i128::from(m_lo) << shift;
         // The registers the work list will hold. A coordinate out of range is an error
         // when the window is assembled, so then the points do not matter.
-        let readers = self.is_sparse(&c.spec, log2_up).then(|| {
+        let sparse = chips.is_none() && self.is_sparse(&c.spec, log2_up);
+        let readers = sparse.then(|| {
             paths
                 .iter()
                 .map(|p| {
@@ -585,18 +683,20 @@ impl SceneBuilder<'_> {
                 .collect::<Result<Vec<DelayPoly>, SceneError>>()
                 .ok()
         });
-        Ok(Some((
-            Window {
-                readers: readers.flatten(),
-                kernel,
-                samples,
-                scale: c.spec.scale,
-                m_lo,
-                origin,
-                paths,
-            },
-            z_len,
-        )))
+        // Every chip is ±1 or, before the first and after the last, 0.
+        let bound = kernel.chip_tables().map(|t| t.bound(c.spec.scale));
+        Ok(Some(Window {
+            chips,
+            len: z_len,
+            bound,
+            readers: readers.flatten(),
+            kernel,
+            samples,
+            scale: c.spec.scale,
+            m_lo,
+            origin,
+            paths,
+        }))
     }
 
     /// Whether stage 2 leaves enough of a window's points unread to skip them: only for
@@ -624,18 +724,35 @@ impl SceneBuilder<'_> {
         let mut prepared = PreparedWindows::new();
         let mut pieces = pieces.into_iter();
         for (index, w) in plan.windows.iter().enumerate() {
-            let n = plan.pieces.iter().filter(|(i, _)| *i == index).count();
-            let parts = pieces.by_ref().take(n).collect::<Result<Vec<_>, _>>()?;
-            let peak = parts.iter().map(|p| p.peak).fold(0.0, f64::max);
-            let points: Vec<_> = parts
-                .iter()
-                .map(|p| WindowPart {
-                    len: p.len,
-                    points: &p.points,
-                    runs: p.runs.as_deref(),
-                })
-                .collect();
-            let window = arena.push_parts(w.kernel.log2_up(), &points, peak)?;
+            let window = if let Some(chips) = &w.chips {
+                let len = u32::try_from(w.len).map_err(|_| SceneError::CoordinateRange)?;
+                let tables = w.kernel.chip_tables().expect("a kernel of chips");
+                let window = ChipWindow {
+                    scale: w.scale,
+                    chips: chips.chips,
+                    newest: chips.newest,
+                    branch: chips.branch,
+                    ..ChipWindow::default()
+                };
+                arena.push_chips(len, tables, window, &chips.words)?
+            } else {
+                let n = plan.pieces.iter().filter(|(i, _)| *i == index).count();
+                let parts = pieces.by_ref().take(n).collect::<Result<Vec<_>, _>>()?;
+                let points: Vec<_> = parts
+                    .iter()
+                    .map(|p| WindowPart {
+                        len: p.len,
+                        points: &p.points,
+                        runs: p.runs.as_deref(),
+                    })
+                    .collect();
+                // The bound of a source of chips is the same whoever filters it, so every
+                // backend proves the same headroom (contracts §2).
+                let peak = w
+                    .bound
+                    .unwrap_or_else(|| parts.iter().map(|p| p.peak).fold(0.0, f64::max));
+                arena.push_parts(w.kernel.log2_up(), &points, peak)?
+            };
             let peak = f64::from(arena.headers[window as usize].peak);
             for p in &w.paths {
                 let local = p.w0 - w.origin;
@@ -709,6 +826,22 @@ mod tests {
                 assert!(seen == read, "{pieces} pieces");
             }
         }
+    }
+
+    #[test]
+    fn a_dear_link_is_fitted_alone() {
+        const N: u64 = FIT_BATCH_NS;
+        let cut = |costs: &[u64]| {
+            batches(costs.iter().copied())
+                .into_iter()
+                .map(|r| (r.start, r.end))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(cut(&[]), [(0, 0)]);
+        assert_eq!(cut(&[0, 0, 0]), [(0, 3)]);
+        assert_eq!(cut(&[N / 2, N / 2, 1]), [(0, 2), (2, 3)]);
+        assert_eq!(cut(&[1, 3 * N, 1, 1]), [(0, 1), (1, 2), (2, 4)]);
+        assert_eq!(cut(&[2 * N, 2 * N]), [(0, 1), (1, 2)]);
     }
 
     #[test]

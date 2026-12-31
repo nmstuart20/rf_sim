@@ -43,6 +43,16 @@ Output budget (offline: rates at real-time pacing; an overload only slows the ru
   scratch_disk  disk  3.20 Gb/s  10 %      2.88 Gb/s  640 Mb/s  0 b/s  sum      22 %  ok
   emitter partitions: none (CPU backend, one partition per target)
 
+Real time (an estimate for an unmeasured machine; measure it with `sim bench --profile <file>`; contracts §34)
+  Yes. Delivery to the sinks needs 32 % of real time.
+  Load (mean, busiest stretch):
+    The 8 threads                         24 %    24 %
+    The slowest link's path fits          10 %    10 %
+    Reading sources in order               1 %     1 %
+    The ordered stage                     12 %    12 %
+    Delivery to the sinks                 32 %    32 %
+    Resource scratch_disk                 22 %    22 %
+
 Diagnostics
 terrain.toml:29:8: warning: emitter "cw" is on platform "beacon", which has no mounts: it radiates isotropically at the platform's reference point
 29 | name = "cw"

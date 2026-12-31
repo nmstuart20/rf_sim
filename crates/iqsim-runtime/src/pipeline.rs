@@ -47,13 +47,15 @@ use iqsim_core::{
 };
 use iqsim_receiver::chain::{ReceiverFront, ReceiverInput};
 use iqsim_receiver::{PortConverter, ReceiverChannelState, Samples};
-use iqsim_render::device::{Assignment, BlockSums, FinalizeError, RenderDevice, render_assigned};
+use iqsim_render::device::{
+    Assignment, BlockSums, DeviceKind, FinalizeError, RenderDevice, render_assigned,
+};
 use iqsim_render::{Backend, CpuBackend};
 
 use crate::link::LinkModel;
 use crate::offline::{GeometryLog, PathFitSummary, RunError};
 use crate::plan::{ResolvedEmitter, RunPlan, StreamPlan};
-use crate::scene::{BlockLog, SceneBuilder, SceneError};
+use crate::scene::{BlockLog, ChipFilter, SceneBuilder, SceneError};
 
 /// Extra filter support beyond the response's own, in target samples, on each side
 /// of an arrival (the fitted delay may differ from the link query's by a fraction of
@@ -671,16 +673,47 @@ impl<'p> Pipeline<'p> {
         Ok(Some(output))
     }
 
-    /// Runs behavior and builds the next block's work lists for every rendered stream
-    /// without rendering them (`sim dry-run`): (stream index, work list, fit log), or
-    /// `None` when the run is complete.
-    pub(crate) fn survey_step(&mut self) -> Result<Option<Work>, RunError> {
+    /// Runs behavior and builds the next block's work lists for every rendered stream, in
+    /// the form for a GPU, without rendering them (`sim dry-run`), or `None` when the run
+    /// is complete.
+    pub(crate) fn survey_step(&mut self) -> Result<Option<Vec<Surveyed>>, RunError> {
         let b = self.next_block;
         if b >= self.nblocks {
             return Ok(None);
         }
         let job = self.reserve_block()?;
-        Ok(Some(build(&self.renderers, b, job)?))
+        let mut out = Vec::with_capacity(job.len());
+        for (i, emissions, builder) in job {
+            let render = self.renderers[i].as_ref().expect("active stream");
+            let builder = builder.as_deref().unwrap_or(&render.builder);
+            let (list, log, work) = builder.survey_block(b, &emissions)?;
+            out.push(Surveyed {
+                stream: i,
+                list,
+                log,
+                work,
+            });
+        }
+        Ok(Some(out))
+    }
+
+    /// What the estimate needs to know about the rendered streams (contracts §34).
+    pub(crate) fn stream_facts(&self) -> Vec<Option<crate::estimate::StreamFacts>> {
+        let facts = |(s, owner): (&StreamRun<'_>, &Option<Owner>)| {
+            let owner = owner
+                .as_ref()
+                .filter(|_| !s.plan.resolved.sinks.is_empty())?;
+            Some(crate::estimate::StreamFacts::new(
+                s.plan,
+                owner.chain.as_ref(),
+            ))
+        };
+        self.streams.iter().zip(&self.owners).map(facts).collect()
+    }
+
+    /// How long a block may wait before its release: the latency budget less the lookahead.
+    pub(crate) fn buffer_ps(&self) -> i64 {
+        self.budget_ps - self.lookahead_ps
     }
 
     /// The number of blocks of the run.
@@ -811,6 +844,15 @@ impl<'p> Pipeline<'p> {
 }
 
 type Job<'p> = Vec<(usize, Vec<Arc<Emission>>, Option<Arc<SceneBuilder<'p>>>)>;
+/// One stream's block of a survey.
+pub(crate) struct Surveyed {
+    /// The stream's index.
+    pub(crate) stream: usize,
+    pub(crate) list: iqsim_worklist::BlockWorkList,
+    pub(crate) log: BlockLog,
+    pub(crate) work: crate::estimate::BlockWork,
+}
+
 type StreamWork = (usize, iqsim_worklist::BlockWorkList, BlockLog);
 type Work = Vec<StreamWork>;
 
@@ -826,6 +868,31 @@ fn prepare_tables(plan: &RunPlan, renderers: &[Option<Render<'_>>]) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Fills the links' caches for the first block on `threads` threads. Building the resampling
+/// kernels of a constellation takes longer than a block may wait once pacing has started.
+fn warm(renderers: &[Option<Render<'_>>], job: &Job<'_>, threads: usize) {
+    let links: Vec<_> = job
+        .iter()
+        .filter_map(|(i, emissions, builder)| {
+            let own = &renderers[*i].as_ref()?.builder;
+            Some((builder.as_deref().unwrap_or(own), emissions))
+        })
+        .flat_map(|(builder, e)| (0..builder.link_count()).map(move |l| (builder, e, l)))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(links.len()) {
+            scope.spawn(|| {
+                while let Some((builder, emissions, link)) =
+                    links.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    builder.warm_link(0, emissions, *link);
+                }
+            });
+        }
+    });
 }
 
 /// Builds a block's work lists on this thread.
@@ -845,8 +912,8 @@ fn build(renderers: &[Option<Render<'_>>], b: u64, job: Job<'_>) -> Result<Work,
 enum TapInput {
     Receiver(ReceiverInput),
     Port(Samples),
-    /// A complete sum resident on the device that finalizes it, in the ordered stage
-    /// with the channel's state (contracts §24).
+    /// A complete sum, through the receiver stages without state, on the device that
+    /// finalizes it in the ordered stage with the channel's state (contracts §24).
     Device {
         device: usize,
         sums: Box<dyn iqsim_render::device::ResidentSums>,
@@ -894,6 +961,25 @@ pub(crate) enum Renderer<'a> {
     Backend(&'a (dyn Backend + Sync)),
     /// Several devices with per-stream assignments.
     Devices(&'a DeviceSet),
+}
+
+impl Renderer<'_> {
+    /// Who filters the chip sources of stream `i`: its device when GPUs alone render it. A
+    /// part on the CPU would filter one window for each of its samples' reads, so the
+    /// workers do it once for every part.
+    fn chip_filter(&self, i: usize) -> ChipFilter {
+        let gpus = |set: &DeviceSet| {
+            set.assignments[i].as_ref().is_some_and(|a| {
+                a.parts
+                    .iter()
+                    .all(|p| set.devices[p.device].desc().kind == DeviceKind::Gpu)
+            })
+        };
+        match self {
+            Self::Devices(set) if gpus(set) => ChipFilter::Device,
+            _ => ChipFilter::Host,
+        }
+    }
 }
 
 fn finalize_err(e: FinalizeError) -> RunError {
@@ -965,12 +1051,22 @@ fn compute_stream(
                     .map_err(finalize_err)?,
             )
         }
-        (BlockSums::Resident { device, sums }, Some(_)) => TapInput::Device {
-            device,
-            sums,
-            take: take as usize,
-            first,
-        },
+        (BlockSums::Resident { device, sums }, Some(front)) => {
+            let Renderer::Devices(set) = renderer else {
+                unreachable!("a backend returns host sums")
+            };
+            // The stages without state run here, as on the host: only the rest waits for
+            // the blocks before it.
+            let at = SampleIndex::new(first);
+            TapInput::Device {
+                device,
+                sums: set.devices[device]
+                    .prepare_receiver(sums, take as usize, front, at, &s.clock)
+                    .map_err(finalize_err)?,
+                take: take as usize,
+                first,
+            }
+        }
     };
     trace.lock().unwrap().received(start.elapsed());
     Ok((i, log, input))

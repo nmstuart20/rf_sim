@@ -67,7 +67,9 @@
 //! filter halo past the end still reads zeros.
 
 use std::fmt;
+use std::sync::Arc;
 
+use iqsim_core::chips::{CHIP_PATTERNS, ChipTables};
 use iqsim_core::{ResponseError, ResponseSpec, SampleRate, TapKind, TapResponse, TapResponseId};
 
 use crate::edge::{GL_NODES, GL_WEIGHTS};
@@ -82,9 +84,6 @@ pub const FARROW_ERROR_BOUND: f64 = 2e-6;
 /// Bound on the change of any kernel tap between quadrature resolutions, relative to
 /// the largest tap.
 pub const KERNEL_QUADRATURE_BOUND: f64 = 1e-9;
-
-/// Patterns of eight chips of which a kernel stores the sums.
-const CHIP_PATTERNS: usize = 128;
 
 /// Taps at the start of a group of eight whose sums have a table of their own, and the
 /// patterns stored of them.
@@ -333,11 +332,8 @@ pub struct ResampleKernel {
     /// `taps_re[(i − i_lo)·U + j] + j·taps_im[…] = K(j/U + i)`.
     taps_re: Vec<f64>,
     taps_im: Vec<f64>,
-    /// For a source of chips: the sums of eight consecutive taps for every pattern of ±1
-    /// chips whose last chip is −1, `[group][pattern][branch]`. Bit b of the pattern is
-    /// the chip of the group's tap b. The other patterns are complements, with exactly
-    /// negated sums. Empty for sampled sources.
-    chip_sums: Vec<[f64; 2]>,
+    /// For a source of chips, the sums of eight consecutive taps.
+    chip_tables: Option<Arc<ChipTables>>,
     /// The same sums over the first six taps of each group only, for the patterns whose
     /// sixth chip is −1.
     chip_heads: Vec<[f64; 2]>,
@@ -454,6 +450,14 @@ fn band_edge(r: &TapResponse) -> f64 {
     r.cutoff_hz() + 8.0 * core::f64::consts::SQRT_2 * r.sigma_hz()
 }
 
+/// The highest |frequency| (Hz) the filtered envelope can carry above the responses'
+/// stopbands, at a carrier `offset_hz` from the target's centre.
+fn band_limit(phi: &TapResponse, h: &TapResponse, offset_hz: f64) -> f64 {
+    let f_stop_phi = phi.spec().stopband_edge_uhz as f64 * 1e-6;
+    let f_stop_h = h.spec().stopband_edge_uhz as f64 * 1e-6;
+    f_stop_phi.min(offset_hz.abs() + f_stop_h)
+}
+
 /// The oversampling exponent for a filtered envelope that reaches `f_max` Hz at native
 /// rate `rate_hz`, with ν_max and the Farrow error there.
 fn oversampling(f_max: f64, rate_hz: f64) -> (u32, f64, f64) {
@@ -466,6 +470,37 @@ fn oversampling(f_max: f64, rate_hz: f64) -> (u32, f64, f64) {
         }
         log2_up += 1;
     }
+}
+
+/// Time support of K, native samples: supp φ + supp h, plus the chip's \[0, 1).
+fn support(phi: &TapResponse, h: &TapResponse, rate_hz: f64, chips: bool) -> (f64, f64) {
+    let (h_lo, h_hi) = h.support_s();
+    let t_phi = phi.half_width_s();
+    let chip = if chips { 1.0 } else { 0.0 };
+    ((h_lo - t_phi) * rate_hz, (h_hi + t_phi) * rate_hz + chip)
+}
+
+/// The first and last native tap of a kernel with that support, over all branches.
+fn tap_span(t_lo: f64, t_hi: f64) -> (i64, i64) {
+    (libm::floor(t_lo) as i64 - 1, libm::ceil(t_hi) as i64)
+}
+
+/// An upper bound on the bytes of [`ResampleKernel::chip_tables`] for chips at `rate` behind
+/// `phi` into `h`, at any carrier offset up to `offset_uhz` either way, without building the
+/// kernel.
+pub fn max_chip_table_bytes(
+    rate: SampleRate,
+    phi: &TapResponse,
+    h: &TapResponse,
+    offset_uhz: u64,
+) -> u64 {
+    let rate_hz = rate.num() as f64 / rate.den() as f64;
+    let (t_lo, t_hi) = support(phi, h, rate_hz, true);
+    let (i_lo, i_hi) = tap_span(t_lo, t_hi);
+    let taps = (i_hi - i_lo + 1).clamp(1, MAX_KERNEL_TAPS) as u64;
+    let (log2_up, ..) = oversampling(band_limit(phi, h, offset_uhz as f64 * 1e-6), rate_hz);
+    let sums = (taps.div_ceil(8) * CHIP_PATTERNS as u64) << log2_up;
+    sums * size_of::<[f64; 2]>() as u64
 }
 
 /// An upper bound on [`ResampleKernel::log2_up`] for a source of native rate `rate` and
@@ -524,21 +559,13 @@ impl ResampleKernel {
         let rate = key.chips.unwrap_or(phi.rate());
         let rate_hz = rate.num() as f64 / rate.den() as f64;
         let offset_hz = offset_uhz as f64 * 1e-6;
-        // Oversampling: the highest |frequency| z can carry above the responses'
-        // stopbands, as cycles per native sample.
-        let f_stop_phi = phi.spec().stopband_edge_uhz as f64 * 1e-6;
-        let f_stop_h = h.spec().stopband_edge_uhz as f64 * 1e-6;
-        let f_max = f_stop_phi.min(offset_hz.abs() + f_stop_h);
+        // Oversampling: the highest |frequency| z can carry, as cycles per native sample.
+        let f_max = band_limit(phi, h, offset_hz);
         let (log2_up, nu_max, farrow_error) = oversampling(f_max, rate_hz);
         let up = 1i64 << log2_up;
 
-        // Time support of K, native samples: supp φ + supp h, plus the chip's [0, 1).
-        let (h_lo, h_hi) = h.support_s();
-        let t_phi = phi.half_width_s();
-        let t_lo = (h_lo - t_phi) * rate_hz;
-        let t_hi = (h_hi + t_phi) * rate_hz + if key.chips.is_some() { 1.0 } else { 0.0 };
-        let i_lo = libm::floor(t_lo) as i64 - 1;
-        let i_hi = libm::ceil(t_hi) as i64;
+        let (t_lo, t_hi) = support(phi, h, rate_hz, key.chips.is_some());
+        let (i_lo, i_hi) = tap_span(t_lo, t_hi);
         let taps_per_branch = i_hi - i_lo + 1;
         if taps_per_branch > MAX_KERNEL_TAPS {
             return Err(ContinuousError::KernelLength);
@@ -629,7 +656,7 @@ impl ResampleKernel {
                 .collect()
         };
         let (taps_re, taps_im) = (by_tap(0), by_tap(1));
-        let mut chip_sums = Vec::new();
+        let mut chip_tables = None;
         let mut chip_taps: Vec<[f64; 2]> = Vec::new();
         let mut chip_heads = Vec::new();
         if key.chips.is_some() {
@@ -650,6 +677,7 @@ impl ResampleKernel {
                 }
                 sum
             };
+            let mut chip_sums = Vec::new();
             for group in chip_taps.chunks(8 * up) {
                 for p in 0..CHIP_PATTERNS {
                     chip_sums.extend((0..up).map(|j| sum(group, 8, p, j)));
@@ -658,6 +686,9 @@ impl ResampleKernel {
                     chip_heads.extend((0..up).map(|j| sum(group, HEAD_TAPS, p, j)));
                 }
             }
+            let taps = taps_per_branch as usize;
+            let tables = ChipTables::new(log2_up, taps, chip_sums, l1_max);
+            chip_tables = Some(Arc::new(tables.ok_or(ContinuousError::Range)?));
         }
         Ok(Self {
             key,
@@ -666,7 +697,7 @@ impl ResampleKernel {
             taps_per_branch: taps_per_branch as usize,
             taps_re,
             taps_im,
-            chip_sums,
+            chip_tables,
             chip_heads,
             chip_taps,
             l1_max,
@@ -764,7 +795,7 @@ impl ResampleKernel {
             timeline.read(src, first, &mut x)?;
         }
         let mut chips: Vec<(u8, u32)> = Vec::new();
-        if !self.chip_sums.is_empty() {
+        if self.chip_tables.is_some() {
             let (mut signs, mut run) = (0_u8, 0_u32);
             chips.extend(x.iter().map(|v| {
                 signs = (signs << 1) | u8::from(v[0] > 0.0);
@@ -812,11 +843,13 @@ impl ResampleKernel {
             let newest = (n - self.i_lo - first) as usize;
             // All ±1: sum eight taps at a time. The choice depends only on the samples a
             // point reads, never on where the window starts.
-            if self.all_chips(chips, newest) {
+            if let Some(tables) = &self.chip_tables
+                && self.all_chips(chips, newest)
+            {
                 z.fill([0.0; 2]);
-                for g in 0..self.chip_groups() {
-                    let (row, sign) = self.chip_row(chips, newest, g);
-                    let row = &self.chip_sums[row + j0..row + j0 + len];
+                for g in 0..tables.groups() {
+                    let (row, sign) = tables.row(g, chips[newest - 8 * g].0);
+                    let row = &tables.sums()[row + j0..row + j0 + len];
                     for (z, t) in z.iter_mut().zip(row) {
                         z[0] += sign * t[0];
                         z[1] += sign * t[1];
@@ -908,21 +941,35 @@ impl ResampleKernel {
             .is_some_and(|c| c.1 as usize >= self.taps_per_branch)
     }
 
-    /// Groups of eight taps.
-    #[inline]
-    fn chip_groups(&self) -> usize {
-        (self.chip_sums.len() / CHIP_PATTERNS) >> self.log2_up
+    /// The tables of a source of chips.
+    pub fn chip_tables(&self) -> Option<&Arc<ChipTables>> {
+        self.chip_tables.as_ref()
     }
 
-    /// Where the sums of tap group `g` start for the chips that end at `newest`, and the
-    /// sign to give them: a pattern's complement has exactly the negated sum.
-    #[inline]
-    fn chip_row(&self, chips: &[(u8, u32)], newest: usize, g: usize) -> (usize, f64) {
-        let signs = usize::from(chips[newest - 8 * g].0);
-        let negate = signs >= CHIP_PATTERNS;
-        let pattern = if negate { 255 - signs } else { signs };
-        let row = (g * CHIP_PATTERNS + pattern) << self.log2_up;
-        (row, if negate { -1.0 } else { 1.0 })
+    /// `samples` packed for a backend that filters the z points `[m_lo, m_lo + len)`
+    /// itself, or `None` unless every tap of every one of them reads ±1.
+    pub fn pack_chips(&self, samples: &WindowSamples, m_lo: i64, len: usize) -> Option<ChipBits> {
+        self.chip_tables.as_ref()?;
+        let (lo, hi) = self.source_span(m_lo, len);
+        let at = |n: i64| usize::try_from(n - samples.first).ok();
+        let (lo, hi) = (at(lo)?, at(hi)?);
+        // The run of ±1 that ends at the last sample must reach back to the first.
+        if samples.chips.get(hi)?.1 as usize <= hi.checked_sub(lo)? {
+            return None;
+        }
+        let chips = hi - lo + 1;
+        // The newest chip comes first, so that bit i after a point's newest chip is the
+        // chip of its tap i. The taps of the last group's padding read zeros.
+        let mut words = vec![0_u32; (chips + 8).div_ceil(32)];
+        for (i, v) in samples.x[lo..=hi].iter().rev().enumerate() {
+            words[i / 32] |= u32::from(v[0] > 0.0) << (i % 32);
+        }
+        Some(ChipBits {
+            words,
+            chips: u32::try_from(chips).ok()?,
+            newest: self.taps_per_branch as u32 - 1,
+            branch: (m_lo & ((1 << self.log2_up) - 1)) as u32,
+        })
     }
 
     /// The table rows that make up the sums of the ±1 samples that end at `newest`.
@@ -946,7 +993,7 @@ impl ResampleKernel {
     }
 
     /// Sums `N` branches from `j0`. It adds the same taps in the same order as
-    /// [`chip_sums`](Self::chip_sums), and so has its bits, but starts from the smaller
+    /// [`ChipTables::point`], and so has its bits, but starts from the smaller
     /// tables of [`chip_heads`](Self::chip_heads): few branches use little of a table
     /// row, and these tables fit a core's own cache.
     #[inline]
@@ -1016,6 +1063,19 @@ fn round_points(z: &[[f64; 2]], scale: f64, out: &mut [[f32; 2]]) -> Result<(), 
 struct ChipTerms {
     head: (usize, f64),
     taps: [(usize, f64); 8 - HEAD_TAPS],
+}
+
+/// The chips one stage-1 window reads, packed ([`ResampleKernel::pack_chips`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChipBits {
+    /// One bit per chip, set for +1, the **last** chip first, then at least eight zeros.
+    pub words: Vec<u32>,
+    /// Number of chips.
+    pub chips: u32,
+    /// The newest chip that point 0 reads (its tap 0), counted from the first chip.
+    pub newest: u32,
+    /// The branch of point 0.
+    pub branch: u32,
 }
 
 /// The native samples one stage-1 window reads ([`ResampleKernel::read_window`]).
@@ -1223,6 +1283,12 @@ mod tests {
                 len: 400,
                 policy: EndPolicy::ZeroPad,
             };
+            if let Some(tables) = k.chip_tables() {
+                let bytes = size_of_val(tables.sums()) as u64;
+                let most =
+                    max_chip_table_bytes(rate(1_023_000), &chip_phi, &rx_16m(0), 1_234_000_000);
+                assert!((bytes..=2 * bytes).contains(&most), "{bytes} of {most}");
+            }
             // Across the onset, where the chip sums fall back to single taps.
             let (m_lo, len) = (-300_i64, 9001_usize);
             let whole = k

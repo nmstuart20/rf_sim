@@ -33,6 +33,14 @@ Output budget (offline: rates at real-time pacing; an overload only slows the ru
   radio_bus  usb   unknown   10 %      -       0 b/s     0 b/s  sum      -    unused
   emitter partitions: none (CPU backend, one partition per target)
 
+Real time (an estimate for an unmeasured machine; measure it with `sim bench --profile <file>`; contracts §34)
+  Yes. Delivery to the sinks needs 32 % of real time.
+  Load (mean, busiest stretch):
+    The 8 threads                         20 %    20 %
+    The slowest link's path fits           6 %     6 %
+    The ordered stage                     12 %    12 %
+    Delivery to the sinks                 32 %    32 %
+
 Diagnostics
 crates/iqsim-cli/tests/dry_run/unknown_capacity.toml:53:8: warning: sink "rec1" names no resources, so its 320 Mb/s is not checked against any NIC, disk, USB or PCIe capacity (unverified)
 53 | name = "rec1"

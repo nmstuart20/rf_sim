@@ -14,6 +14,7 @@ pub mod bench;
 pub mod bundle;
 pub mod clocks;
 pub mod dry_run;
+pub mod estimate;
 pub mod exports;
 pub mod geometry;
 pub mod gnss;
@@ -35,6 +36,7 @@ pub mod trajectory;
 
 pub use bundle::{BundleIndex, BundleReport, replay_bundle, verify_bundle, write_bundle};
 pub use dry_run::{DryRunOptions, DryRunReport, dry_run};
+pub use estimate::Profile;
 pub use offline::{
     ATMOSPHERE_TRUTH_SCHEMA_VERSION, GNSS_TRUTH_SCHEMA_VERSION, GeometryLog, LIBRARY_ITEM_FORMAT,
     LoadedScenario, PathFitSummary, PreparedRun, RayFitSummary, ReplayReport, RunBackend, RunError,

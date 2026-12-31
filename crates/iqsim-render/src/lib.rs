@@ -40,7 +40,7 @@ use std::fmt;
 use iqsim_core::{Delay, NumericError, Phase, f32_to_i64_ties_even, sincos};
 use iqsim_worklist::{
     BlockWorkList, EMISSION_CONTINUOUS, EMISSION_CW, EMISSION_PULSE_TRAIN, EdgeTableArena,
-    FARROW_BEFORE, PathSegment, Pulse, SourceWindowArena, WorkListError,
+    FARROW_BEFORE, PathSegment, Pulse, SourceWindowArena, WINDOW_CHIPS, WorkListError,
 };
 
 /// A render failure. Every variant is a hard error: no partial block is valid.
@@ -208,8 +208,14 @@ pub fn farrow_value(windows: &SourceWindowArena, window: u32, w: i64) -> [f32; 2
     let u = w << h.log2_up;
     let m = (u >> 32) as usize;
     let mu = (((u as u64) & 0xFFFF_FFFF) >> 8) as f32 * (1.0 / 16_777_216.0);
-    let base = h.first as usize + m - FARROW_BEFORE as usize;
-    let z = &windows.samples[base..base + 6];
+    let base = m - FARROW_BEFORE as usize;
+    let z: [[f32; 2]; 6] = if h.form == WINDOW_CHIPS {
+        let chips = &windows.chips[h.first as usize];
+        std::array::from_fn(|i| windows.chip_point(chips, (base + i) as u32))
+    } else {
+        let base = h.first as usize + base;
+        std::array::from_fn(|i| windows.samples[base + i])
+    };
     let mut out = [0.0_f32; 2];
     for (part, o) in out.iter_mut().enumerate() {
         let mut c = [0.0_f32; 6];

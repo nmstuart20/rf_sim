@@ -55,6 +55,17 @@ Output budget (offline: rates at real-time pacing; an overload only slows the ru
   scratch_disk  disk  3.20 Gb/s  10 %      2.88 Gb/s  640 Mb/s  0 b/s  sum      22 %  ok
   emitter partitions: none (CPU backend, one partition per target)
 
+Real time (an estimate for an unmeasured machine; measure it with `sim bench --profile <file>`; contracts §34)
+  Yes. The 8 threads need 41 % of real time, 74 % of that for receivers.
+  Load (mean, busiest stretch):
+    The 8 threads                         41 %    41 %
+    The slowest link's path fits          11 %    11 %
+    Reading sources in order               2 %     2 %
+    The ordered stage                     24 %    24 %
+    Behavior                              38 %    38 %
+    Delivery to the sinks                 32 %    32 %
+    Resource scratch_disk                 22 %    22 %
+
 Diagnostics
 examples/reference_modeac.toml:181:8: warning: emitter "ac1_xpdr" is on platform "ac1", which has no mounts: it radiates isotropically at the platform's reference point
 181 | name = "ac1_xpdr"

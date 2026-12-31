@@ -24,7 +24,7 @@ pub mod port;
 pub use chain::{
     AdcConfig, AgcConfig, ChainConfig, ChainConstants, ChainError, ChainHistory, ChannelOutput,
     DecimationConfig, FrontEnd, IqImpairment, LoConfig, NoiseConfig, NoiseConstants, OutputFormat,
-    PhaseNoise, ReceiverChannelState, Samples,
+    PhaseNoise, ReceiverChannelState, ReceiverFront, Samples,
 };
 pub use port::{PortConverter, PortError};
 

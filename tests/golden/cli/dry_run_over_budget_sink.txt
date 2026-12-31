@@ -31,6 +31,18 @@ Output budget (real-time pacing: an overload is an error)
   gbe       nic   1.00 Gb/s  10 %      900 Mb/s  3.40 Gb/s  101 Mb/s  per direction  378 %  OVER
   emitter partitions: none (CPU backend, one partition per target)
 
+Real time (an estimate for an unmeasured machine; measure it with `sim bench --profile <file>`; contracts §34)
+  No: 3.78 times too slow. Resource gbe needs 378 % of real time.
+  To render on a GPU like an NVIDIA RTX 3060 would not help.
+  More threads would not help.
+  No change was found that is enough.
+  Load (mean, busiest stretch):
+    The 8 threads                         98 %    98 %
+    The slowest link's path fits           6 %     6 %
+    The ordered stage                     60 %    60 %
+    Delivery to the sinks                160 %   160 %
+    Resource gbe                         378 %   378 %
+
 Diagnostics
 crates/iqsim-cli/tests/dry_run/over_budget_sink.toml:55:8: error: resource "gbe" (nic) is over its real-time budget: 3.40 Gb/s needed outbound, 900 Mb/s usable (1.00 Gb/s capacity less 10 % headroom); strict 3.40 Gb/s
 55 | name = "gbe"

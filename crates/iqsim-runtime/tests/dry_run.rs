@@ -159,7 +159,7 @@ fn declared_devices_are_planned_and_their_transfers_budgeted() {
     };
     let report = dry_run(
         &scenario("devices_fit", &(text.clone() + &topology("16 GB/s"))),
-        realtime,
+        realtime.clone(),
     )
     .unwrap();
     let plan = report.devices.as_ref().expect("a device plan");

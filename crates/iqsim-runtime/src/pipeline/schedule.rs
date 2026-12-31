@@ -192,6 +192,9 @@ pub struct BlockMetrics {
     pub ordered_ns: u64,
     /// Required sink delivery including worker handoff.
     pub delivery_ns: u64,
+    /// End of that delivery, since the workers started. The slope over the blocks is the
+    /// rate of the run without its startup and its end.
+    pub delivered_ns: u64,
     /// Time from readiness to scheduled release, absent offline.
     pub render_margin_ns: Option<u64>,
     /// Time left until the required delivery deadline, absent offline.
@@ -454,6 +457,7 @@ impl<'p> Scheduler<'p> {
         drop(actor);
 
         super::prepare_tables(plan, &renderers)?;
+        super::warm(&renderers, &first_job, self.threads);
 
         let timeout = wall(plan.resolved.delivery_timeout_ps as u128);
         let finalize_timeout = sink.finish_timeout(timeout);
@@ -477,6 +481,7 @@ impl<'p> Scheduler<'p> {
             queues,
         );
         let shared = &pool;
+        let started = Instant::now();
         let result = thread::scope(|scope| -> Result<_, RunError> {
             // However the run ends, no worker may wait for more work.
             let _stop = StopOnDrop(shared);
@@ -539,6 +544,7 @@ impl<'p> Scheduler<'p> {
                 let start = Instant::now();
                 let (at, _) = delivery.send(b, Some(Arc::clone(&block)), deadline)?;
                 trace.metrics.delivery_ns = ns(at - start);
+                trace.metrics.delivered_ns = ns(at - started);
                 trace.metrics.delivery_margin_ns = deadline.map(|d| ns(d - at));
                 if let Some(tx) = &preview
                     && tx.try_send(block).is_err()

@@ -332,6 +332,8 @@ struct Prepared {
     lsb_per_volt: f32,
     gain: Option<f32>,
     noise: Option<(NoiseStream, Vec<f32>)>,
+    /// The Philox key of the noise stream, for a finalizer on another device.
+    noise_key: [u32; 2],
     lo: Option<(OffsetFrequency, Option<i64>)>,
     iq: Option<[f32; 5]>,
     decim: Option<(u32, Vec<f32>)>,
@@ -521,6 +523,13 @@ impl ReceiverChannelState {
             lsb_per_volt: config.input_scale.lsb_per_volt(),
             gain,
             noise,
+            noise_key: config.noise.map_or([0; 2], |n| {
+                iqsim_core::stream_key(
+                    n.seed,
+                    n.entity,
+                    StreamId::receiver_thermal_noise(n.channel),
+                )
+            }),
             lo,
             iq,
             decim,
@@ -811,30 +820,7 @@ pub struct ChainHistory {
 impl ReceiverChannelState {
     /// The constants of every enabled stage (contracts §23.3).
     pub fn constants(&self) -> ChainConstants {
-        let p = &self.p;
-        ChainConstants {
-            lsb_per_volt: p.lsb_per_volt,
-            gain: p.gain,
-            noise: self
-                .config
-                .noise
-                .zip(p.noise.as_ref())
-                .map(|(n, (_, taps))| NoiseConstants {
-                    key: iqsim_core::stream_key(
-                        n.seed,
-                        n.entity,
-                        StreamId::receiver_thermal_noise(n.channel),
-                    ),
-                    taps: taps.clone(),
-                }),
-            lo: p.lo.is_some(),
-            iq: p.iq.map(|[ac, as_, dci, dcq, _]| [ac, as_, dci, dcq]),
-            decimation: p.decim.clone(),
-            agc: p.agc,
-            adc: p.adc,
-            inv_fs: p.inv_fs,
-            output: p.output,
-        }
+        self.front().constants()
     }
 
     /// The carried state at the current block boundary.
@@ -861,14 +847,7 @@ impl ReceiverChannelState {
         n: usize,
         clock: &dyn ClockMap,
     ) -> Result<Option<Vec<u64>>, ChainError> {
-        let Some((off, coupled)) = self.p.lo else {
-            return Ok(None);
-        };
-        let mut out = Vec::with_capacity(n);
-        for k in 0..n as u64 {
-            out.push(lo_rotation(off, coupled, first.checked_add(k)?, clock)?.to_bits());
-        }
-        Ok(Some(out))
+        self.front().lo_phases(first, n, clock)
     }
 
     /// The output-rate index of the first output and the number of outputs of an
@@ -941,6 +920,48 @@ pub struct ReceiverInput {
 }
 
 impl ReceiverFront {
+    /// The constants of every enabled stage (contracts §23.3).
+    pub fn constants(&self) -> ChainConstants {
+        let p = &self.0;
+        ChainConstants {
+            lsb_per_volt: p.lsb_per_volt,
+            gain: p.gain,
+            noise: p.noise.as_ref().map(|(_, taps)| NoiseConstants {
+                key: p.noise_key,
+                taps: taps.clone(),
+            }),
+            lo: p.lo.is_some(),
+            iq: p.iq.map(|[ac, as_, dci, dcq, _]| [ac, as_, dci, dcq]),
+            decimation: p.decim.clone(),
+            agc: p.agc,
+            adc: p.adc,
+            inv_fs: p.inv_fs,
+            output: p.output,
+        }
+    }
+
+    /// The stage-3 rotation angle (bits of a `Phase`) of each of the `n` samples from
+    /// `first`, or `None` when the LO stage is off.
+    pub fn lo_phases(
+        &self,
+        first: SampleIndex,
+        n: usize,
+        clock: &dyn ClockMap,
+    ) -> Result<Option<Vec<u64>>, ChainError> {
+        let Some((off, coupled)) = self.0.lo else {
+            return Ok(None);
+        };
+        (0..n as u64)
+            .map(|k| Ok(lo_rotation(off, coupled, first.checked_add(k)?, clock)?.to_bits()))
+            .collect::<Result<_, _>>()
+            .map(Some)
+    }
+
+    /// Whether `state` belongs to this channel's chain.
+    pub fn is_of(&self, state: &ReceiverChannelState) -> bool {
+        Arc::ptr_eq(&self.0, &state.p)
+    }
+
     /// Apply the stateless stages once to a complete reduced i64 sum. Blocks
     /// may be prepared concurrently, then handed to the owner in order.
     pub fn prepare(

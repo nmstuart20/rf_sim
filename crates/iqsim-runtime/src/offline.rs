@@ -1680,6 +1680,7 @@ pub struct PreparedRun {
     partition: Option<RunPartition>,
     realtime: bool,
     warnings: String,
+    budget: iqsim_scenario::budget::Budget,
 }
 
 /// Plans once and admits the complete budget before creating outputs or endpoints.
@@ -1717,10 +1718,40 @@ pub fn prepare_run(
         partition,
         realtime,
         warnings,
+        budget,
     })
 }
 
 impl PreparedRun {
+    pub(crate) fn survey(
+        &self,
+        limit: std::time::Duration,
+    ) -> Result<crate::estimate::Survey, RunError> {
+        crate::estimate::survey_start(&self.plan, limit)
+    }
+
+    /// Whether this run will keep up with real time on this machine (contracts §34), from
+    /// at most about `limit` of surveying its start. It changes nothing in the run.
+    pub fn estimate(
+        &self,
+        profile: Option<&crate::estimate::Profile>,
+        limit: std::time::Duration,
+    ) -> Result<crate::estimate::Estimate, RunError> {
+        let survey = self.survey(limit)?;
+        let threads = self.options.threads.max(1);
+        let machine = crate::estimate::Machine::cpu(profile, threads, survey.streams.len());
+        let machine = match &self.partition {
+            None => machine,
+            Some(p) => {
+                machine.with_devices(profile, &p.devices, &p.plan.assignments, Some(&p.memory))
+            }
+        };
+        Ok(crate::estimate::estimate(
+            &survey,
+            &machine.with_budget(&self.budget),
+        ))
+    }
+
     /// Host-specific diagnostics kept outside deterministic run data.
     pub fn budget_warnings(&self) -> &str {
         &self.warnings

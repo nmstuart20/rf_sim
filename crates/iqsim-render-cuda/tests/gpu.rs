@@ -11,6 +11,7 @@ mod support;
 
 use std::sync::Arc;
 
+use iqsim_core::chips::ChipTables;
 use iqsim_core::wide::U128;
 use iqsim_core::{
     BlockPoly, ChannelTimebase, ClockMap, Delay, IdealClockMap, NoiseStream, Oscillator,
@@ -24,9 +25,13 @@ use iqsim_receiver::{
 };
 use iqsim_render::{Backend, CpuBackend, RenderError};
 use iqsim_render_cuda::{CudaBackend, CudaError, probe};
-use iqsim_worklist::{BlockWorkList, TargetDesc};
+use iqsim_worklist::{
+    AmplitudePoly, BlockWorkList, COORD_NATIVE_SAMPLES, ChipWindow, ContinuousEmission,
+    EMISSION_CONTINUOUS, EmissionRef, PathSegment, PolyRegisters, SourceWindowArena, TargetDesc,
+    WorkListError,
+};
 use sha2::{Digest, Sha256};
-use support::{Flavor, ListSpec, Rng, work_list};
+use support::{Flavor, ListSpec, Rng, chip_tables, work_list};
 
 /// Every CUDA device, or none (after printing why).
 fn devices() -> Vec<CudaBackend> {
@@ -578,6 +583,152 @@ fn malformed_work_lists_are_rejected_before_launch() {
         assert!(matches!(gpu_render(gpu, &w), Err(RenderError::WorkList(_))));
         let mut acc = vec![0i64; 7];
         assert!(gpu.render(&w, &mut acc).is_err());
+    }
+}
+
+// ---------------------------------------------------------------------------------
+// Stage 1 on the GPU: windows that carry chips (contracts §5.6)
+// ---------------------------------------------------------------------------------
+
+/// A list of one path that reads a window of `tables` from one end to the other, a little
+/// more than one point per sample, so that every branch comes up.
+fn chip_list(rng: &mut Rng, tables: &Arc<ChipTables>) -> BlockWorkList {
+    let up = 1u32 << tables.log2_up();
+    let points = 6 * up + 300;
+    let branch = rng.range(0, u64::from(up) - 1) as u32;
+    let newest = tables.taps() as u32 - 1;
+    let chips = newest + ((branch + points - 1) >> tables.log2_up()) + 1;
+    let words: Vec<u32> = (0..(chips as usize + 8).div_ceil(32))
+        .map(|_| rng.next_u64() as u32)
+        .collect();
+    let window = ChipWindow {
+        scale: 0.3,
+        chips,
+        newest,
+        branch,
+        ..ChipWindow::default()
+    };
+    let mut windows = SourceWindowArena::default();
+    windows.push_chips(points, tables, window, &words).unwrap();
+    let mut spec = random_spec(rng, 0);
+    spec.flavor = Flavor::Ties;
+    spec.len = 1200;
+    let mut work = work_list(rng, &spec);
+    // Coordinates from point 3 on, about 1.4 points per sample up to the last sample.
+    let step = ((i128::from(points - 10) << 32) / i128::from(spec.len)) >> tables.log2_up();
+    let mut coord = PolyRegisters::default();
+    for (word, value) in [(0, (3_i128 << 32) >> tables.log2_up()), (2, step)] {
+        let bits = (value << 64) as u128;
+        coord.words[word] = bits as u64;
+        coord.words[word + 1] = (bits >> 64) as u64;
+    }
+    work.paths = vec![PathSegment {
+        coord,
+        block: work.block,
+        amplitude: AmplitudePoly {
+            c: [1.0e-3, 0.0, 0.0, 0.0],
+            inv_len: 1.0 / spec.len as f32,
+        },
+        coord_units: COORD_NATIVE_SAMPLES,
+        emission: EmissionRef {
+            kind: EMISSION_CONTINUOUS,
+            index: 0,
+        },
+        len: spec.len as u32,
+        ..PathSegment::default()
+    }];
+    work.cw.clear();
+    work.continuous = vec![ContinuousEmission { window: 0, _pad: 0 }];
+    work.windows = Arc::new(windows);
+    work.validate().unwrap();
+    work
+}
+
+#[test]
+fn chip_windows_match_at_every_oversampling_and_chunk_length() {
+    let gpus = devices();
+    let mut rng = Rng::new(0x30B);
+    for log2_up in 4..=8 {
+        for _ in 0..4 {
+            let tables = chip_tables(&mut rng, log2_up);
+            let work = chip_list(&mut rng, &tables);
+            let cpu = cpu_render(&work, CpuBackend::new(3)).unwrap();
+            assert!(cpu.iter().any(|&v| v != 0));
+            for gpu in &gpus {
+                for chunk in [1, 2, 7, 32, 5000] {
+                    let gpu = CudaBackend::new(gpu.device().ordinal)
+                        .unwrap()
+                        .with_chunk_len(chunk);
+                    let got = gpu.render_sums(&work).unwrap().download().unwrap();
+                    assert_eq!(got, cpu, "U = 2^{log2_up}, chunks of {chunk}");
+                }
+            }
+        }
+    }
+}
+
+/// Doppler moves on to new kernels, and a run must not fill the device with old ones.
+#[test]
+fn kernel_tables_are_evicted_and_come_back() {
+    let mut rng = Rng::new(0x30C);
+    let lists: Vec<_> = (0..6)
+        .map(|_| {
+            let tables = chip_tables(&mut rng, 5);
+            let work = chip_list(&mut rng, &tables);
+            let cpu = cpu_render(&work, CpuBackend::new(2)).unwrap();
+            (std::mem::size_of_val(tables.sums()) as u64, work, cpu)
+        })
+        .collect();
+    let largest = lists.iter().map(|l| l.0).max().unwrap();
+    let total: u64 = lists.iter().map(|l| l.0).sum();
+    for gpu in devices() {
+        let gpu = CudaBackend::new(gpu.device().ordinal).unwrap();
+        let round = |limit: u64| {
+            for (_, work, cpu) in &lists {
+                let got = gpu.render_sums(work).unwrap().download().unwrap();
+                assert_eq!(&got, cpu);
+                assert!(gpu.kernel_cache().1 <= limit);
+            }
+        };
+        round(total);
+        assert_eq!(gpu.kernel_cache(), (lists.len(), total));
+        // Room for the largest one, then for none: each is uploaded for its block only.
+        for limit in [largest, largest + 1, 0] {
+            gpu.set_kernel_cache_bytes(limit);
+            assert!(gpu.kernel_cache().1 <= limit);
+            round(limit);
+            round(limit);
+        }
+        assert_eq!(gpu.kernel_cache(), (0, 0));
+        // Workers on several streams that evict each other's kernels.
+        gpu.set_kernel_cache_bytes(largest);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| (0..20).for_each(|_| round(largest)));
+            }
+        });
+    }
+}
+
+#[test]
+fn a_malformed_chip_window_is_the_same_error_on_every_backend() {
+    let mut rng = Rng::new(0x30D);
+    let tables = chip_tables(&mut rng, 6);
+    let good = chip_list(&mut rng, &tables);
+    let edits: [fn(&mut SourceWindowArena); 4] = [
+        |a| a.kernels.clear(),
+        |a| a.chips[0].newest += 100,
+        |a| a.chip_words.clear(),
+        |a| a.chips[0].scale = f64::INFINITY,
+    ];
+    for edit in edits {
+        let mut work = good.clone();
+        edit(Arc::make_mut(&mut work.windows));
+        let want = cpu_render(&work, CpuBackend::new(1)).unwrap_err();
+        assert_eq!(want, RenderError::WorkList(WorkListError::Window));
+        for gpu in devices() {
+            assert_eq!(gpu_render(&gpu, &work).unwrap_err(), want);
+        }
     }
 }
 

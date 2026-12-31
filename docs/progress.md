@@ -2,12 +2,12 @@
 
 What earlier sessions built, which decisions are still in force, and what is still open. Each session's full handoff (test lists, measurements, review findings, dependency footprints) is in `docs/history/prompt-NN.md`. Open one only when your task touches that area or you need the detail behind a summary. `AGENTS.md` ("Progress log") says how to add an entry.
 
-## Current state (after prompt 30a, 2026-12-30)
+## Current state (after prompt 30b, 2026-12-30)
 
 - **End to end:** `sim serve` (including CUDA builds), `sim lint`, `sim dry-run`, `sim run --offline|--realtime`, `sim replay` (also `--bundle`, `--library-bundle`), `sim bundle`, `sim new`, `sim receive framed|vita`, `sim bridge gnuradio`, `sim backend` and `sim bench` all work. The reference scenario (`examples/reference_modeac.toml`: 3 Mode A/C aircraft, 4 SSRs, one 2-channel receiver) runs, replays bit for bit on CPU and both GPUs, and passes the independent decoder and geolocation estimator in `iqsim-testtools`.
 - **Versions:** numeric contract 0 (see open questions), `RESOLVER_VERSION` 19, manifest schema 3, truth schema 5 (6 with `[atmosphere]`, 7 with `[gnss]`), work-list hash v2. Philox `StreamKind`s: 1 receiver thermal noise, 2 behavior, 3 survey error, 4 receiver clock, 5 injected noise source, 6 relay noise, 7 DVB payload, 8 satellite clock error.
-- **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The 4× T1000 target host has not been available. All target-host measurements are still to do.
-- **Next:** prompt 31. The user confirmed that the T1000 host is unavailable for prompt 27. Prompt 24 passed a B205mini USB 3 smoke test with EPEL UHD 4.6.0.0. Prompt 23 (propagation, 23a–23l) is complete with the permitted ITM deferral. See the [requirements mapping](history/prompt-23l.md#original-prompt-23-coverage).
+- **Machines:** prompts 0–19 ran on an Apple M2 MacBook Air (no GPU). From prompt 20 work moved to RHEL 9.8 (i7-9700KF, RTX 3060 sm_86 12 GB, GTX 1660 SUPER sm_75 6 GB, CUDA 13.4). The target (range) host has **four L40s**, not four T1000s (user correction, 2026-12-30). Read "T1000 host" in older text as this machine. It has not been available, its processor is unknown, and all target-host measurements are still to do.
+- **Next:** prompt 31. Prompt 24 passed a B205mini USB 3 smoke test with EPEL UHD 4.6.0.0. Prompt 23 (propagation, 23a–23l) is complete with the permitted ITM deferral. See the [requirements mapping](history/prompt-23l.md#original-prompt-23-coverage).
 
 ## Prompt summaries
 
@@ -74,7 +74,7 @@ Each item says what exists and where, then the deviations or decisions that stil
 - **23l, full propagation validation** ([history](history/prompt-23l.md)). Runtime `tests/devices/propagation.rs` checks both taps. Nine heights reached 0.003885–1.998 V_ref with worst complex error 1.11 × 10⁻⁷ V_ref, amplitude 8.27 × 10⁻⁷ dB and phase 6.61 × 10⁻⁸ rad.
   Two generated ridges crossed at samples 1508/4493 and 1493/4508. Worst held-model error was 0.000989 dB. Python self-tests and fixture check passed. `cargo test -p iqsim-terrain --test diffraction -- --nocapture` passed all 25 profiles within 7.11 × 10⁻¹⁵ dB (limit 0.1 dB).
   Reflection appearance, disappearance and wall switch matched sample and canonical truth hashes on repeated CPU, channel and split runs and CUDA replays on both dev GPUs. Replay rejected changed tiles and tables. No golden, dependency or contract changes.
-  `cargo xtask ci` passed (867 passed, 8 ignored). `cargo xtask gpu-test` passed on the RTX 3060 and GTX 1660 SUPER, including propagation replay and 3000 randomized work lists. The 4× T1000 host remains untested.
+  `cargo xtask ci` passed (867 passed, 8 ignored). `cargo xtask gpu-test` passed on the RTX 3060 and GTX 1660 SUPER, including propagation replay and 3000 randomized work lists. The target host remains untested.
 - **23 review, post-completion fixes** ([history](history/prompt-23-review.md)). Fixed eight findings: smooth-Earth bisection tolerance now scales with the shorter leg (100-step cap); facet orientation uses the ellipsoid normal, and pole-row posts snap to ±90° with the collapsed half-cell skipped (§26.3). Near-vertical links (< 10⁻¹² rad) always get the two-sample profile (§26.1). A moving receiver starting inside (T_k, T_{k+1}) takes that survey at its start (§26.7).
   Emission-boundary cuts on both rays and in free-space `fit_path` use the same inverse retarded-emission search as epoch filtering (§15.6). Free-space CW uses the group-delayed clock. Per-epoch observations cover only the epoch's active span. The stream owner merges a link's epochs into one disjoint timeline and counts a block once (§26.10). Untracked `__pycache__`; test scratch dirs no longer collide.
   No golden, dependency, schema or version changes. CI passes apart from the known quickstart flake (870 passed, 8 ignored; the previous commit fails it the same way). `gpu-test` passed on both dev GPUs.
@@ -92,7 +92,7 @@ Each item says what exists and where, then the deviations or decisions that stil
   Independent IQ receivers in `iqsim-runtime/tests/waveforms.rs` and exact CPU/CUDA replays on both dev GPUs. No new dependencies, graph edges or goldens.
 - **27, satellite** ([history](history/prompt-27.md)). Resolver 17 adds TLE and OMM JSON SGP4 trajectories with verified orbit assets, [bent pipes](../examples/satellite.toml) and [DVB-S2 PL frames](../examples/dvb_s2.toml) (§30). Independent acquisition finds the header after a moving two-leg link at 5.22 ms.
   The MIT sgp4 2.4.0 source in `third_party/sgp4` supplies the verified near-Earth and deep-space models. Local edits ensure explicit libm, safe parsing and exact TLE fractions. One new package, zero new transitives. OMM reuses serde_json (MIT OR Apache-2.0).
-  `sim bench` now measures 64 sampled paths. RTX 3060 and GTX 1660 SUPER achieved 529 and 255 million path-samples/s. Both replay both examples exactly. [Four-T1000 comparison](performance.md#satellite-workload-prompt-27) remains pending. No internal graph or golden changes.
+  `sim bench` now measures 64 sampled paths. RTX 3060 and GTX 1660 SUPER achieved 529 and 255 million path-samples/s. Both replay both examples exactly. The [target-host comparison](performance.md#satellite-workload-prompt-27) remains pending. No internal graph or golden changes.
 - **28, offline map editor** ([history](history/prompt-28.md)). [`sim serve`](quickstart.md#offline-map-editor) edits and runs the Mode A/C reference with local hillshade, forms, routes, lint and dry run. HTTP and WebSocket share v1 command handling (§31). Reference IQ goldens and replay passed.
   [Mount editor](history/prompt-28.md#antenna-mount-editor) adds placement presets, body-frame previews, library patterns and assignment of template or explicit emitters and receivers using existing §15 and §20 fields.
   [GPU follow-up](history/prompt-28.md#gpu-rendering-follow-up): `sim-cuda serve` offers automatic placement, GPU selection and CPU. Explicit device lists pin the server. Successful run status includes manifest backend diagnostics.
@@ -109,6 +109,9 @@ Each item says what exists and where, then the deviations or decisions that stil
 - **30a, parallel block building** ([history](history/prompt-30a.md)). One pool of `--threads` workers (`pipeline/pool.rs`) does block building, CPU rendering, receiver and ordered stages (§19.2). `scene/build.rs` holds the build stages. `--threads 1` is now strictly one worker, so light scenarios take longer there (reference 3.5 → 4.4 s).
   **13 satellites, 8 threads: 1.93 s per second of signal, from 13.8** (5.8 times faster than 1 thread). Worker ms per 1 ms block, before → after at 8 threads: fits 6.15 → 4.44, stage 1 5.60 → 4.97, arena 1.90 → 0.61, other 0.12 → 0.14, stage 2 1.89 → 2.09. IQ file: stage 1 6.88 → 6.75, wall 8.08 → 2.07 s. Reference: fits 0.43 → 0.44, wall 1.76 → 1.67 s.
   Chip windows compute only the points stage 2 reads (§5.6), so their work-list hashes changed. Sample hashes, goldens, versions, dependencies and kernels did not. `geometry_stages` in the telemetry splits the build time.
+- **30b, stage 1 on the GPU and a real-time estimate** ([history](history/prompt-30b.md)). For chip sources, streams that only GPUs render get chips and kernel tables in the work list, and the render kernel filters them (§5.6, §23.3). Receiver stages 0–4 on a GPU left the ordered stage (§23.4). Links are fitted in block order each on its own (§19.2). Caches are filled before pacing starts.
+  **13 satellites, 8 threads, s per second of signal: RTX 3060 2.52 → 0.71, GTX 1660 SUPER 3.78 → 0.73, CPU 1.91 → 1.62.** Paced 60 s runs had no underrun on either GPU. Worker ms per block on the RTX 3060, before → after: fits 4.43 → 4.32, stage 1 5.83 → 0.08, arena 0.69 → 0, render 4.20 → 0.33, receiver and ordered 2.54 → 0.64. 32 satellites: 1.25, limited by path fits.
+  Estimate (§34, `estimate/`): `sim dry-run`, the editor and `sim run --realtime` say yes, marginal or no, the limit and what would fix it. `sim bench --profile` measures the machine. Within 0.80–1.21 of 60 measured cases. Only the dry-run text goldens were blessed. No dependencies or graph edges.
 
 ## Decisions in force
 
@@ -119,7 +122,7 @@ Cross-cutting choices that later work could easily break. The contracts hold the
 - **Truth stays out of consumer files:** SigMF `core:description` is the stream id only, and scenario names never reach consumer files (prompt 13).
 - **Determinism exceptions are declared**, never implicit: CPU and GPU assignments never change output (prompt 21), and telemetry and wall-clock data stay out of canonical hashes (prompt 14).
 - **Strict delivery:** every ZMQ connection must announce itself with READY. A silent reconnect fails the run (prompt 15).
-- **Threads:** `--threads` is the whole budget for building, rendering and receivers. Results go to slots, never in completion order, and link caches and sources see blocks in order (30a).
+- **Threads:** `--threads` is the whole budget for building, rendering and receivers. Results go to slots, never in completion order, and each link's caches, and the sources, see blocks in order (30a, 30b).
 - **Look-back:** transmitters extrapolate 1 s before their span. Receivers do not (prompt 9).
 - **Packaging:** one `iqsim` RPM and tarball carries `sim` (no CUDA) and, with `--cuda`, `sim-cuda` (prompt 20). `--uhd` adds `sim-uhd` to the same RPM with separately installed EPEL UHD 4.6.0.0 and matching images (24).
 - **Licenses:** libzmq 4.3.4 LGPL-3.0 with the static-linking exception is accepted (user, after prompt 19).
@@ -164,8 +167,8 @@ Questions that need a decision from the user or a later prompt. Each item names 
 
 **Models**
 
-- ~~Should path fits and stage 1 of the resampler run in parallel per emitter?~~ Yes, on the shared workers (30a, 2026-12-30).
-- Move stage 1 of the resampler to the GPU? Estimated 0.8 s per second of signal for 13 satellites (real time, little margin) and 1.75 for 32, where path fits dominate. A probe took 0.17 ms per block on the RTX 3060 with the CPU's bits. Drafted as prompt 30b, with an estimate of whether a scenario can run in real time (today `sim dry-run --realtime` passes scenarios that cannot). It first settles the window peak that the headroom proof reads before rendering. (30, [30a](history/prompt-30a.md#should-stage-1-move-to-the-gpu-next))
+- ~~Move stage 1 of the resampler to the GPU?~~ Yes for chip sources (30b, 2026-12-30). For sampled sources the f64 work would fill the development GPUs, see the [report](history/prompt-30b.md#step-8-reported-not-implemented).
+- Halve the satellites' path fits (cells of 2 ms, or a better first guess of the light time)? They limit every GPU run, and 32 satellites would then need about 0.7 s per second of signal. Either changes the GNSS golden. (30b)
 - SLS between 0 and 9 dB is a linear-in-dB reply probability (my choice). Keep it or use a hard threshold? Pulse-level decoding and garbling? Control antenna on a separate mount? Measured LVA grids instead of the analytic SSR beam? (10, 12)
 - Should a receiver's pattern use the channel centre instead of the emitter carrier? (10)
 - Should operator switching get filtered transients for spectral measurements? (16)
@@ -176,7 +179,7 @@ Questions that need a decision from the user or a later prompt. Each item names 
 Declared approximations and gaps that are not bugs. Fix one only when a prompt asks for it.
 
 - **Atmosphere (§32):** no bending (metres near the horizon), tropospheric loss, higher-order ionosphere or scintillation. One delay across the band (lint warns). The refractivity integral costs up to 0.15 ms CPU per ms of signal and satellite link.
-- **GNSS (§33):** no yaw steering, phase-centre offset or real almanac. A new ephemeris steps position and phase. Satellites appear at whole seconds with a hard edge. Relays cannot take these emitters. 13 satellites render 1.93 times slower than real time on 8 cores, and slower still on a GPU, which must be sent every stage-1 window (30a).
+- **GNSS (§33):** no yaw steering, phase-centre offset or real almanac. A new ephemeris steps position and phase. Satellites appear at whole seconds with a hard edge. Relays cannot take these emitters. On 8 cores, 13 satellites run in real time with a GPU and 1.6 times too slowly without one (30b).
 - **Editor (§31)** uses trusted IPv4 loopback, one active run at a time and SigMF recording. Keep each saved revision and its inputs for replay. The current draft lives in browser storage. The editor does not import arbitrary TOML.
 - **Satellite (§30):** fixed TEME alignment with UTC approximating UT1. Relay inputs are explicitly named immutable continuous sources. CPU uplink rendering and nonlinear processing require separate capacity measurements. Strong compression can alias. DVB-S2 uses periodic short QPSK frames with random payload and no FEC.
 - **HIL TX:** X410 host limits are planning estimates. Physical multi-radio timing, X410 throughput, DUT power and second-SDR reply capture remain unverified. The example calibration is synthetic (24).

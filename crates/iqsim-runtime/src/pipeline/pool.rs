@@ -8,15 +8,16 @@
 //! receiver ([`crate::scene`] has the build stages). The last worker to finish one stage of
 //! a stream carries on with the next, so a small stream is a single task.
 //!
-//! **Block order.** Terrain caches, grid-cell memos and sources see blocks in order: a
-//! block is started only when every stream of the block before it has finished its fits
-//! and source reads.
+//! **Block order.** A link's terrain caches and grid-cell memo see the blocks in order: a
+//! link is fitted for a block only when its fit for the block before it is done
+//! ([`FitOrder`]). Different links may be at different blocks (prompt 30b). Sources see
+//! blocks in order: a block reads them only when every stream of the block before it has.
 //!
 //! **Errors.** Results are kept by block, stream, link and piece, never by completion.
 //! The reported failure is the one that a serial run would meet first: the lowest block,
 //! then a build failure of the lowest stream, then its render failure.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::SyncSender;
@@ -60,14 +61,73 @@ impl<T> Slots<T> {
 
 type Links = Vec<Result<LinkBuild, SceneError>>;
 
+/// Lets the links of one scene be fitted for several blocks at once, each link in block
+/// order. A block takes a ticket when it starts, and a batch of links is ready when each
+/// of them has been fitted for every earlier ticket. A failed fit counts as done, so that
+/// no later block waits for it.
+struct FitOrder<T> {
+    /// Tickets given out.
+    tickets: u64,
+    /// By link, how many tickets it has been fitted for.
+    done: Vec<u64>,
+    /// Batches that are not ready: ticket, links and what to run.
+    waiting: Vec<(u64, Range<usize>, T)>,
+}
+
+impl<T> FitOrder<T> {
+    fn new(links: usize) -> Self {
+        Self {
+            tickets: 0,
+            done: vec![0; links],
+            waiting: Vec::new(),
+        }
+    }
+
+    /// Takes the next ticket for `batches`, which together hold every link, and returns
+    /// those that are ready.
+    fn start(&mut self, batches: impl Iterator<Item = (Range<usize>, T)>) -> Vec<T> {
+        let ticket = self.tickets;
+        self.tickets += 1;
+        self.waiting
+            .extend(batches.map(|(links, task)| (ticket, links, task)));
+        self.ready()
+    }
+
+    /// Records that `links` have been fitted for their next ticket, and returns the batches
+    /// that waited for it.
+    fn finish(&mut self, links: Range<usize>) -> Vec<T> {
+        self.done[links].iter_mut().for_each(|d| *d += 1);
+        self.ready()
+    }
+
+    fn ready(&mut self) -> Vec<T> {
+        let done = &self.done;
+        self.waiting
+            .extract_if(.., |(ticket, links, _)| {
+                done[links.clone()].iter().all(|d| d == ticket)
+            })
+            .map(|(_, _, task)| task)
+            .collect()
+    }
+}
+
+/// The fit order of one scene of one stream. An operator command replaces the scene, and
+/// the new one has caches of its own, so it has an order of its own as well.
+type SceneOrder<'p> = Arc<Mutex<FitOrder<Task<'p>>>>;
+
+/// The scene of a stream after operator commands, or `None` for the run's own.
+type Revision<'p> = Option<Arc<SceneBuilder<'p>>>;
+
 /// One stream of a block in progress.
 struct StreamFlight<'p> {
     /// Stream index in the plan.
     index: usize,
-    /// The scene revision after operator commands, or the run's own.
-    revision: Option<Arc<SceneBuilder<'p>>>,
+    revision: Revision<'p>,
     inputs: BlockInputs,
+    order: SceneOrder<'p>,
     links: Mutex<Slots<Links>>,
+    /// The fitted links, until the stream may read its sources.
+    fitted: Mutex<Option<Vec<LinkBuild>>>,
     windows: OnceLock<WindowPlan>,
     pieces: Mutex<Slots<Result<FilteredChunk, SceneError>>>,
 }
@@ -83,7 +143,7 @@ struct Flight<'p> {
     trace: Mutex<Trace>,
     /// The streams whose pulses could be selected, by position in the job.
     streams: Vec<Option<StreamFlight<'p>>>,
-    /// Streams that still fit links or read sources.
+    /// Streams that have not read their sources yet.
     unread: AtomicUsize,
     results: Mutex<Slots<Result<ComputedStream, Failure>>>,
 }
@@ -91,6 +151,8 @@ struct Flight<'p> {
 enum Task<'p> {
     /// Fits a batch of links: stream position, batch number, links.
     Fit(Arc<Flight<'p>>, usize, usize, Range<usize>),
+    /// Groups a stream's windows and reads its sources: stream position.
+    Read(Arc<Flight<'p>>, usize),
     /// Filters a piece of a window: stream position, piece.
     Filter(Arc<Flight<'p>>, usize, usize),
 }
@@ -104,8 +166,13 @@ struct State<'p> {
     closed: bool,
     /// The run ends now, finished or not.
     stopped: bool,
-    /// A block is fitting links or reading sources.
-    reading: bool,
+    /// A worker is starting a block. Blocks start one at a time, in order.
+    starting: bool,
+    /// The block whose streams may read their sources, and the reads of later blocks.
+    read_next: u64,
+    reads: BTreeMap<(u64, usize), Task<'p>>,
+    /// Later blocks that have nothing left to read.
+    read_early: BTreeSet<u64>,
     /// Blocks between their start and their last stream.
     active: usize,
     /// Ready tasks by block, then in the order they became ready.
@@ -134,6 +201,8 @@ pub(super) struct Pool<'a, 'p> {
     depths: &'a [AtomicUsize; 4],
     progress: Arc<Mutex<Progress>>,
     owners: Mutex<Vec<Option<Owner>>>,
+    /// By stream, the scene of its latest block (`None`: the run's own) and its fit order.
+    orders: Mutex<BTreeMap<usize, (Revision<'p>, SceneOrder<'p>)>>,
     state: Mutex<State<'p>>,
     wake: Condvar,
 }
@@ -179,6 +248,7 @@ impl<'a, 'p> Pool<'a, 'p> {
             depths,
             progress,
             owners: Mutex::new(owners),
+            orders: Mutex::default(),
             state: Mutex::default(),
             wake: Condvar::new(),
         }
@@ -223,6 +293,7 @@ impl<'a, 'p> Pool<'a, 'p> {
             match next {
                 Next::Order(b, trace, result) => self.order(b, trace, result, &ready),
                 Next::Task(Task::Fit(f, s, batch, links)) => self.fit(&f, s, batch, links),
+                Next::Task(Task::Read(f, s)) => self.read(&f, s),
                 Next::Task(Task::Filter(f, s, piece)) => self.filter(&f, s, piece),
                 Next::Start((b, trace, job)) => self.start(b, trace, job),
             }
@@ -246,11 +317,11 @@ impl<'a, 'p> Pool<'a, 'p> {
             if let Some((_, task)) = s.tasks.pop_first() {
                 return Some(Next::Task(task));
             }
-            if !s.reading
+            if !s.starting
                 && s.active < self.limit
                 && let Some(block) = s.submitted.pop_front()
             {
-                s.reading = true;
+                s.starting = true;
                 s.active += 1;
                 self.depths[0].fetch_sub(1, Ordering::Relaxed);
                 self.depths[1].fetch_add(1, Ordering::Relaxed);
@@ -269,13 +340,33 @@ impl<'a, 'p> Pool<'a, 'p> {
         }
     }
 
-    fn push(&self, b: u64, tasks: impl Iterator<Item = Task<'p>>) {
+    fn push(&self, tasks: impl IntoIterator<Item = Task<'p>>) {
         let mut s = self.state.lock().unwrap();
         for task in tasks {
+            let (Task::Fit(f, ..) | Task::Read(f, ..) | Task::Filter(f, ..)) = &task;
+            let b = f.b;
             let n = s.tasks_so_far;
             s.tasks_so_far += 1;
             s.tasks.insert((b, n), task);
             self.wake.notify_one();
+        }
+    }
+
+    /// The fit order of `revision` of stream `index`.
+    fn order_of(&self, index: usize, revision: &Revision<'p>, links: usize) -> SceneOrder<'p> {
+        let same = |known: &Revision<'p>| match (known, revision) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        let mut orders = self.orders.lock().unwrap();
+        match orders.get(&index) {
+            Some((known, order)) if same(known) => Arc::clone(order),
+            _ => {
+                let order = Arc::new(Mutex::new(FitOrder::new(links)));
+                orders.insert(index, (revision.clone(), Arc::clone(&order)));
+                order
+            }
         }
     }
 
@@ -296,7 +387,8 @@ impl<'a, 'p> Pool<'a, 'p> {
         let job = match job {
             Ok(job) if !job.is_empty() => job,
             other => {
-                self.read_done();
+                self.started();
+                self.block_read(b);
                 self.block_done(b, trace, other.map(|_| Vec::new()));
                 return;
             }
@@ -318,12 +410,16 @@ impl<'a, 'p> Pool<'a, 'p> {
                     Ok(inputs) => {
                         let mine = builder.link_batches();
                         let links = Mutex::new(Slots::new(mine.len()));
+                        let count = mine.last().map_or(0, |r| r.end);
+                        let order = self.order_of(index, &revision, count);
                         batches.extend(mine.into_iter().enumerate().map(|(i, r)| (at, i, r)));
                         Some(StreamFlight {
                             index,
                             revision,
                             inputs,
+                            order,
                             links,
+                            fitted: Mutex::new(None),
                             windows: OnceLock::new(),
                             pieces: Mutex::new(Slots::new(0)),
                         })
@@ -343,12 +439,20 @@ impl<'a, 'p> Pool<'a, 'p> {
             unread: AtomicUsize::new(n),
             results: Mutex::new(Slots::new(n)),
         });
-        self.push(
-            b,
-            batches
-                .into_iter()
-                .map(|(at, i, links)| Task::Fit(Arc::clone(&flight), at, i, links)),
-        );
+        for (at, stream) in flight.streams.iter().enumerate() {
+            let Some(stream) = stream else { continue };
+            let mine = batches.iter().filter(|(s, _, _)| *s == at);
+            let ready = stream
+                .order
+                .lock()
+                .unwrap()
+                .start(mine.map(|(_, i, links)| {
+                    let task = Task::Fit(Arc::clone(&flight), at, *i, links.clone());
+                    (links.clone(), task)
+                }));
+            self.push(ready);
+        }
+        self.started();
         for (at, e) in failed {
             self.stream_read(&flight);
             self.stream_done(&flight, at, Err(Failure::Build(e)));
@@ -360,22 +464,43 @@ impl<'a, 'p> Pool<'a, 'p> {
         let builder = self.builder(stream);
         let mut times = BuildTimes::default();
         let mut out = Links::with_capacity(links.len());
-        for i in links {
+        for i in links.clone() {
             out.push(builder.prepare_link(&stream.inputs, i, &mut times));
             if out.last().is_some_and(Result::is_err) {
                 break; // A serial run stops here too.
             }
         }
+        f.trace.lock().unwrap().built(&times);
         let all = stream.links.lock().unwrap().put(batch, out);
-        let Some(all) = all else {
-            f.trace.lock().unwrap().built(&times);
-            return;
-        };
-        let plan = all
-            .into_iter()
-            .flatten()
-            .collect::<Result<Vec<_>, _>>()
-            .and_then(|links| builder.plan_windows(links, &mut times));
+        // The next block may fit these links now, also after a failure.
+        let next = stream.order.lock().unwrap().finish(links);
+        self.push(next);
+        let Some(all) = all else { return };
+        match all.into_iter().flatten().collect::<Result<Vec<_>, _>>() {
+            Err(e) => {
+                self.stream_read(f);
+                self.stream_done(f, at, Err(Failure::Build(e)));
+            }
+            Ok(links) => {
+                *stream.fitted.lock().unwrap() = Some(links);
+                let mut s = self.state.lock().unwrap();
+                if s.read_next == f.b {
+                    drop(s);
+                    self.read(f, at);
+                } else {
+                    s.reads.insert((f.b, at), Task::Read(Arc::clone(f), at));
+                }
+            }
+        }
+    }
+
+    /// Reads the sources of a stream whose links are fitted, and starts its stage 1.
+    fn read(&self, f: &Arc<Flight<'p>>, at: usize) {
+        let stream = f.streams[at].as_ref().expect("started stream");
+        let links = stream.fitted.lock().unwrap().take().expect("fitted links");
+        let mut times = BuildTimes::default();
+        let filter = self.renderer.chip_filter(stream.index);
+        let plan = self.builder(stream).plan_windows(links, filter, &mut times);
         self.stream_read(f);
         f.trace.lock().unwrap().built(&times);
         let plan = match plan {
@@ -388,7 +513,7 @@ impl<'a, 'p> Pool<'a, 'p> {
         }
         *stream.pieces.lock().unwrap() = Slots::new(n);
         if n > 1 {
-            self.push(f.b, (1..n).map(|p| Task::Filter(Arc::clone(f), at, p)));
+            self.push((1..n).map(|p| Task::Filter(Arc::clone(f), at, p)));
         }
         self.filter(f, at, 0);
     }
@@ -428,16 +553,36 @@ impl<'a, 'p> Pool<'a, 'p> {
         self.stream_done(f, at, result);
     }
 
-    /// A stream needs its caches and sources no more. After the last one, the next block
-    /// may start.
+    /// A stream needs its sources no more. After the last one, the next block may read.
     fn stream_read(&self, f: &Flight<'p>) {
         if f.unread.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.read_done();
+            self.block_read(f.b);
         }
     }
 
-    fn read_done(&self) {
-        self.state.lock().unwrap().reading = false;
+    fn block_read(&self, b: u64) {
+        let ready = {
+            let mut s = self.state.lock().unwrap();
+            // A block whose streams all failed is done before the block before it has
+            // read. Nothing of it reads, so the order holds.
+            s.read_early.insert(b);
+            loop {
+                let next = s.read_next;
+                if !s.read_early.remove(&next) {
+                    break;
+                }
+                s.read_next = next + 1;
+            }
+            let after = (s.read_next + 1, 0);
+            let later = s.reads.split_off(&after);
+            std::mem::replace(&mut s.reads, later)
+        };
+        self.push(ready.into_values());
+    }
+
+    /// The next block may start.
+    fn started(&self) {
+        self.state.lock().unwrap().starting = false;
         self.wake.notify_one();
     }
 
@@ -521,5 +666,37 @@ mod tests {
         assert_eq!(slots.put(2, "c"), None);
         assert_eq!(slots.put(0, "a"), None);
         assert_eq!(slots.put(1, "b"), Some(vec!["a", "b", "c"]));
+    }
+
+    #[test]
+    fn each_link_is_fitted_in_block_order_and_links_do_not_wait_for_each_other() {
+        // Three links; the second block cuts them into other batches.
+        let mut order = FitOrder::new(3);
+        assert_eq!(
+            order.start([(0..1, "a0"), (1..3, "a12")].into_iter()),
+            ["a0", "a12"]
+        );
+        assert!(
+            order
+                .start([(0..2, "b01"), (2..3, "b2")].into_iter())
+                .is_empty()
+        );
+        assert!(
+            order
+                .start([(0..1, "c0"), (1..3, "c12")].into_iter())
+                .is_empty()
+        );
+        assert!(order.finish(0..1).is_empty()); // b01 also needs link 1.
+        assert_eq!(order.finish(1..3), ["b01", "b2"]);
+        assert_eq!(order.finish(0..2), ["c0"]); // Link 2 is still at block b.
+        assert_eq!(order.finish(2..3), ["c12"]);
+        assert!(order.waiting.is_empty());
+    }
+
+    #[test]
+    fn a_scene_without_links_never_waits() {
+        let mut order = FitOrder::new(0);
+        assert_eq!(order.start([(0..0, 1)].into_iter()), [1]);
+        assert_eq!(order.start([(0..0, 2)].into_iter()), [2]);
     }
 }

@@ -17,7 +17,7 @@ pub mod mode_s;
 pub mod modulation;
 
 pub use continuous::{
-    ContinuousError, ContinuousSource, EndPolicy, MemorySource, ResampleKernel, ResampleKey,
-    SourceTimeline, WindowSamples,
+    ChipBits, ContinuousError, ContinuousSource, EndPolicy, MemorySource, ResampleKernel,
+    ResampleKey, SourceTimeline, WindowSamples,
 };
 pub use edge::{BuiltEdgeTable, EdgeError, EdgeShape, EdgeTableKey, build_edge_table};

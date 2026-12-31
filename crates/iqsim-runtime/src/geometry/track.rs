@@ -110,6 +110,7 @@ impl Surveys {
             BoundarySide::Receive,
             at,
         )?;
+        propagation.count_survey(&s);
         self.at.insert(k, s);
         Ok(s)
     }

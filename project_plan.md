@@ -256,6 +256,8 @@ Transfers are PCIe-only. When a GPU owns a complete channel, its final output ca
 
 T1000 FP64 runs at 1:32 of FP32 ([specs](https://fpsbench.com/gpu/nvidia-t1000)), which is why f64 stays off the device. Buffers are sized for 4 GB per card until memory is confirmed. RTX 3060 figures are approximate, not looked up.
 
+**Correction (user, 2026-12-30):** the range host has four NVIDIA L40s, not four T1000s: Ada, compute capability 8.9 (runs the sm\_86 code), 90.5 TFLOPS FP32, 864 GB/s and 48 GB each. Read "T1000 host" in this document as that machine. The T1000 capacity limits below no longer describe it, and nothing has been measured on it.
+
 **Testing across hardware**
 
 - CPU, RTX 3060 and T1000 output must hash identically for the same run.

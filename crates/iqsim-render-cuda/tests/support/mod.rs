@@ -10,10 +10,12 @@
 
 use std::sync::Arc;
 
+use iqsim_core::chips::{CHIP_PATTERNS, ChipTables};
 use iqsim_worklist::{
-    AmplitudePoly, BlockWorkList, COORD_NATIVE_SAMPLES, COORD_TARGET_SAMPLES, ContinuousEmission,
-    CwEmission, EMISSION_CONTINUOUS, EMISSION_CW, EMISSION_PULSE_TRAIN, EdgeTableArena,
-    EmissionRef, PathSegment, PolyRegisters, Pulse, PulseTrain, SourceWindowArena, TargetDesc,
+    AmplitudePoly, BlockWorkList, COORD_NATIVE_SAMPLES, COORD_TARGET_SAMPLES, ChipWindow,
+    ContinuousEmission, CwEmission, EMISSION_CONTINUOUS, EMISSION_CW, EMISSION_PULSE_TRAIN,
+    EdgeTableArena, EmissionRef, PathSegment, PolyRegisters, Pulse, PulseTrain, SourceWindowArena,
+    TargetDesc,
 };
 
 /// SplitMix64: small, seedable, and the same everywhere.
@@ -135,6 +137,10 @@ fn windows(rng: &mut Rng) -> SourceWindowArena {
     let mut w = SourceWindowArena::default();
     let count = rng.range(0, 3);
     for _ in 0..count {
+        if rng.chance(0.5) {
+            chip_window(rng, &mut w);
+            continue;
+        }
         let log2_up = rng.range(0, 5) as u32;
         let n = rng.range(6, 600) as usize;
         let pts: Vec<[f32; 2]> = (0..n)
@@ -143,6 +149,44 @@ fn windows(rng: &mut Rng) -> SourceWindowArena {
         w.push(log2_up, &pts).unwrap();
     }
     w
+}
+
+/// The tables of a kernel of 2^`log2_up` branches with random sums.
+pub fn chip_tables(rng: &mut Rng, log2_up: u32) -> Arc<ChipTables> {
+    let taps = rng.range(1, 90) as usize;
+    let groups = taps.div_ceil(8);
+    let sums = (0..(groups * CHIP_PATTERNS) << log2_up)
+        .map(|_| [rng.unit() * 2.0 - 1.0, rng.unit() * 2.0 - 1.0])
+        .collect();
+    Arc::new(ChipTables::new(log2_up, taps, sums, 1.5 * groups as f64).unwrap())
+}
+
+/// Appends a window of random chips behind a kernel of random taps: any U the work list
+/// allows, any branch, and points that cross chips. A kernel may serve several windows.
+fn chip_window(rng: &mut Rng, w: &mut SourceWindowArena) {
+    let tables = if !w.kernels.is_empty() && rng.chance(0.3) {
+        Arc::clone(&w.kernels[0])
+    } else {
+        let log2_up = rng.range(0, 8) as u32;
+        chip_tables(rng, log2_up)
+    };
+    let n = rng.range(6, 3000) as u32;
+    let up = 1u32 << tables.log2_up();
+    let branch = rng.range(0, u64::from(up) - 1) as u32;
+    // The chips the points read, and sometimes a few more on both sides.
+    let newest = tables.taps() as u32 - 1 + rng.range(0, 3) as u32;
+    let chips = newest + ((branch + n - 1) >> tables.log2_up()) + 1 + rng.range(0, 3) as u32;
+    let words: Vec<u32> = (0..(chips as usize + 8).div_ceil(32))
+        .map(|_| rng.next_u64() as u32)
+        .collect();
+    let window = ChipWindow {
+        scale: rng.unit() * 2.0 - 1.0,
+        chips,
+        newest,
+        branch,
+        ..ChipWindow::default()
+    };
+    w.push_chips(n, &tables, window, &words).unwrap();
 }
 
 /// A random amplitude cubic whose peak contribution is about 2^log2 LSB at `lsb`.

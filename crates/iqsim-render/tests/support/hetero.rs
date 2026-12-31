@@ -240,6 +240,7 @@ pub fn check_equivalence(
                 .iter()
                 .map(|_| ReceiverChannelState::new(*config).unwrap())
                 .collect();
+            let mut prepared = states.clone();
             let mut first = 0_u64;
             for b in 0..blocks {
                 // Lengths not multiples of the decimation factor; the last block is
@@ -271,6 +272,25 @@ pub fn check_equivalence(
                         "{what}: history"
                     );
                     assert_eq!(states[ai].clipped_total(), want_state.clipped_total());
+                    // The same through the stages without state first, as the pipeline runs
+                    // them: later blocks may be prepared before this one is finalized.
+                    let BlockSums::Resident { device, sums } = sums else {
+                        continue;
+                    };
+                    let front = prepared[ai].front();
+                    let sums = devices[device]
+                        .prepare_receiver(sums, take, &front, at, &**clock)
+                        .unwrap();
+                    let sums = BlockSums::Resident { device, sums };
+                    let state = &mut prepared[ai];
+                    let got =
+                        finalize_receiver(devices, &sums, take, state, b, at, &**clock).unwrap();
+                    assert_same(&got, &want, &format!("{what}, prepared"));
+                    assert_eq!(
+                        history_bits(&prepared[ai].history()),
+                        history_bits(&want_state.history()),
+                        "{what}: history, prepared"
+                    );
                 }
                 first += len;
                 cov.blocks += 1;

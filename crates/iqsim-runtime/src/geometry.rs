@@ -754,6 +754,7 @@ impl PathModel<'_> {
     fn eval(&self, clock: &dyn ClockMap, n: SampleIndex) -> Result<Eval, FitError> {
         let t = self.receive_instant(clock, n)?;
         let lt = self.geometry.at(t)?;
+        crate::estimate::work::count_solve(false);
         self.eval_ray(
             t,
             lt.tx.instant,

@@ -1,6 +1,6 @@
 # Performance: benchmarking a multi-GPU host
 
-How to measure a render host with `sim bench`, and what to record. The target host has four NVIDIA T1000 cards: Turing, sm_75, 4 GB each, PCIe 3.0 x16. The steps work on any host. Contracts §24 defines what is measured.
+How to measure a render host with `sim bench`, and what to record. The target host has four NVIDIA L40 cards: Ada, compute capability 8.9, 48 GB each, PCIe 4.0 x16. (Older text says four T1000s, corrected 2026-12-30.) The steps work on any host. Contracts §24 defines what is measured.
 
 Throughput never changes output. A run on any set of devices gives the same bits as the CPU (contracts §24.6). These measurements decide only whether a scenario keeps up in real time.
 
@@ -15,7 +15,7 @@ Throughput never changes output. A run on any set of devices gives the same bits
   sim-cuda backend
   ```
 
-  Each T1000 should show as `sm_75`. A card that is missing or reports no machine code is not used.
+  Each L40 should show as `sm_89`. It runs the `sm_86` machine code. A card that is missing or reports no machine code is not used.
 
 ## 2. Record the host
 
@@ -34,7 +34,7 @@ lspci -tv                   > lspci-tree.txt    # the PCIe tree: shared roots an
 uname -r                    > kernel.txt
 ```
 
-Check the negotiated link of each T1000 in `lspci.txt` (`LnkSta`). A card that trained at x4 or at 2.5 GT/s has a fraction of the expected bandwidth, and the report will show it.
+Check the negotiated link of each card in `lspci.txt` (`LnkSta`). A card that trained at x4 or at 2.5 GT/s has a fraction of the expected bandwidth, and the report will show it.
 
 ## 3. Run the benchmark
 
@@ -158,13 +158,39 @@ via = "cpu_root"
 
 Then `sim-cuda dry-run --realtime scenario.toml` shows how the planner places each stream, the transfers on every link and root, and whether real-time pacing fits. `sim-cuda run --realtime` refuses a scenario whose budget fails before it opens anything (contracts §24.4). Measure NICs with `iperf3` and disks with `fio` (contracts §8). `sim bench` measures only the GPUs' links and the sinks' software path.
 
-## 6. Reading the numbers
+## 6. Will a scenario keep up?
+
+```sh
+sim-cuda bench --no-sinks --repeats 1 --profile machine.json            # about half a minute, on an idle host
+sim-cuda dry-run --profile machine.json --backend cuda:0 --threads 8 scenario.toml
+```
+
+`machine.json` is a machine profile: how long each unit of work takes on this processor and on every GPU that `--backend` opens (contracts §34). Keep it with the host's notes and measure again after a change of hardware, driver or `sim` version. It belongs to the machine and never goes into a scenario. `dry-run` opens no GPU, so you can ask about a host from another computer with that host's profile.
+
+An answer looks like this:
+
+```text
+Real time (with the measured machine profile; contracts §34)
+  No: 1.32 times too slow. The 8 threads need 132 % of real time, 87 % of that for path fits.
+  To add a second GPU like the first would not help.
+  Any one of these is enough:
+    - reduce the satellites in view from 30 to 16
+    - use 15 threads, which needs a processor with 15 cores (8 here)
+```
+
+- **Loads** are the time each resource needs as a share of real time: on average, and in the busiest stretch that the latency budget cannot absorb. The largest one decides. Yes is at most 75 %, marginal at most 100 %.
+- **One thing at a time.** Four loads do not shrink with more threads, because they handle one block after the other: the slowest link's path fits, reading sources, the ordered stage and delivery to the sinks.
+- **Accuracy.** On the development machine the predicted time was between 0.80 and 1.21 times the measured one in 60 cases. Other programs on the host, thermal throttling and an undeclared shared PCIe root are not in the model.
+- **Without a profile** the rates are those of the development machine (i7-9700KF, RTX 3060). Do not rely on them for the target host.
+- The estimate only warns. The planner still places streams by `path_rate`, and the budget still refuses what it refused before.
+
+## 7. Reading the numbers
 
 - **Render margin** at a rate is `1 − rate × paths / measured`. 0.25 means a quarter of the device is idle. Below 0 it cannot keep up with that many paths, and the planner (which fills devices to 80 %) spreads the streams or splits a channel.
 - **Sparse versus dense.** Sparse blocks report dense-equivalent path-samples: block samples × paths, though most of each block is skipped. Use the dense figure for `path_rate` for a mixed load. For sampled carriers use the satellite figure. Pulsed scenarios get the sparse figure's headroom on top.
 - **With download** includes copying the raw sums to the host: the cost of a partition or of host finalization. A whole channel finalized on its GPU pays only for its output.
 - **Transfers.** A 100 MS/s partition returns 1.6 GB/s and a 100 MS/s sc16 output 400 MB/s (contracts §24.4). `max_partition_channels` is how many 100 MS/s partitions one link carries. `max_finalize_channels` gives the reverse limit for uploads. These are synchronized copies between reusable buffers. Use the slower measured direction for a shared capacity setting. On a shared root, divide the concurrent figure among the cards.
-- **Memory.** A 4 GB T1000 keeps 256 MiB in reserve, then 15 % headroom. The planner charges concurrent partitions, IQ source windows, work-list data, overlapping receiver scratch and 16 B per resident sample. Check `devices.memory_error` and `devices.max_inflight_blocks` in the dry-run JSON (contracts §24.3).
+- **Memory.** Every GPU keeps 256 MiB in reserve, then 15 % headroom. The planner charges concurrent partitions, IQ source windows, work-list data, overlapping receiver scratch and 16 B per resident sample. Check `devices.memory_error` and `devices.max_inflight_blocks` in the dry-run JSON (contracts §24.3).
 
 ## Example: development machine (not the target)
 
@@ -185,7 +211,7 @@ The review rerun used the full-band Philox workloads. All four sinks had zero la
 | VITA-49 | 171 | 156 | −1.364 | 100 |
 | Preview | 404 | 2604 | +0.914 | 0 |
 
-A T1000 is expected near the GTX 1660 SUPER (both Turing, sm_75) but has fewer cores. Measure it rather than assume.
+An L40 has about 7 times the FP32 rate and 2.4 times the memory bandwidth of the RTX 3060. Launches and copies do not shrink with the card, so measure it rather than assume.
 
 ## Satellite workload (prompt 27)
 
@@ -197,6 +223,19 @@ A T1000 is expected near the GTX 1660 SUPER (both Turing, sm_75) but has fewer c
 | RTX 3060 | 529.1 | 523.3 | 5.29 |
 | GTX 1660 SUPER | 255.1 | 253.0 | 2.55 |
 
-These figures come from one release run. Device results matched the CPU raw sums before timing. Equivalent paths divide throughput by 10⁸ and assume linear scaling from 64 paths. The plan's 10–20 B per path-sample at 160 GB/s gives an 8–16 billion path-sample/s device-memory ceiling for a T1000. The upload alone would need 51.2 GB/s at 64 paths and 100 MS/s with this layout. Both development devices fell short of the plan's few dozen carriers per card. Increasing device memory bandwidth alone cannot remove host transfer costs.
+These figures come from one release run. Device results matched the CPU raw sums before timing. Equivalent paths divide throughput by 10⁸ and assume linear scaling from 64 paths. The plan's 10–20 B per path-sample at 864 GB/s gives a 43–86 billion path-sample/s device-memory ceiling for an L40. The upload alone would need 51.2 GB/s at 64 paths and 100 MS/s with this layout, more than PCIe 4.0 x16 carries in one direction. Both development devices fell short of the plan's few dozen carriers per card. Increasing device memory bandwidth alone cannot remove host transfer costs.
 
-On the four-T1000 host, collect the median of three runs for each card, then use the concurrent measurement in §3 to quantify contention. Compare each rate and the concurrent sum with the plan. Record actual PCIe widths and link speeds. Measure the full scenario separately with the intended sources, receiver and sinks. The T1000 host was unavailable for prompt 27.
+On the target host, collect the median of three runs for each card, then use the concurrent measurement in §3 to quantify contention. Compare each rate and the concurrent sum with the plan. Record actual PCIe widths and link speeds. Measure the full scenario separately with the intended sources, receiver and sinks. The T1000 host was unavailable for prompt 27.
+
+## GPS constellation (prompt 30b)
+
+`examples/gnss_static.toml` (13 satellites, one 4 MS/s channel), seconds of wall time per second of signal without startup. Development machine, 8 threads, 2026-12-30:
+
+| Satellites | CPU | RTX 3060 | GTX 1660 SUPER |
+| ---: | ---: | ---: | ---: |
+| 4 | 0.50 | 0.29 | 0.29 |
+| 8 | 0.92 | 0.38 | 0.39 |
+| 13 | 1.58 | 0.69 | 0.71 |
+| 32 (30 in view, receiver above the constellation) | 3.57 | 1.25 | 1.26 |
+
+On a GPU the path fits on the processor are the limit, so a faster card does not help. A paced run of 60 s with 13 satellites had no underrun on either card.

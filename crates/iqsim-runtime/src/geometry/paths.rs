@@ -295,6 +295,7 @@ impl PathModel<'_> {
         t: AcqInstant,
         s: &PathSolution,
     ) -> Result<super::Eval, FitError> {
+        crate::estimate::work::count_solve(s.specular().is_some());
         let mut e = self.eval_ray(
             t,
             s.tx.instant,
@@ -312,6 +313,29 @@ impl PathModel<'_> {
 }
 
 impl Propagation<'_> {
+    /// Counts what the [`solve`](Self::solve) that gave `paths` read of the ground.
+    pub(crate) fn count_survey(&self, paths: &LinkPaths<PathSolution>) {
+        // Along the ground, which for a satellite is far less than the range.
+        let (a, b) = (
+            paths.direct.tx.state.position.vec(),
+            paths.direct.rx.state.position.vec(),
+        );
+        let angle = libm::atan2(a.cross(b).norm(), a.dot(b));
+        let range_m = angle * iqsim_geo::WGS84_A_M;
+        let found = paths.reflected.is_some();
+        let step = self
+            .terrain
+            .map_or(iqsim_terrain::SMOOTH_EARTH_STEP_M, Terrain::resolution_m);
+        let posts = (range_m / step) as u64 + 1;
+        crate::estimate::work::count_posts(false, self.terrain.is_some(), posts, 0);
+        if self.settings.reflection.is_some() {
+            // Both legs of a bounce are checked when it is found and once it has converged.
+            let sampled = if found { 2 * posts } else { 0 };
+            let searched = if self.terrain.is_some() { posts } else { 0 };
+            crate::estimate::work::count_posts(true, self.terrain.is_some(), sampled, searched);
+        }
+    }
+
     fn params(&self) -> LosParams {
         LosParams {
             k_factor: self.settings.k_factor,

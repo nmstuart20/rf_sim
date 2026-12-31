@@ -29,11 +29,16 @@ use std::sync::Arc;
 use iqsim_core::{ClockMap, SampleIndex};
 use iqsim_receiver::{
     ChainError, ChannelOutput, OutputFormat, PortConverter, PortError, ReceiverChannelState,
-    Samples,
+    ReceiverFront, Samples,
 };
 use iqsim_worklist::BlockWorkList;
 
 use crate::{Backend, CpuBackend, RenderError};
+
+/// Most bytes of stage-1 kernel tables that a GPU keeps between blocks (contracts §24.3).
+/// The least recently used leave first. The memory plan sets this much aside when a
+/// source of chips is rendered there.
+pub const KERNEL_CACHE_BYTES: u64 = 128 << 20;
 
 /// What kind of processor a device is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -175,6 +180,22 @@ pub trait RenderDevice: Send + Sync {
         take: usize,
         format: OutputFormat,
     ) -> Result<Samples, FinalizeError>;
+
+    /// Runs the receiver stages that keep no state (0–4) on the first `take` samples of a
+    /// complete sum, ahead of the ordered stage. Blocks may be prepared concurrently.
+    /// What it returns replaces the sums in [`finalize_receiver`](Self::finalize_receiver)
+    /// on this device. By default nothing is done ahead and the sums come back as they are.
+    fn prepare_receiver(
+        &self,
+        sums: Box<dyn ResidentSums>,
+        take: usize,
+        front: &ReceiverFront,
+        first: SampleIndex,
+        clock: &dyn ClockMap,
+    ) -> Result<Box<dyn ResidentSums>, FinalizeError> {
+        let _ = (take, front, first, clock);
+        Ok(sums)
+    }
 
     /// The virtual-receiver chain on the first `take` samples, continuing `state`'s
     /// history (contracts §5.4). `state` stays the channel's single owner.

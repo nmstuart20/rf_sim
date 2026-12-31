@@ -41,7 +41,9 @@
 mod build;
 
 pub use build::BuildTimes;
-pub(crate) use build::{BlockInputs, FilteredChunk, LinkBuild, WindowPlan};
+pub(crate) use build::{
+    BlockInputs, ChipFilter, FIT_BATCH_NS, FilteredChunk, LinkBuild, WindowPlan,
+};
 
 use std::collections::BTreeMap;
 use std::fmt;

@@ -29,9 +29,13 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use iqsim_core::TapResponse;
 use iqsim_receiver::OutputFormat;
-use iqsim_render::device::{Assignment, DeviceKind, Finalizer, Part, RenderDevice};
+use iqsim_render::device::{
+    Assignment, DeviceKind, Finalizer, KERNEL_CACHE_BYTES, Part, RenderDevice,
+};
 use iqsim_scenario::budget::{DeviceTraffic, PARTITION_BYTES_PER_SAMPLE, TransferKind};
+use iqsim_waveform::continuous::{max_chip_table_bytes, source_response};
 
 use crate::pipeline::DeviceSet;
 use crate::plan::RunPlan;
@@ -57,6 +61,9 @@ pub const TRANSIENT_BYTES_PER_SAMPLE: u64 = 64;
 /// Device bytes per render sample of a block held resident until its ordered
 /// finalization (the i64 I/Q sums).
 pub const RESIDENT_BYTES_PER_SAMPLE: u64 = 16;
+/// Device bytes of one receiver filter: at most 2,000,001 f32 taps, with 8 B per tap of
+/// history or extended white noise.
+const FILTER_BYTES: u64 = 12 * 2_000_001;
 /// Host-to-device bytes per render sample of the LO phases a receiver chain with an
 /// LO stage uploads for device finalization (contracts §23.4).
 pub const LO_PHASE_BYTES_PER_SAMPLE: u64 = 8;
@@ -140,6 +147,12 @@ pub struct ChannelSpec {
     pub block_len: u64,
     /// Estimated variable upload storage per part, including stage-1 IQ windows.
     pub upload_bytes: u64,
+    /// One stage-1 kernel's tables for every source of chips and ray of the channel, on a
+    /// GPU: zero without such sources. The render workers share them.
+    pub kernel_bytes: u64,
+    /// Scratch of the receiver stages without state beyond the per-sample allowance, per
+    /// render worker: the noise filter.
+    pub front_bytes: u64,
     /// Ordered receiver scratch, which may overlap the render workers.
     pub receiver_bytes: u64,
     /// Estimated load, path-samples per second.
@@ -455,7 +468,8 @@ pub struct DeviceMemory {
     pub reported_bytes: u64,
     /// What buffers may use: reported − reserve, less the headroom, bytes.
     pub usable_bytes: u64,
-    /// Transient bytes of the concurrent render and finalization calls.
+    /// Transient bytes of the concurrent render and finalization calls, and the kernel
+    /// tables kept between blocks.
     pub transient_bytes: u64,
     /// Resident bytes per in-flight block (sums awaiting ordered finalization).
     pub resident_bytes_per_block: u64,
@@ -505,6 +519,7 @@ pub fn plan_memory(
         let mut largest = 0;
         let mut resident = 0_u64;
         let mut ordered = 0;
+        let (mut kernels, mut chip_channels) = (0, 0);
         for (ch, a) in channels.iter().zip(assignments) {
             let parts = a
                 .parts
@@ -513,10 +528,14 @@ pub fn plan_memory(
                 .count() as u64;
             let scratch = ch.block_len.saturating_mul(TRANSIENT_BYTES_PER_SAMPLE);
             largest = largest.max(ch.render_limit().saturating_mul(parts));
+            if parts > 0 && ch.kernel_bytes > 0 {
+                kernels = kernels.max(ch.kernel_bytes);
+                chip_channels += 1;
+            }
             if let Finalizer::Device(f) = a.finalizer
                 && &devices[f].physical == p
             {
-                largest = largest.max(scratch);
+                largest = largest.max(scratch.saturating_add(ch.front_bytes));
                 ordered = ordered.max(ch.receiver_bytes);
                 resident =
                     resident.saturating_add(ch.block_len.saturating_mul(RESIDENT_BYTES_PER_SAMPLE));
@@ -524,9 +543,18 @@ pub fn plan_memory(
         }
         let after_reserve = reported.saturating_sub(MEMORY_RESERVE_BYTES);
         let usable = (after_reserve as f64 * (1.0 - MEMORY_HEADROOM)) as u64;
+        let calls = workers.max(1) as u64;
+        // The blocks in flight follow each other, and a link moves on to its next kernel at
+        // most once in a block. So c blocks of a channel read at most c + 1 kernels of a
+        // link. They may have left the cache while they are still read.
+        let kernels = match chip_channels {
+            0 => 0,
+            n => KERNEL_CACHE_BYTES.saturating_add(kernels.saturating_mul(calls + calls.min(n))),
+        };
         let transient = largest
-            .saturating_mul(workers.max(1) as u64)
-            .saturating_add(ordered);
+            .saturating_mul(calls)
+            .saturating_add(ordered)
+            .saturating_add(kernels);
         let room = usable.saturating_sub(transient);
         let max_blocks = match room.checked_div(resident) {
             Some(n) => usize::try_from(n).unwrap_or(usize::MAX),
@@ -709,7 +737,8 @@ pub fn stream_loads(plan: &RunPlan) -> Vec<f64> {
 
 /// Upper bound on CUDA render allocations for a part. Splitting retains the
 /// full arenas and emission tables and only removes paths. Empty arrays are
-/// uploaded as eight-byte placeholders. Chunk length one maximizes flags.
+/// uploaded as eight-byte placeholders. Chunk length one maximizes flags. The kernel
+/// tables are not included: the calls share them, and [`plan_memory`] counts them.
 pub(crate) fn render_bytes(w: &iqsim_worklist::BlockWorkList) -> u64 {
     fn bytes<T>(s: &[T]) -> u64 {
         (size_of_val(s) as u64).max(8)
@@ -724,6 +753,10 @@ pub(crate) fn render_bytes(w: &iqsim_worklist::BlockWorkList) -> u64 {
         bytes(&w.tables.points),
         bytes(&w.windows.headers),
         bytes(&w.windows.samples),
+        bytes(&w.windows.chips),
+        bytes(&w.windows.chip_words),
+        // An address and the dimensions of each kernel.
+        (16 * w.windows.kernels.len() as u64).max(8),
     ]
     .into_iter()
     .fold(w.len.saturating_mul(24), u64::saturating_add)
@@ -773,6 +806,33 @@ fn upload_reservation(plan: &RunPlan) -> u64 {
     bytes
 }
 
+/// Largest Doppler shift the kernel reservation allows for, as a fraction of the carrier:
+/// 30 km/s of range rate. A live retune may take a source further out and its kernels
+/// beyond the reservation. The memory headroom is there for that.
+const MAX_DOPPLER: f64 = 1e-4;
+
+/// The tables of one kernel for every source of chips and ray into stream `s`.
+fn kernel_reservation(plan: &RunPlan, s: &crate::plan::StreamPlan) -> u64 {
+    use crate::scene::StaticWaveform;
+    let t = &s.target;
+    let Ok(h) = TapResponse::new(t.kind, t.response, t.rate, t.center_uhz) else {
+        return 0;
+    };
+    plan.emitters
+        .iter()
+        .filter_map(|e| match &e.waveform {
+            StaticWaveform::Continuous(c) if c.chips.is_some() => {
+                let phi = source_response(c.response_rate(), c.response).ok()?;
+                let offset = e.carrier_uhz.abs_diff(t.center_uhz)
+                    + (e.carrier_uhz as f64 * MAX_DOPPLER) as u64;
+                Some(max_chip_table_bytes(c.rate, &phi, &h, offset))
+            }
+            _ => None,
+        })
+        .fold(0_u64, u64::saturating_add)
+        .saturating_mul(paths_per_channel(plan))
+}
+
 /// The planner's view of stream `i` of `plan`, with load `load`.
 pub fn channel_spec(plan: &RunPlan, i: usize, load: f64) -> ChannelSpec {
     let s = &plan.streams[i];
@@ -791,12 +851,18 @@ pub fn channel_spec(plan: &RunPlan, i: usize, load: f64) -> ChannelSpec {
         rate_sps: rate,
         block_len: s.resolved.block_len,
         upload_bytes: upload_reservation(plan),
-        // x, noise, phases, decimation, output and flags. Each sampled
-        // response has at most 2,000,001 f32 taps and 8 B/tap of history
-        // or extended white noise. Allow for scalar and empty buffers too.
+        kernel_bytes: kernel_reservation(plan, s),
+        // White noise, phases and x fit the per-sample allowance of a worker, whose render
+        // buffers are free by then.
+        front_bytes: s
+            .chain
+            .as_ref()
+            .and_then(|c| c.noise.as_ref())
+            .map_or(0, |_| FILTER_BYTES),
+        // x, decimation, output and flags. Allow for scalar and empty buffers too.
         receiver_bytes: s.chain.as_ref().map_or(0, |c| {
-            let filters = u64::from(c.noise.is_some()) + u64::from(c.decimation.is_some());
-            64 * s.resolved.block_len + 12 * 2_000_001 * filters + 4096
+            let filters = u64::from(c.decimation.is_some());
+            64 * s.resolved.block_len + FILTER_BYTES * filters + 4096
         }),
         load,
         output_bytes_per_s: rate / factor * bytes,
@@ -909,6 +975,8 @@ mod tests {
             rate_sps: rate,
             block_len: (rate / 1000.0) as u64,
             upload_bytes: 0,
+            kernel_bytes: 0,
+            front_bytes: 0,
             receiver_bytes: 0,
             load: rate * paths,
             output_bytes_per_s: rate * 4.0,
@@ -1173,6 +1241,31 @@ mod tests {
             21,
         );
         assert!(render_bytes(&w) > 24_000 + 8 * 8 * 1000);
+    }
+
+    /// The cache is there once, and each block in flight adds one kernel per link to it.
+    #[test]
+    fn kernel_tables_are_counted_once_for_all_workers() {
+        let devices = [gpu("cuda:0", 1e9)];
+        let with = |kernel_bytes, name| ChannelSpec {
+            kernel_bytes,
+            ..channel(name, 1e8, 1.0)
+        };
+        let owner = Assignment::owner(0);
+        let bytes = |channels: &[ChannelSpec], workers| {
+            let a = vec![owner.clone(); channels.len()];
+            let m = plan_memory(&devices, channels, &a, workers).unwrap();
+            m.devices[0].transient_bytes
+        };
+        let none = [with(0, "a"), with(0, "b")];
+        let one = [with(1000, "a"), with(0, "b")];
+        let two = [with(1000, "a"), with(700, "b")];
+        for workers in [1, 8] {
+            let rest = bytes(&none, workers) + KERNEL_CACHE_BYTES;
+            let w = workers as u64;
+            assert_eq!(bytes(&one, workers), rest + (w + 1) * 1000);
+            assert_eq!(bytes(&two, workers), rest + (w + w.min(2)) * 1000);
+        }
     }
 
     #[test]

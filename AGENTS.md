@@ -83,11 +83,12 @@ These are not negotiable without a design change recorded in `docs/contracts.md`
 ```
 cargo xtask ci        # fmt check, clippy -D warnings, all tests, rustdoc -D warnings, dependency-graph check
 cargo xtask bless     # regenerate golden hashes (IQSIM_BLESS=1); extra args go to cargo test
-cargo xtask gpu-test  # CUDA tests (placeholder until prompt 20)
+cargo xtask gpu-test  # CUDA tests; skipped without nvcc
 cargo xtask deps      # dependency-graph rules only
 cargo xtask validate gnss --smoke   # GNSS-SDR (podman, pinned image) receives the GPS constellation; not part of ci
 cargo xtask schema    # regenerate schema/scenario.schema.json (a test fails while it is stale)
 cargo run -p iqsim-cli -- --help
+sim bench --no-sinks --profile <file>   # measure this machine; then: sim dry-run --profile <file> <scenario> (contracts §34)
 cargo run -p iqsim-cli -- run --offline examples/minimal.toml --out <dir>   # then: sim replay <dir>/run/manifest.json
 ```
 

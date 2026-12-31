@@ -32,15 +32,19 @@ Commands:
     [--terrain <DIR>] [--library <DIR>]  Local elevation tiles and starter library
     [--backend <B>] [--threads <N>]      Auto offers usable GPUs and CPU in the browser
     [--partition <P>] [--finalize <F>]   Explicit devices pin the server to that list
+    [--profile <FILE>]                   Machine profile for the real-time estimate
   lint [--realtime|--offline] <FILE>     Validate a scenario file: errors, warnings and
                                          the output budget (pacing: the file's run_mode)
   dry-run [--realtime|--offline] <FILE>  Run behavior and geometry without rendering:
     [--json] [--bin <SECONDS>]           link visibility and SNR, out-of-band emitters,
-                                         fit splits, render cost and the output budget
+                                         fit splits, render cost, the output budget and
+    [--profile <FILE>] [--threads <N>]   whether the run keeps up with real time, on the
+    [--backend <B>]                      machine of a profile or a typical one
   run --offline <FILE> --out <DIR>       Render a scenario as fast as possible into DIR
     [--control ENDPOINT [--telemetry ENDPOINT]]  Wait for a native Start command
   run --realtime <FILE> --out <DIR>      Pace output with hard deadlines (sdr_rx needs sim-uhd)
     [--control ENDPOINT [--telemetry ENDPOINT]]  Wait for a native Start command
+    [--profile <FILE>]                   Machine profile for the estimate shown at the start
   run --hil <FILE> --out <DIR>           Transmit the scenario's [[hil.tx]] antenna ports on
     [--control ENDPOINT [--telemetry ENDPOINT]]  radios (UHD), paced by the radios; other
                                          outputs as usual (needs a `uhd` build: sim-uhd)
@@ -76,7 +80,9 @@ Commands:
     [--block <SAMPLES>] [--repeats <N>]  dense, sparse, satellite), host<->GPU copies,
     [--sink-blocks <N>]                  real-time margins at 10 and 100 MS/s and each
                                          software sink's delivery; write a JSON report
-                                         (docs/performance.md). Devices: --backend
+    [--profile <FILE>]                   Also measure this machine and write its profile for
+                                         dry-run, run and serve (docs/performance.md).
+                                         Devices: --backend
 
 Options:
   -h, --help       Print help
@@ -220,8 +226,13 @@ fn dry_run(mut args: Vec<OsString>) -> ExitCode {
         Ok(p) => p,
         Err(e) => return usage_error(&format!("dry-run: {e}")),
     };
+    let threads = args.iter().any(|a| a == "--threads");
+    let threads = match take_threads(&mut args) {
+        Ok(o) => threads.then_some(o.threads),
+        Err(e) => return usage_error(&format!("dry-run: {e}")),
+    };
     let parsed = match Args::parse(&args, &["json"]).and_then(|a| {
-        a.check(&["json", "bin"], 1)?;
+        a.check(&["json", "bin", "profile", "backend"], 1)?;
         Ok(a)
     }) {
         Ok(a) => a,
@@ -234,9 +245,23 @@ fn dry_run(mut args: Vec<OsString>) -> ExitCode {
             Err(e) => return usage_error(&format!("dry-run: {e}")),
         },
     };
+    let devices = match parsed.value("backend").map(estimate_devices).transpose() {
+        Ok(d) => d.flatten(),
+        Err(e) => return usage_error(&format!("dry-run: {e}")),
+    };
+    let profile = match read_profile(parsed.value("profile").map(OsString::from)) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("sim dry-run: error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let options = iqsim_runtime::DryRunOptions {
         realtime: pacing,
         bin_ps,
+        profile,
+        threads,
+        devices,
     };
     match iqsim_runtime::dry_run(std::path::Path::new(&parsed.positional[0]), options) {
         Ok(report) => {
@@ -272,6 +297,53 @@ fn dry_run(mut args: Vec<OsString>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The devices of `--backend` for the real-time estimate, which opens none of them:
+/// `None` leaves the choice to the scenario or the profile.
+fn estimate_devices(choice: &str) -> Result<Option<Vec<String>>, String> {
+    if choice == "auto" {
+        return Ok(None);
+    }
+    let mut out: Vec<String> = Vec::new();
+    for item in choice.split(',') {
+        let id = match item {
+            "cuda" => "cuda:0",
+            "cpu" => "cpu",
+            gpu if gpu
+                .strip_prefix("cuda:")
+                .is_some_and(|n| n.parse::<usize>().is_ok()) =>
+            {
+                gpu
+            }
+            other => {
+                return Err(format!(
+                    "unknown backend {other:?}: expected auto, or a comma-separated list of cpu, cuda and cuda:N"
+                ));
+            }
+        };
+        if out.iter().any(|o| o == id) {
+            return Err(format!("backend {item:?} is listed twice"));
+        }
+        out.push(id.to_owned());
+    }
+    Ok(Some(out))
+}
+
+/// Reads the machine profile of `--profile`, if one was given.
+fn read_profile(path: Option<OsString>) -> Result<Option<iqsim_runtime::Profile>, String> {
+    path.map(|p| iqsim_runtime::Profile::read(p.as_ref()))
+        .transpose()
+}
+
+/// Takes `--profile FILE` out of `args`.
+fn take_profile(args: &mut Vec<OsString>) -> Result<Option<OsString>, String> {
+    let Some(i) = args.iter().position(|a| a == "--profile") else {
+        return Ok(None);
+    };
+    let file = args.get(i + 1).cloned().ok_or("--profile needs a file")?;
+    args.drain(i..i + 2);
+    Ok(Some(file))
 }
 
 /// Splits `--threads N` and `--backend B` out of `args`. A malformed option is a usage
@@ -340,6 +412,10 @@ fn bench(mut args: Vec<OsString>) -> ExitCode {
         Err(code) => return code,
     };
     let mut config = BenchConfig::default();
+    let profile = match take_profile(&mut args) {
+        Ok(p) => p,
+        Err(e) => return usage_error(&format!("bench: {e}")),
+    };
     let parsed = (|| -> Result<(Option<OsString>, bool, u64), String> {
         if let Some(n) = take_number(&mut args, "--block", 1000..=iqsim_core::MAX_BLOCK_LEN)? {
             config.block_len = n;
@@ -390,6 +466,24 @@ fn bench(mut args: Vec<OsString>) -> ExitCode {
         }
     };
     print!("{}", summary(&results, &config));
+    if let Some(path) = profile {
+        let copies = |id: &str| {
+            let t = results.iter().find(|r| r.id == id)?.transfer?;
+            Some((t.h2d_bytes_per_s, t.d2h_bytes_per_s))
+        };
+        let written =
+            iqsim_runtime::estimate::calibrate::measure(&devices, &copies, options.threads)
+                .and_then(|p| {
+                    let text = serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?;
+                    fs::write(&path, text + "\n")
+                        .map_err(|e| format!("{}: {e}", path.to_string_lossy()))
+                });
+        if let Err(e) = written {
+            eprintln!("sim bench: error: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("machine profile: {}", path.to_string_lossy());
+    }
     let mut sink_reports = Vec::new();
     if sinks {
         for (label, rate) in &config.rates {
@@ -472,6 +566,17 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
         Ok(o) => o,
         Err(code) => return code,
     };
+    let profile = match take_profile(&mut args) {
+        Ok(p) => p,
+        Err(e) => return usage_error(&format!("run: {e}")),
+    };
+    let profile = match read_profile(profile) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("sim run: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let mut run = None;
     let mut control = None;
     let mut telemetry = None;
@@ -546,6 +651,13 @@ fn run(mut args: Vec<OsString>) -> ExitCode {
         return usage_error("sdr_rx needs --realtime");
     }
     eprint!("{}", prepared.budget_warnings());
+    if run != Pacing::Offline {
+        // Advice only: a run that the estimate doubts still starts (contracts §34).
+        match prepared.estimate(profile.as_ref(), std::time::Duration::from_secs(1)) {
+            Ok(e) => eprint!("sim run: real time, {}:\n{}", e.basis(), e.text()),
+            Err(e) => eprintln!("sim run: no real-time estimate: {e}"),
+        }
+    }
     let result = if let Some(address) = control {
         let mut service = match iqsim_control::Server::bind(address, telemetry) {
             Ok(s) => s,

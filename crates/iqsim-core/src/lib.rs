@@ -54,6 +54,7 @@
 
 pub mod amplitude;
 mod block;
+pub mod chips;
 mod clock;
 pub mod commit;
 mod error;

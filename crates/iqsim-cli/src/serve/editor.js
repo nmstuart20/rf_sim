@@ -576,11 +576,15 @@ async function edit(action) {
   buttons();
   if (!active||active.done) $('state').textContent='Checking';
   try {
-    const payload=action==='prepare'?{...draft,backend:$('backend').value}:draft;
+    const payload=action==='save'?draft:{...draft,backend:$('backend').value};
     const data=await api('/api/edit/'+action,post(payload));
     $('toml').textContent=data.toml;
     if (action==='prepare') {
       watch({id:data.id,renderer:data.renderer,done:false},true).catch(e=>report(e.message));
+      if (data.estimate) {
+        $('report').textContent=data.estimate;
+        $('path').textContent='Real time: '+data.estimate.split('\n')[1].trim();
+      }
     } else {
       if (!active||active.done) $('state').textContent=data.failed?'Failed':'Saved';
       report('Saved '+data.file+'\n\n'+(data.report??data.diagnostics));

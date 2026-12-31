@@ -89,6 +89,15 @@ sim dry-run --json ~/iqsim/first/scenario.toml > dry-run.json
 
 The dry run runs behavior and geometry without rendering IQ. For each link it reports visibility over time, peak power, SNR and dBFS. It also lists emitters outside every receiver's band, geometry fit splits, the estimated render cost per second of scenario, and the output budget. Use it to check a scenario before spending render time.
 
+The section "Real time" says whether a machine can render the scenario as fast as it plays: yes, marginal or no. It names what limits it and, after a no, what would fix it, such as fewer satellites, more threads or a GPU. Until you measure your machine, this describes a typical 8-core desktop and says so. Measuring takes about half a minute on an idle machine:
+
+```sh
+sim bench --no-sinks --profile ~/iqsim/machine.json
+sim dry-run --profile ~/iqsim/machine.json ~/iqsim/first/scenario.toml
+```
+
+Add `--threads N` and `--backend cuda:0` (with `sim-cuda`) to ask about another setup. `sim run --realtime` shows the same answer when it starts and takes `--profile` too, as does `sim serve`. The estimate never stops a run and never changes its output.
+
 ## 4. First offline run and verified replay
 
 ```sh

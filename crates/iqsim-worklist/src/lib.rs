@@ -46,6 +46,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use iqsim_core::chips::ChipTables;
 use iqsim_core::wide::U128;
 use iqsim_core::{BlockPoly, NumericError, PolyOutput, TapKind, TapResponseId};
 use sha2::{Digest, Sha256};
@@ -214,25 +215,55 @@ pub struct ContinuousEmission {
     pub _pad: u32,
 }
 
+/// Window form code: the points themselves, in [`SourceWindowArena::samples`].
+pub const WINDOW_POINTS: u32 = 0;
+/// Window form code: the chips the points are filtered from, in a [`ChipWindow`].
+pub const WINDOW_CHIPS: u32 = 1;
+
 /// Header of one stage-1 window: the source filtered to one target's response, on a
 /// grid of U = 2^log2_up points per native sample. Point i is z at native coordinate
 /// i/U relative to the window origin.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SourceWindowHeader {
-    /// First point in [`SourceWindowArena::samples`].
+    /// [`WINDOW_POINTS`]: the first point in [`SourceWindowArena::samples`].
+    /// [`WINDOW_CHIPS`]: the index in [`SourceWindowArena::chips`].
     pub first: u32,
     /// Number of points (≥ [`FARROW_BEFORE`] + [`FARROW_AFTER`], ≤ [`MAX_WINDOW_LEN`]).
     pub len: u32,
     /// log2 of the oversampling U, ≤ [`MAX_WINDOW_LOG2_UP`].
     pub log2_up: u32,
-    /// Explicit padding (zero).
-    pub _pad: u32,
-    /// max |point| over the points that paths read, the envelope bound before the Farrow
-    /// kernel's Lebesgue constant.
+    /// [`WINDOW_POINTS`] or [`WINDOW_CHIPS`].
+    pub form: u32,
+    /// A bound of |point| over the points that paths read: the largest one or, for a
+    /// source of chips, Σ|K| times the level factor (contracts §5.6). It is the envelope
+    /// bound before the Farrow kernel's Lebesgue constant.
     pub peak: f32,
     /// Explicit padding (zero).
     pub _pad2: u32,
+}
+
+/// A window that carries its inputs instead of its points (contracts §5.6): chips of ±1
+/// and the tables of the kernel that filters them. Point i is
+/// `f32(scale · Σ_g sums[g][chips of group g][(branch + i) mod U])`, where tap 0 reads chip
+/// `newest + ⌊(branch + i)/U⌋`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChipWindow {
+    /// The source's level factor.
+    pub scale: f64,
+    /// First word in [`SourceWindowArena::chip_words`].
+    pub first_word: u32,
+    /// Number of chips.
+    pub chips: u32,
+    /// The newest chip that point 0 reads, counted from the first chip.
+    pub newest: u32,
+    /// The branch of point 0, below U.
+    pub branch: u32,
+    /// Index in [`SourceWindowArena::kernels`].
+    pub kernel: u32,
+    /// Explicit padding (zero).
+    pub _pad: u32,
 }
 
 /// Immutable stage-1 windows of one block, shared by every path that references them.
@@ -242,9 +273,122 @@ pub struct SourceWindowArena {
     pub headers: Vec<SourceWindowHeader>,
     /// Complex points (re, im) of every window, concatenated.
     pub samples: Vec<[f32; 2]>,
+    /// The windows that carry chips.
+    pub chips: Vec<ChipWindow>,
+    /// The chips of those windows, one bit each, set for +1. A window's **last** chip is
+    /// bit 0 of its first word. Zeros follow its first chip up to a whole tap group.
+    pub chip_words: Vec<u32>,
+    /// The kernels of those windows, each once.
+    pub kernels: Vec<Arc<ChipTables>>,
+}
+
+/// The smallest f32 at or above `peak`, if there is one (review fix: the stored peak is a
+/// bound).
+fn peak_f32(peak: f64) -> Result<f32, WorkListError> {
+    let mut up = peak as f32;
+    if f64::from(up) < peak {
+        up = f32::from_bits(up.to_bits() + 1);
+    }
+    // A NaN compares false with everything, so it is not finite here either.
+    if up.is_finite() {
+        Ok(up)
+    } else {
+        Err(WorkListError::Window)
+    }
 }
 
 impl SourceWindowArena {
+    /// Appends a window of `len` points that a backend filters from chips, and returns its
+    /// index. `window` gives the chips (its `first_word` and `kernel` are set here) and
+    /// `words` their bits, padded with zeros to a whole tap group after the first chip.
+    pub fn push_chips(
+        &mut self,
+        len: u32,
+        tables: &Arc<ChipTables>,
+        window: ChipWindow,
+        words: &[u32],
+    ) -> Result<u32, WorkListError> {
+        let count = |n: usize| u32::try_from(n).map_err(|_| WorkListError::Window);
+        let known = self.kernels.iter().position(|k| Arc::ptr_eq(k, tables));
+        let kernel = count(known.unwrap_or(self.kernels.len()))?;
+        let header = SourceWindowHeader {
+            first: count(self.chips.len())?,
+            len,
+            log2_up: tables.log2_up(),
+            form: WINDOW_CHIPS,
+            peak: peak_f32(tables.bound(window.scale))?,
+            _pad2: 0,
+        };
+        let index = count(self.headers.len())?;
+        let first_word = count(self.chip_words.len())?;
+        if known.is_none() {
+            self.kernels.push(Arc::clone(tables));
+        }
+        self.chip_words.extend_from_slice(words);
+        self.chips.push(ChipWindow {
+            first_word,
+            kernel,
+            _pad: 0,
+            ..window
+        });
+        self.headers.push(header);
+        self.check_window(&header)?;
+        Ok(index)
+    }
+
+    /// Point `i` of the chip window `w`, exactly as the device kernels compute it. The
+    /// window must be valid and hold the point.
+    #[inline]
+    pub fn chip_point(&self, w: &ChipWindow, i: u32) -> [f32; 2] {
+        let tables = &*self.kernels[w.kernel as usize];
+        let at = w.branch + i;
+        let newest = w.newest + (at >> tables.log2_up());
+        // Bit `start + t` is the chip of tap t.
+        let start = (w.chips - 1 - newest) as usize;
+        let z = tables.point((at & ((1 << tables.log2_up()) - 1)) as usize, |g| {
+            let bit = start + 8 * g;
+            let word = |k: usize| u64::from(self.chip_words[w.first_word as usize + k]);
+            let low = word(bit / 32);
+            // The second word is needed, and there, only when the group crosses into it.
+            let high = if bit % 32 > 24 { word(bit / 32 + 1) } else { 0 };
+            (((high << 32) | low) >> (bit % 32)) as u8
+        });
+        [(z[0] * w.scale) as f32, (z[1] * w.scale) as f32]
+    }
+
+    /// Checks that a window's points, or everything they are computed from, are there.
+    fn check_window(&self, h: &SourceWindowHeader) -> Result<(), WorkListError> {
+        let ok = u64::from(h.len) >= FARROW_BEFORE + FARROW_AFTER
+            && h.len <= MAX_WINDOW_LEN
+            && h.log2_up <= MAX_WINDOW_LOG2_UP;
+        let inputs_ok = match h.form {
+            WINDOW_POINTS => u64::from(h.first) + u64::from(h.len) <= self.samples.len() as u64,
+            WINDOW_CHIPS => self.chips.get(h.first as usize).is_some_and(|w| {
+                self.kernels.get(w.kernel as usize).is_some_and(|k| {
+                    let last = u64::from(w.newest)
+                        + ((u64::from(w.branch) + u64::from(h.len.max(1)) - 1) >> h.log2_up);
+                    let taps = k.taps() as u64;
+                    let bits = u64::from(w.chips) - u64::from(w.newest).min(u64::from(w.chips))
+                        + 8 * k.groups() as u64;
+                    k.log2_up() == h.log2_up
+                        && w.branch < 1 << h.log2_up
+                        && peak_f32(k.bound(w.scale)).is_ok_and(|peak| h.peak >= peak)
+                        && u64::from(w.newest) + 1 >= taps
+                        && last < u64::from(w.chips)
+                        // The padding of the last group may lie after the first chip.
+                        && u64::from(w.first_word) + (bits - 1).div_ceil(32)
+                            <= self.chip_words.len() as u64
+                })
+            }),
+            _ => false,
+        };
+        if ok && inputs_ok {
+            Ok(())
+        } else {
+            Err(WorkListError::Window)
+        }
+    }
+
     /// Appends a window and returns its index.
     pub fn push(&mut self, log2_up: u32, samples: &[[f32; 2]]) -> Result<u32, WorkListError> {
         if !samples.iter().all(|p| p[0].is_finite() && p[1].is_finite()) {
@@ -259,7 +403,7 @@ impl SourceWindowArena {
     }
 
     /// Appends one window made of consecutive `parts` and returns its index. The points
-    /// must be finite, `peak` must be the largest [`peak_abs`] over them, and a point that
+    /// must be finite, `peak` must be at least the largest [`peak_abs`] over them, and a point that
     /// no part gives (it is stored as zero) must not be read by any path.
     pub fn push_parts(
         &mut self,
@@ -275,15 +419,7 @@ impl SourceWindowArena {
         {
             return Err(WorkListError::Window);
         }
-        // Rounded up to the next f32, so the stored peak is a bound (review fix).
-        let peak64 = peak;
-        let mut peak = peak64 as f32;
-        if f64::from(peak) < peak64 {
-            peak = f32::from_bits(peak.to_bits() + 1);
-        }
-        if !peak.is_finite() {
-            return Err(WorkListError::Window);
-        }
+        let peak = peak_f32(peak)?;
         let first = u32::try_from(self.samples.len()).map_err(|_| WorkListError::Window)?;
         let index = u32::try_from(self.headers.len()).map_err(|_| WorkListError::Window)?;
         for part in parts {
@@ -304,7 +440,7 @@ impl SourceWindowArena {
             first,
             len,
             log2_up,
-            _pad: 0,
+            form: WINDOW_POINTS,
             peak,
             _pad2: 0,
         });
@@ -544,14 +680,7 @@ impl BlockWorkList {
         }
         let windows = &self.windows;
         for h in &windows.headers {
-            let end = u64::from(h.first) + u64::from(h.len);
-            if u64::from(h.len) < FARROW_BEFORE + FARROW_AFTER
-                || h.len > MAX_WINDOW_LEN
-                || h.log2_up > MAX_WINDOW_LOG2_UP
-                || end > windows.samples.len() as u64
-            {
-                return Err(WorkListError::Window);
-            }
+            windows.check_window(h)?;
         }
         if self.len == 0 || self.len > iqsim_core::MAX_BLOCK_LEN {
             return Err(WorkListError::Path { index: 0 });
@@ -713,6 +842,33 @@ impl BlockWorkList {
         for p in &self.windows.samples {
             h.update(p[0].to_le_bytes());
             h.update(p[1].to_le_bytes());
+        }
+        // Only a list with chip windows covers their inputs, so other hashes stay as they
+        // were before that form existed.
+        if !self.windows.chips.is_empty() {
+            h.update(b"chips\0");
+            for w in &self.windows.headers {
+                h.update(w.form.to_le_bytes());
+            }
+            h.update((self.windows.chips.len() as u64).to_le_bytes());
+            for w in &self.windows.chips {
+                h.update(w.scale.to_le_bytes());
+                for v in [w.first_word, w.chips, w.newest, w.branch, w.kernel] {
+                    h.update(v.to_le_bytes());
+                }
+            }
+            h.update((self.windows.chip_words.len() as u64).to_le_bytes());
+            for w in &self.windows.chip_words {
+                h.update(w.to_le_bytes());
+            }
+            for k in &self.windows.kernels {
+                h.update((k.taps() as u64).to_le_bytes());
+                h.update(k.log2_up().to_le_bytes());
+                h.update(k.l1_max().to_le_bytes());
+                for v in k.sums().iter().flatten() {
+                    h.update(v.to_le_bytes());
+                }
+            }
         }
         h.update((self.tables.headers.len() as u64).to_le_bytes());
         for t in &self.tables.headers {

@@ -83,8 +83,20 @@ fn renderers(choice: &str, options: RunOptions) -> Vec<Renderer> {
     choices
 }
 
+impl Renderer {
+    /// The devices the real-time estimate is for.
+    fn devices(&self) -> Vec<String> {
+        self.options.backend.as_ref().map_or_else(
+            || vec!["cpu".to_owned()],
+            |b| b.devices.iter().map(|d| d.desc().id.clone()).collect(),
+        )
+    }
+}
+
 struct App {
     renderers: Vec<Renderer>,
+    /// The machine profile of `--profile`.
+    profile: Option<iqsim_runtime::Profile>,
     out: PathBuf,
     next: AtomicU64,
     roots: Vec<PathBuf>,
@@ -186,7 +198,7 @@ async fn edit(
     }
     work(app, move |app| {
         // A per-run choice is transport metadata, never scenario TOML.
-        let renderer = if action == "prepare"
+        let renderer = if action != "save"
             && let Some(id) = draft.get("backend")
         {
             let id = id.as_str().ok_or("backend must be a string")?;
@@ -203,11 +215,28 @@ async fn edit(
         let mut saved = app.save(draft)?;
         match action.as_str() {
             "dry-run" => {
-                let report = iqsim_runtime::dry_run(&saved.file, Default::default())?;
+                let options = iqsim_runtime::DryRunOptions {
+                    profile: app.profile.clone(),
+                    threads: Some(renderer.options.threads),
+                    devices: Some(renderer.devices()),
+                    ..Default::default()
+                };
+                let report = iqsim_runtime::dry_run(&saved.file, options)?;
                 saved.data["report"] = json!(report.text());
                 saved.data["failed"] = json!(report.has_errors());
             }
             "prepare" => {
+                if saved.realtime {
+                    // Advice only (contracts §34). A run that cannot be prepared reports
+                    // its own error.
+                    let limit = std::time::Duration::from_secs(1);
+                    saved.data["estimate"] =
+                        iqsim_runtime::prepare_run(&saved.file, renderer.options.clone(), true)
+                            .and_then(|run| run.estimate(app.profile.as_ref(), limit))
+                            .map_or(Value::Null, |e| {
+                                json!(format!("Real time, {}:\n{}", e.basis(), e.text()))
+                            });
+                }
                 app.start(&saved, renderer)?;
                 saved.data["renderer"] = json!(renderer.id);
             }
@@ -283,7 +312,11 @@ async fn local(State(host): State<String>, req: Request, next: Next) -> Response
     res
 }
 
-async fn listen(args: crate::Args, renderers: Vec<Renderer>) -> Result<()> {
+async fn listen(
+    args: crate::Args,
+    renderers: Vec<Renderer>,
+    profile: Option<iqsim_runtime::Profile>,
+) -> Result<()> {
     let port = args.value("port").unwrap_or("8080").parse::<u16>()?;
     let roots = crate::template_roots(
         &args
@@ -297,6 +330,7 @@ async fn listen(args: crate::Args, renderers: Vec<Renderer>) -> Result<()> {
     std::fs::create_dir_all(&out)?;
     let app = Arc::new(App {
         renderers,
+        profile,
         out: out.canonicalize()?,
         next: AtomicU64::new(1),
         catalog: draft::catalog(&roots)?,
@@ -372,18 +406,25 @@ pub(super) fn serve(args: &[OsString]) -> ExitCode {
         Err(code) => return code,
     };
     let parsed = match crate::Args::parse(&remaining, &[]).and_then(|a| {
-        a.check(&["port", "library", "out", "terrain"], 0)?;
+        a.check(&["port", "library", "out", "terrain", "profile"], 0)?;
         Ok(a)
     }) {
         Ok(a) => a,
         Err(e) => return crate::usage_error(&e),
+    };
+    let profile = match crate::read_profile(parsed.value("profile").map(OsString::from)) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("sim serve: {e}");
+            return ExitCode::FAILURE;
+        }
     };
     let result = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .map_err(Into::into)
-        .and_then(|rt| rt.block_on(listen(parsed, renderers(&choice, options))));
+        .and_then(|rt| rt.block_on(listen(parsed, renderers(&choice, options), profile)));
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

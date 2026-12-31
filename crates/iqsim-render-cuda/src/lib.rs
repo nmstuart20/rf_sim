@@ -42,10 +42,12 @@ use std::sync::Arc;
 
 use iqsim_core::{ClockMap, SampleIndex};
 use iqsim_receiver::{
-    ChainError, ChannelOutput, OutputFormat, PortError, ReceiverChannelState, Samples,
+    ChainError, ChannelOutput, OutputFormat, PortError, ReceiverChannelState, ReceiverFront,
+    Samples,
 };
 #[cfg(feature = "cuda")]
 use iqsim_render::device::DeviceKind;
+pub use iqsim_render::device::KERNEL_CACHE_BYTES;
 use iqsim_render::device::{CpuDevice, DeviceDesc, FinalizeError, RenderDevice, ResidentSums};
 use iqsim_render::{Backend, CpuBackend, RenderError};
 use iqsim_worklist::BlockWorkList;
@@ -256,15 +258,28 @@ impl From<PortError> for CudaError {
 /// A polynomial register as `[lo, hi]` by jump and by stepping ([`CudaBackend::poly_many`]).
 pub type PolyResult = ([u64; 2], [u64; 2]);
 
-/// Default render chunk: output samples per GPU thread.
-pub const DEFAULT_CHUNK_LEN: u64 = 32;
+/// Longest default render chunk: output samples per GPU thread.
+pub const MAX_DEFAULT_CHUNK_LEN: u64 = 32;
+
+/// GPU threads a block is spread over before its chunks grow.
+const DEFAULT_CHUNKS: u64 = 16_384;
+
+/// The render chunk of a block of `len` samples when none is set. A thread sums every path
+/// over its chunk, so a short block needs short chunks to occupy the GPU. A sample of a
+/// window of chips is work enough for a thread of its own; other samples go in pairs at
+/// least, because each thread also costs an error flag that the host reads (prompt 30b).
+pub fn default_chunk_len(len: u64, chips: bool) -> u64 {
+    len.div_ceil(DEFAULT_CHUNKS)
+        .clamp(if chips { 1 } else { 2 }, MAX_DEFAULT_CHUNK_LEN)
+}
 
 /// The CUDA render backend on one device.
 pub struct CudaBackend {
     #[cfg(feature = "cuda")]
     inner: Arc<device::Device>,
+    /// `None`: [`default_chunk_len`].
     #[cfg(feature = "cuda")]
-    chunk_len: u64,
+    chunk_len: Option<u64>,
     /// The stream every call uses, or `None` for round robin over the device's
     /// streams.
     #[cfg(feature = "cuda")]
@@ -345,7 +360,7 @@ impl CudaBackend {
                     memory_bytes: free.or(Some(info.total_memory_bytes)),
                 },
                 inner,
-                chunk_len: DEFAULT_CHUNK_LEN,
+                chunk_len: None,
                 stream: None,
             })
         }
@@ -356,13 +371,14 @@ impl CudaBackend {
         }
     }
 
-    /// Uses `chunk_len` output samples per GPU thread (at least 1). Output does not
-    /// depend on it; the tests vary it against the CPU's chunking.
+    /// Uses `chunk_len` output samples per GPU thread (at least 1) instead of
+    /// [`default_chunk_len`]. Output does not depend on it; the tests vary it against the
+    /// CPU's chunking.
     pub fn with_chunk_len(self, chunk_len: u64) -> Self {
         #[cfg(feature = "cuda")]
         {
             Self {
-                chunk_len: chunk_len.max(1),
+                chunk_len: Some(chunk_len.max(1)),
                 ..self
             }
         }
@@ -371,6 +387,12 @@ impl CudaBackend {
             let _ = chunk_len;
             match self.never {}
         }
+    }
+
+    #[cfg(feature = "cuda")]
+    fn chunk(&self, work: &BlockWorkList) -> u64 {
+        self.chunk_len
+            .unwrap_or_else(|| default_chunk_len(work.len, !work.windows.chips.is_empty()))
     }
 
     /// The same device, renders and uploads on stream `index` (modulo the device's stream
@@ -425,6 +447,31 @@ impl CudaBackend {
         }
     }
 
+    /// Limits the stage-1 kernel tables that stay on the device to `bytes` instead of
+    /// [`KERNEL_CACHE_BYTES`], for every backend that shares this open device. Output never
+    /// depends on it.
+    pub fn set_kernel_cache_bytes(&self, bytes: u64) {
+        #[cfg(feature = "cuda")]
+        self.inner.set_kernel_cache_limit(bytes);
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = bytes;
+            match self.never {}
+        }
+    }
+
+    /// How many stage-1 kernels are on the device now, and the bytes of their tables.
+    pub fn kernel_cache(&self) -> (usize, u64) {
+        #[cfg(feature = "cuda")]
+        {
+            self.inner.kernel_cache()
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            match self.never {}
+        }
+    }
+
     /// The device.
     pub fn device(&self) -> &DeviceInfo {
         #[cfg(feature = "cuda")]
@@ -447,7 +494,9 @@ impl CudaBackend {
         #[cfg(feature = "cuda")]
         {
             Ok(DeviceSums {
-                inner: self.inner.render(work, self.chunk_len, None, self.stream)?,
+                inner: self
+                    .inner
+                    .render(work, self.chunk(work), None, self.stream)?,
                 ordinal: self.inner.info().ordinal,
             })
         }
@@ -500,8 +549,11 @@ impl CudaBackend {
             if sums.ordinal != self.inner.info().ordinal {
                 return Err(CudaError::Argument("the sums are on another device"));
             }
-            self.inner
-                .finalize_receiver(&sums.inner, take, state, block, first, clock)
+            state.check_next(block, first)?;
+            let front = self
+                .inner
+                .front(&sums.inner, take, &state.front(), first, clock)?;
+            self.inner.finalize_receiver(front, state, block)
         }
         #[cfg(not(feature = "cuda"))]
         {
@@ -634,7 +686,7 @@ impl Backend for CudaBackend {
         {
             let sums = self
                 .inner
-                .render(work, self.chunk_len, Some(acc), self.stream)
+                .render(work, self.chunk(work), Some(acc), self.stream)
                 .map_err(device)?;
             let out = sums.download().map_err(device)?;
             acc.copy_from_slice(&out[..expected]);
@@ -699,7 +751,79 @@ impl ResidentSums for DeviceSums {
     }
 }
 
+/// A block after the receiver stages without state, on the device that will finalize it
+/// (contracts §23.4). Its raw sums are gone.
+struct PreparedBlock {
+    /// Taken by the one finalization.
+    #[cfg(feature = "cuda")]
+    front: std::sync::Mutex<Option<device::Front>>,
+    #[cfg(feature = "cuda")]
+    ordinal: usize,
+    /// The chain that prepared it.
+    #[cfg(feature = "cuda")]
+    chain: ReceiverFront,
+    #[cfg(feature = "cuda")]
+    len: usize,
+    #[cfg(not(feature = "cuda"))]
+    never: std::convert::Infallible,
+}
+
+impl ResidentSums for PreparedBlock {
+    fn len(&self) -> usize {
+        #[cfg(feature = "cuda")]
+        {
+            self.len
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            match self.never {}
+        }
+    }
+    fn download(&self) -> Result<Vec<i64>, RenderError> {
+        Err(RenderError::Assignment(
+            "a prepared block no longer has raw sums",
+        ))
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
 impl CudaBackend {
+    /// Finalizes a block that [`RenderDevice::prepare_receiver`] prepared here.
+    fn finalize_prepared(
+        &self,
+        prepared: &PreparedBlock,
+        take: usize,
+        state: &mut ReceiverChannelState,
+        block: u64,
+        first: SampleIndex,
+    ) -> Result<ChannelOutput, CudaError> {
+        #[cfg(feature = "cuda")]
+        {
+            if prepared.ordinal != self.inner.info().ordinal || !prepared.chain.is_of(state) {
+                return Err(CudaError::Argument(
+                    "the block was prepared for another device or channel",
+                ));
+            }
+            state.check_next(block, first)?;
+            let mut front = prepared.front.lock().expect("prepared block lock");
+            match front.take() {
+                Some(f) if f.len() == take && f.first() == first => {
+                    self.inner.finalize_receiver(f, state, block)
+                }
+                _ => Err(CudaError::Argument(
+                    "the prepared block holds other samples, or was finalized before",
+                )),
+            }
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (take, state, block, first);
+            match prepared.never {}
+        }
+    }
+
     /// Whether `sums` are on this device.
     fn holds(&self, sums: &DeviceSums) -> bool {
         #[cfg(feature = "cuda")]
@@ -762,6 +886,38 @@ impl RenderDevice for CudaBackend {
         self.with_local(sums, |d| CudaBackend::finalize_port(self, d, take, format))
     }
 
+    fn prepare_receiver(
+        &self,
+        sums: Box<dyn ResidentSums>,
+        take: usize,
+        front: &ReceiverFront,
+        first: SampleIndex,
+        clock: &dyn ClockMap,
+    ) -> Result<Box<dyn ResidentSums>, FinalizeError> {
+        #[cfg(feature = "cuda")]
+        {
+            let prepared = self.with_local(&*sums, |d| {
+                if take > d.len() {
+                    return Err(CudaError::Argument("take exceeds the sums"));
+                }
+                Ok(PreparedBlock {
+                    front: std::sync::Mutex::new(Some(
+                        self.inner.front(&d.inner, take, front, first, clock)?,
+                    )),
+                    ordinal: d.ordinal,
+                    chain: front.clone(),
+                    len: d.len(),
+                })
+            })?;
+            Ok(Box::new(prepared))
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (sums, take, front, first, clock);
+            match self.never {}
+        }
+    }
+
     fn finalize_receiver(
         &self,
         sums: &dyn ResidentSums,
@@ -771,6 +927,11 @@ impl RenderDevice for CudaBackend {
         first: SampleIndex,
         clock: &dyn ClockMap,
     ) -> Result<ChannelOutput, FinalizeError> {
+        if let Some(prepared) = sums.as_any().downcast_ref::<PreparedBlock>() {
+            return self
+                .finalize_prepared(prepared, take, state, block, first)
+                .map_err(finalize_error);
+        }
         self.with_local(sums, |d| {
             CudaBackend::finalize_receiver(self, d, take, state, block, first, clock)
         })
@@ -994,6 +1155,14 @@ pub fn select(request: BackendRequest) -> Result<Selection, Unavailable> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunks_fill_the_gpu_and_stay_short() {
+        assert_eq!([4000, 20_000].map(|n| default_chunk_len(n, true)), [1, 2]);
+        assert_eq!([1, 10_000].map(|n| default_chunk_len(n, false)), [2, 2]);
+        assert_eq!(default_chunk_len(100_000, false), 7);
+        assert_eq!(default_chunk_len(u64::MAX, true), MAX_DEFAULT_CHUNK_LEN);
+    }
 
     #[test]
     fn requests_parse() {

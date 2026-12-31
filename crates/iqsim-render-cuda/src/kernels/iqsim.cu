@@ -31,6 +31,11 @@ struct F2 {
     float y;
 };
 
+struct D2 {
+    double x;
+    double y;
+};
+
 struct PolyRegisters {
     u64 words[8];  // D0.lo, D0.hi, D1.lo, D1.hi, D2.lo, D2.hi, D3.lo, D3.hi
 };
@@ -97,9 +102,26 @@ struct SourceWindowHeader {
     u32 first;
     u32 len;
     u32 log2_up;
-    u32 pad;
+    u32 form;
     float peak;
     u32 pad2;
+};
+
+struct ChipWindow {
+    double scale;
+    u32 first_word;
+    u32 chips;
+    u32 newest;
+    u32 branch;
+    u32 kernel;
+    u32 pad;
+};
+
+// A resident iqsim_core::chips::ChipTables, one per kernel of the work list.
+struct ChipKernel {
+    const D2* sums;  // [group][pattern][branch]
+    u32 groups;
+    u32 log2_up;
 };
 
 static_assert(sizeof(F2) == 8, "F2");
@@ -111,6 +133,11 @@ static_assert(sizeof(CwEmission) == 8, "CwEmission");
 static_assert(sizeof(ContinuousEmission) == 8, "ContinuousEmission");
 static_assert(sizeof(EdgeTableHeader) == 40, "EdgeTableHeader");
 static_assert(sizeof(SourceWindowHeader) == 24, "SourceWindowHeader");
+static_assert(sizeof(ChipWindow) == 32, "ChipWindow");
+static_assert(sizeof(ChipKernel) == 16, "ChipKernel");
+
+#define WINDOW_CHIPS 1u
+#define CHIP_PATTERNS 128u
 
 #define EMISSION_CW 1u
 #define EMISSION_PULSE_TRAIN 2u
@@ -479,15 +506,73 @@ __device__ __forceinline__ i64 table_u_hi(const EdgeTableHeader* headers, u32 ta
     return h.u_lo + (((i64)h.len - 1) << (32 - h.log2_res));
 }
 
+// Six consecutive points of a window of chips, from point `first` (contracts §5.6):
+// iqsim_worklist::SourceWindowArena::chip_point for each. All six are summed together,
+// group by group, because they read the same table row until the newest chip changes.
+__device__ __forceinline__ void chip_points(const ChipWindow& w, const ChipKernel& kernel,
+                                            const u32* words, u64 first, F2* out) {
+    double x[6], y[6];
+    for (int i = 0; i < 6; i++) {
+        x[i] = 0.0;
+        y[i] = 0.0;
+    }
+    u32 at = w.branch + (u32)first;
+    u32 mask = (1u << kernel.log2_up) - 1u;
+    for (u32 g = 0; g < kernel.groups; g++) {
+        u32 chip = 0xFFFFFFFFu;
+        const D2* row = 0;
+        double sign = 1.0;
+        for (u32 i = 0; i < 6; i++) {
+            u32 c = (at + i) >> kernel.log2_up;
+            if (c != chip) {
+                chip = c;
+                // Bit b of `signs` is the chip of the group's tap b.
+                u32 bit = w.chips - 1u - (w.newest + c) + 8u * g;
+                u32 shift = bit & 31u;
+                const u32* word = words + w.first_word + (bit >> 5);
+                u32 signs = word[0] >> shift;
+                if (shift > 24u) {
+                    signs |= word[1] << (32u - shift);
+                }
+                signs &= 255u;
+                bool negate = signs >= CHIP_PATTERNS;
+                u32 pattern = negate ? 255u - signs : signs;
+                sign = negate ? -1.0 : 1.0;
+                row = kernel.sums + ((u64)(g * CHIP_PATTERNS + pattern) << kernel.log2_up);
+            }
+            D2 t = row[(at + i) & mask];
+            double tx = sign * t.x;
+            double ty = sign * t.y;
+            x[i] = x[i] + tx;
+            y[i] = y[i] + ty;
+        }
+    }
+    for (int i = 0; i < 6; i++) {
+        double sx = x[i] * w.scale;
+        double sy = y[i] * w.scale;
+        out[i].x = (float)sx;
+        out[i].y = (float)sy;
+    }
+}
+
 // iqsim_render::farrow_value
 __device__ __forceinline__ F2 farrow_value(const SourceWindowHeader* headers, const F2* samples,
-                                           u32 window, i64 w) {
+                                           const ChipWindow* chips, const u32* chip_words,
+                                           const ChipKernel* kernels, u32 window, i64 w) {
     const SourceWindowHeader h = headers[window];
     i64 u = (i64)((u64)w << h.log2_up);
     u64 m = (u64)(u >> 32);
     float mu = __ull2float_rn((((u64)u) & 0xFFFFFFFFull) >> 8) * f32_bits(INV_2_24_BITS);
-    u64 base = (u64)h.first + m - FARROW_BEFORE;
-    const F2* z = samples + base;
+    u64 base = m - FARROW_BEFORE;
+    F2 z[6];
+    if (h.form == WINDOW_CHIPS) {
+        const ChipWindow& c = chips[h.first];
+        chip_points(c, kernels[c.kernel], chip_words, base, z);
+    } else {
+        for (int i = 0; i < 6; i++) {
+            z[i] = samples[(u64)h.first + base + (u64)i];
+        }
+    }
     F2 out;
     for (int part = 0; part < 2; part++) {
         float c[6];
@@ -546,7 +631,10 @@ extern "C" __global__ void iq_render(const PathSegment* __restrict__ paths, u32 
                                      const EdgeTableHeader* __restrict__ theaders,
                                      const F2* __restrict__ tpoints,
                                      const SourceWindowHeader* __restrict__ wheaders,
-                                     const F2* __restrict__ wsamples, u64 len, u64 chunk,
+                                     const F2* __restrict__ wsamples,
+                                     const ChipWindow* __restrict__ chips,
+                                     const u32* __restrict__ chip_words,
+                                     const ChipKernel* __restrict__ kernels, u64 len, u64 chunk,
                                      float lsb_per_volt, u32 accumulate,
                                      i64* __restrict__ acc, u64* __restrict__ err) {
     u64 tid = (u64)blockIdx.x * (u64)blockDim.x + (u64)threadIdx.x;
@@ -625,7 +713,8 @@ extern "C" __global__ void iq_render(const PathSegment* __restrict__ paths, u32 
             if (kind == EMISSION_CW) {
                 env = cwv;
             } else if (kind == EMISSION_CONTINUOUS) {
-                env = farrow_value(wheaders, wsamples, window, (i64)coord.p.hi);
+                env = farrow_value(wheaders, wsamples, chips, chip_words, kernels, window,
+                                   (i64)coord.p.hi);
             } else {
                 i64 w = (i64)coord.p.hi;
                 env.x = 0.0f;

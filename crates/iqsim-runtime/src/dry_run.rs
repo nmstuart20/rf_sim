@@ -59,7 +59,7 @@ pub const DEFAULT_BIN_PS: i64 = 100_000_000_000;
 const NOISE_BANDWIDTH_POINTS: u32 = 8192;
 
 /// What `sim dry-run` may change.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DryRunOptions {
     /// Check the budget for real-time (`Some(true)`) or offline pacing; `None`
     /// takes the scenario's `run_mode`.
@@ -67,6 +67,14 @@ pub struct DryRunOptions {
     /// Visibility bin, ps (default [`DEFAULT_BIN_PS`], rounded up to whole blocks
     /// and at most the run).
     pub bin_ps: Option<i64>,
+    /// The machine the real-time estimate is for (contracts §34): a profile written by
+    /// `sim bench`, or documented default rates.
+    pub profile: Option<crate::estimate::Profile>,
+    /// Worker threads of the estimate (default: the profile's, or 8).
+    pub threads: Option<usize>,
+    /// Devices of the estimate, `cpu` or `cuda:N`, without opening them (default: the
+    /// scenario's `[[devices]]`, else the profile's GPUs, else the CPU).
+    pub devices: Option<Vec<String>>,
 }
 
 /// Geometry-fit counts.
@@ -434,6 +442,8 @@ pub struct DryRunReport {
     pub budget: Budget,
     /// The partition plan over the scenario's `[[devices]]`, when it declares any.
     pub devices: Option<DevicePlanReport>,
+    /// Whether the run would keep up with real time, or why that is not known.
+    pub estimate: Result<crate::estimate::Estimate, String>,
     /// Every diagnostic: lint, budget and dry-run, in source order.
     pub diagnostics: Vec<Diagnostic>,
     /// The files the diagnostics point into.
@@ -527,7 +537,7 @@ fn noise_bandwidth(h: &TapResponse, rate_hz: f64) -> f64 {
 
 /// Pulse path-samples of one pulse-train segment: each pulse's extent, at most the
 /// segment's length in total.
-fn pulse_samples(wl: &BlockWorkList, index: u32, len: u64) -> u64 {
+pub(crate) fn pulse_samples(wl: &BlockWorkList, index: u32, len: u64) -> u64 {
     let Some(train) = wl.trains.get(index as usize) else {
         return 0;
     };
@@ -709,8 +719,15 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
         );
         responses.push(h);
     }
-    while let Some(work) = pipeline.survey_step()? {
-        for (i, wl, log) in work {
+    let mut survey = crate::estimate::Survey::new(&plan, &pipeline, pipeline.block_count());
+    while let Some(mut blocks) = pipeline.survey_step()? {
+        survey.push(
+            blocks
+                .iter_mut()
+                .map(|b| (b.stream, core::mem::take(&mut b.work))),
+        );
+        for block in blocks {
+            let (i, wl, log) = (block.stream, block.list, block.log);
             if let Some(report) = &mut devices
                 && report.memory_error.is_none()
                 && let Some(&limit) = report.render_limits.get(&i)
@@ -1056,6 +1073,7 @@ pub fn dry_run(path: &Path, options: DryRunOptions) -> Result<DryRunReport, RunE
         links: link_reports,
         out_of_band,
         terrain,
+        estimate: estimate_for(&parts.scenario, &plan, &survey, &budget, &options),
         budget,
         devices,
         diagnostics,
@@ -1192,6 +1210,69 @@ fn device_plan(
             .collect(),
     };
     Ok((with, Some(report)))
+}
+
+/// The estimate on the machine that `options` describe.
+fn estimate_for(
+    scenario: &Scenario,
+    plan: &RunPlan,
+    survey: &crate::estimate::Survey,
+    budget: &Budget,
+    options: &DryRunOptions,
+) -> Result<crate::estimate::Estimate, String> {
+    use crate::estimate::{Machine, estimate};
+    use crate::partition::{
+        DeclaredDevice, FinalizePolicy, PartitionPolicy, channel_spec, declared_devices,
+        declared_specs, plan_memory, plan_partitions, stream_loads,
+    };
+    let profile = options.profile.as_ref();
+    let threads = options
+        .threads
+        .unwrap_or_else(|| profile.map_or(8, |p| p.threads));
+    let named = |names: &mut dyn Iterator<Item = &String>| -> Vec<DeclaredDevice> {
+        names
+            .map(|name| DeclaredDevice {
+                name: name.clone(),
+                ..DeclaredDevice::default()
+            })
+            .collect()
+    };
+    let declared = match &options.devices {
+        Some(ids) => named(&mut ids.iter()),
+        None => {
+            let declared = declared_devices(scenario);
+            if declared.is_empty() {
+                named(&mut profile.iter().flat_map(|p| &p.gpus).map(|g| &g.id))
+            } else {
+                declared
+            }
+        }
+    };
+    let machine = Machine::cpu(profile, threads, survey.streams.len()).with_budget(budget);
+    if declared.iter().all(|d| d.name == "cpu") {
+        return Ok(estimate(survey, &machine));
+    }
+    let mut specs = declared_specs(&declared, threads);
+    for s in &mut specs {
+        if let Some(g) = profile.and_then(|p| p.gpus.iter().find(|g| g.id == s.id)) {
+            s.memory_bytes = Some(g.memory_bytes);
+        }
+    }
+    let loads = stream_loads(plan);
+    let channels: Vec<_> = (0..plan.streams.len())
+        .filter(|&i| !plan.streams[i].resolved.sinks.is_empty())
+        .map(|i| channel_spec(plan, i, loads[i]))
+        .collect();
+    let p = plan_partitions(
+        &specs,
+        &channels,
+        PartitionPolicy::Auto,
+        FinalizePolicy::Owner,
+        &|traffic| crate::partition::overloads(scenario, traffic),
+    )?;
+    let memory = plan_memory(&specs, &channels, &p.assignments, threads)?;
+    let machine = machine.with_devices(profile, &specs, &p.assignments, Some(&memory));
+    Ok(estimate(survey, &machine))
 }
 
 /// A column-aligned table, every line indented by two.
@@ -1577,6 +1658,14 @@ impl DryRunReport {
             out.push('\n');
         }
         out.push_str(&self.budget.summary());
+        let basis = self.estimate.as_ref().map_or("no estimate", |e| e.basis());
+        let _ = writeln!(out, "\nReal time ({basis}; contracts §34)");
+        match &self.estimate {
+            Ok(e) => out.push_str(&e.text()),
+            Err(e) => {
+                let _ = writeln!(out, "  {e}");
+            }
+        }
         out.push_str(&self.diagnostics_text());
         out
     }
@@ -1695,6 +1784,10 @@ impl DryRunReport {
                 })).collect::<Vec<_>>(),
             },
             "devices": self.devices,
+            "estimate": match &self.estimate {
+                Ok(e) => json!(e),
+                Err(e) => json!({ "error": e }),
+            },
             "diagnostics": diagnostics,
             "errors": self.diagnostics.iter().filter(|d| d.is_error()).count(),
             "warnings": self.diagnostics.iter().filter(|d| !d.is_error()).count(),
